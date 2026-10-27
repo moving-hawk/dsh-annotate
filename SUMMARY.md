@@ -86,7 +86,15 @@ README.md / DESIGN.md / SUMMARY.md
 - 虚拟滚动/分页的自动加载逻辑已实现但未在真正的超长历史上实测。
 - 侧栏只读当前选中会话的 store；后台会话 tab 未完全隔离。
 - 旧插件 `@changfenhuang/dsh-annotation` 仍启用，会和本插件同时出现选择浮条；建议停用。
-- 批注存浏览器 localStorage，不跨设备；会话 fork 不继承。
+- 批注存浏览器 localStorage，不跨设备。
+- 会话 fork 继承已实现（0.11.0）：fork 时的切点轮次之前创建的批注复制到子会话，之后的不复制；切点由本页触发 fork 时记录的 `lastTurn()` 决定，插件晚加载时回退到子会话当时渲染的最大轮次。
+
+## v0.11（本版）
+
+- 阅读浮窗位置按「来源 + 批注 id」分别记忆（`doc:2-1` / `side:2-1` / chip），拖动正文浮窗不再影响侧栏浮窗；位置写进 `dsh-annotate/v1/reader-positions`。
+- hover 闪烁修复：装饰器加行级 stamp（`data-dsh-anno-stamp` = epoch + picks + store 版本 + 文本摘要），内容没变就不重建 mark；`onMutations` 把带 `data-dsh-annotate` 的自身浮层当作内部改动，不再触发重新装饰。之前每开一次提示浮窗都会触发一次全量 unwrap/rebuild，指针下的 mark 被替换后触发 mouseout/mouseover，形成提示浮窗自激闪烁。
+- fork 继承：包装 `ctx.sessions.fork`，在 `onCreated` 里记录 `{parentId, cutTurn}` 到 `dsh-annotate/v1/fork-cuts`；子会话 bind 时把父会话中 `turn <= cutTurn` 的批注复制进来（保留 id、sentAt、previousTags，加 `inheritedFrom`）。子会话刷新不会重复继承（`done` 标记 + id 去重）。
+- 测试：`gui_v11.py` 三项全过（hover 2.2s 内 tipAdds=1 / markRemoved=0；正文与侧栏浮窗位置独立且各自记忆；fork 子会话继承 `2-1`、排除 `3-1`，刷新后仍 1 条 1 个 mark）。
 
 ## 本次留下的测试会话
 
