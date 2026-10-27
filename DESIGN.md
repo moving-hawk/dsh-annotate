@@ -184,3 +184,11 @@ Web profile 开了 HMR：配置变化和 bundle 文件变化都可能热加载�
 - 触发：侧栏条目右键（再次右键同一条目关闭）、正文上标/用户消息 tag/回复 tag 右键、输入框芯片右键。浮窗内部右键、鼠标移出浮窗关闭。下划线 hover 仍只显示 comment；上标无 hover。
 - 修复：用户消息 tag 在周期性 re-decorate 时被 unwrap 成纯文本且丢掉 `!` 分隔符，导致 sent tag 变成 raw `2-1`；unwrap 现在还原 `!id!`，并且已经装饰过的 user row 不再重复 unwrap/rewrap。sent 检测同时检查 `!id!` 文本和 `[data-dsh-anno-user-tag]`，避免被误判为未发送而重新编号。
 - 侧栏标题显示 `v0.9.0`，`<html data-dsh-annotate-version>` 可用于确认页面实际加载的 bundle 版本。
+
+## 16. v0.10 阅读浮窗的交互
+
+- 阅读浮窗打开时自动滚到被批注的段落（`<mark>` 居中），不是从整轮开头看。
+- 鼠标移出浮窗不再关闭；只有再次右键同一个 tag/条目、或右键浮窗内部才关闭。这样可以一边看预览一边在输入框里打字。
+- 浮窗顶部有一条 grip，可拖动到任意位置；位置保存在 `state.readerPos`，下次打开沿用（窗口 resize 时夹到视口内）。
+- 提示词加强：回复针对批注时必须在对应句子/段落开头写 `!N-M!`，逐条引用、不许编造；实测真实回复里出现 3 个 `!2-1!` 并被客户端渲染成 tag。
+- 修复 `toggleReader is not defined`（上一轮重写 reader 时把定义覆盖掉了），v0.10.1。

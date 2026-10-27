@@ -20,7 +20,7 @@ const SECTION = [
   '!2-1! “verbatim quoted text” — the user’s comment',
   '',
   'The quoted text is verbatim from an earlier reply; the number identifies the annotation. A row may also list earlier revisions, e.g. （历史批注：!1-1!）; those tags point at earlier versions of the same passage.',
-  'When you refer to an annotation in a reply, write the same !2-1! token exactly as given, and never invent ids. Do not wrap the token in brackets or markdown links.'
+  'When your reply addresses an annotation, you MUST cite it by writing its !N-M! token at the start of the sentence or paragraph that answers it. Cite every annotation you address, one by one, and never answer an annotated passage without citing its tag. Only cite ids that appear in the user\'s message; never invent ids. Do not wrap the token in brackets or markdown links.'
 ].join('\n')
 
 export function apply(ctx) {
