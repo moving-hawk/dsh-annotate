@@ -1,0 +1,5 @@
+# dsh-annotate bundle patch: mount the plugin row into the web composition.
+# `id` is the loader row id; `name` is the package the Loader resolves.
+- insert:
+    - id: dsh-annotate
+      name: dsh-annotate
