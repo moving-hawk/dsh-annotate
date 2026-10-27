@@ -177,3 +177,10 @@ Web profile 开了 HMR：配置变化和 bundle 文件变化都可能热加载�
 - 条目新增「重叠」行：按同一 messageKey 的 offset/quote 区间相交计算，列出相互重叠的其他编号，点击切换到对应版本。
 - 输入框芯片预览改为整条原文的只读副本（520px 宽、50vh 高、可滚动、高亮批注段），并移除官方 ReferenceChip 的 `title`（那是右下角编号 tooltip 的来源）；同一 id 的预览卡不重建，避免芯片 portal 重渲染造成闪烁。
 - `jumpTo` 改为有界重试：目标行不存在时尝试展开对应轮次的折叠分组、点击「加载更早」，最多 8 次；找到后高亮并滚动。
+
+## 15. v0.9 右键阅读浮窗
+
+- 预览从 hover/底部面板统一改为**右键阅读浮窗**：520px 宽、按可用空间取 120–260px 高、可滚动、上下自适应；内容取整轮回答的 markdown 文本（不再混入 reasoning），被批注段用 `<mark>` 高亮。
+- 触发：侧栏条目右键（再次右键同一条目关闭）、正文上标/用户消息 tag/回复 tag 右键、输入框芯片右键。浮窗内部右键、鼠标移出浮窗关闭。下划线 hover 仍只显示 comment；上标无 hover。
+- 修复：用户消息 tag 在周期性 re-decorate 时被 unwrap 成纯文本且丢掉 `!` 分隔符，导致 sent tag 变成 raw `2-1`；unwrap 现在还原 `!id!`，并且已经装饰过的 user row 不再重复 unwrap/rewrap。sent 检测同时检查 `!id!` 文本和 `[data-dsh-anno-user-tag]`，避免被误判为未发送而重新编号。
+- 侧栏标题显示 `v0.9.0`，`<html data-dsh-annotate-version>` 可用于确认页面实际加载的 bundle 版本。
