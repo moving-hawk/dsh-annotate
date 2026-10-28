@@ -11,7 +11,7 @@ from selenium.webdriver.common.keys import Keys
 sys.path.insert(0, "/home/zjh/Code/agent/dsh-annotate/test")
 from gui_probe import make_driver, mint_cookie, URL, SHOT_DIR  # noqa: E402
 from gui_smoke import wait_turn_done, max_turn  # noqa: E402
-from gui_v4 import annotate, composer, type_text, new_session, store_state, delete_session  # noqa: E402
+from gui_v4 import annotate, composer, open_history, type_text, new_session, store_state, delete_session  # noqa: E402
 
 
 def reader_pos(driver):
@@ -157,12 +157,18 @@ def main():
         driver.save_screenshot(str(SHOT_DIR / "v11_hover.png"))
 
         # --- 2. independent reader positions ------------------------------------
+        # A chip in the composer stands in for the transcript preview: the
+        # transcript marker tag now opens the history chooser.
+        type_text(driver, "!" + first_id + "!")
+        time.sleep(0.7)
+        print("OPEN HISTORY:", open_history(driver))
+        time.sleep(0.4)
         contextmenu(driver, "[data-dsh-anno-row]")
         start_side = reader_pos(driver)
         drag_reader(driver, 120, 60)
         side_pos = reader_pos(driver)
         close_reader(driver)
-        contextmenu(driver, "sup.dshAnnoTag")
+        contextmenu(driver, "[data-composer-chip='annotate']")
         doc_start = reader_pos(driver)
         drag_reader(driver, -160, -40)
         doc_pos = reader_pos(driver)
@@ -170,7 +176,7 @@ def main():
         contextmenu(driver, "[data-dsh-anno-row]")
         side_again = reader_pos(driver)
         close_reader(driver)
-        contextmenu(driver, "sup.dshAnnoTag")
+        contextmenu(driver, "[data-composer-chip='annotate']")
         doc_again = reader_pos(driver)
         close_reader(driver)
         print("READER POSITIONS:", json.dumps({
@@ -183,8 +189,6 @@ def main():
         # --- 3. fork inheritance ------------------------------------------------
         # Send the annotation so it is bound to turn 2, then leave a pending one
         # for turn 3: the fork at the last completed turn must keep 2-1 only.
-        type_text(driver, "!" + first_id + "!")
-        time.sleep(0.6)
         type_text(driver, " please keep it short")
         turn2 = max_turn(driver) + 1
         composer(driver).send_keys(Keys.ENTER)

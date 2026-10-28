@@ -12,7 +12,7 @@ sys.path.insert(0, "/home/zjh/Code/agent/dsh-annotate/test")
 from gui_probe import make_driver, mint_cookie, URL, SHOT_DIR  # noqa: E402
 from gui_smoke import wait_turn_done, max_turn  # noqa: E402
 from gui_checks import save_note  # noqa: E402
-from gui_v4 import composer, type_text, new_session, store_state, delete_session  # noqa: E402
+from gui_v4 import composer, open_history, type_text, new_session, store_state, delete_session  # noqa: E402
 
 SELECT_LAST = """
     const rows = [...document.querySelectorAll('[data-chat-flow-kind="assistant-step"]')];
@@ -71,7 +71,9 @@ def main():
         save_note(driver, "这一段的注释")
         time.sleep(1.0)
 
-        # Open the reader from the sidebar item.
+        # Open the reader from the sidebar item (sidebar opens on demand now).
+        print("OPEN HISTORY:", open_history(driver))
+        time.sleep(0.4)
         driver.execute_script("""
           const it = document.querySelector('[data-dsh-anno-row]');
           it.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, button:2}));

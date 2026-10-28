@@ -73,7 +73,10 @@ def wait_turn_done(driver, turn, timeout=180):
               .some(r => r.getAttribute('data-chat-turn') === String(turn) &&
                          (r.innerText || '').length > 20);
             const streaming = document.querySelectorAll('[data-streaming]').length > 0;
-            return {tail, text, streaming, body: document.body.innerText.slice(-200)};
+            // Slice by code point: slicing UTF-16 units can cut a surrogate pair,
+            // which WebDriver then rejects as a lone leading surrogate.
+            const body = [...(document.body.innerText || '')].slice(-200).join('');
+            return {tail, text, streaming, body};
             """,
             turn,
         )

@@ -12,7 +12,7 @@ sys.path.insert(0, "/home/zjh/Code/agent/dsh-annotate/test")
 from gui_probe import make_driver, mint_cookie, URL, SHOT_DIR  # noqa: E402
 from gui_smoke import wait_turn_done, max_turn  # noqa: E402
 from gui_checks import SELECT_JS, save_note  # noqa: E402
-from gui_v4 import composer, type_text, new_session, annotate, store_state, delete_session  # noqa: E402
+from gui_v4 import composer, open_history, type_text, new_session, annotate, store_state, delete_session  # noqa: E402
 
 
 def contextmenu(driver, selector):
@@ -44,6 +44,7 @@ def main():
         driver.add_cookie({"name": name, "value": value, "path": "/", "domain": "127.0.0.1"})
         driver.get(URL)
         time.sleep(2.5)
+        driver.execute_script("window.__errs = []; window.addEventListener('error', e => window.__errs.push(String(e.message) + ' @' + (e.filename||'').split('/').pop() + ':' + e.lineno));")
         new_session(driver)
         type_text(driver, "Explain why the sky is blue in two sentences. Do not use tools.")
         turn1 = max_turn(driver) + 1
@@ -63,7 +64,9 @@ def main():
         ids = [i["id"] for i in st["items"]]
         print("IDS:", ids)
 
-        # Sidebar item right-click -> reader.
+        # Sidebar item right-click -> reader. The sidebar opens on demand now.
+        print("OPEN HISTORY:", open_history(driver))
+        time.sleep(0.4)
         item = "[data-dsh-anno-row]"
         print("SB CONTEXT:", contextmenu(driver, item))
         time.sleep(0.4)
@@ -94,6 +97,7 @@ def main():
                    raw: [...document.querySelectorAll('[data-chat-flow-kind="user"]')].slice(-1)[0]?.innerText.slice(0,160) };
         """)
         print("SENT:", json.dumps(sent, ensure_ascii=False))
+        print("PAGE ERRORS:", driver.execute_script("return window.__errs"))
         driver.save_screenshot(str(SHOT_DIR / "v9_sent.png"))
 
         # Right-click the user tag -> reader.

@@ -96,6 +96,17 @@ README.md / DESIGN.md / SUMMARY.md
 - fork 继承：包装 `ctx.sessions.fork`，在 `onCreated` 里记录 `{parentId, cutTurn}` 到 `dsh-annotate/v1/fork-cuts`；子会话 bind 时把父会话中 `turn <= cutTurn` 的批注复制进来（保留 id、sentAt、previousTags，加 `inheritedFrom`）。子会话刷新不会重复继承（`done` 标记 + id 去重）。
 - 测试：`gui_v11.py` 三项全过（hover 2.2s 内 tipAdds=1 / markRemoved=0；正文与侧栏浮窗位置独立且各自记忆；fork 子会话继承 `2-1`、排除 `3-1`，刷新后仍 1 条 1 个 mark）。
 
+## v0.12–v0.14（本段）
+
+- 正文阅读浮窗限制在输入框上方（`[data-composer-seat]` 的 top），拖动也夹在同一区域；位置按 `doc:<id>` / `side:<id>` / chip 分别记忆。
+- 已发送批注在用户消息里改为整块渲染（左竖线 + `批注 2-1` + 原文 + 注释），全正体；单击只有编号跳转，右键整块开预览。
+- 原文处上标改为「标记」语义：单击列出这条批注在别处的引用（用户消息 / 回复引用 / 输入框草稿）并可跳转；右键列出该处的历史批注，选一条切换；当前轮的批注可在该列表里删除。
+- 新建/修改批注的浮窗可用标题栏拖动，位置复用。
+- 新增批注不再自动打开右侧栏（改为手动：右上角「打开右侧边栏」→「批注」）。
+- 视觉对齐官方 tokens：`--dsw-radius-sm/md/lg`、`.5px` 边框、13px/20px 正文、官方引用样式（回复里的 `2-1` 为纯文本蓝字，不再用胶囊）。
+- 装饰循环逐行 try/catch，user row 每 tick 重试，避免单行异常导致整轮不装饰。
+- 测试：`gui_v13.py`（标记/引用/删除/拖动/无自动侧栏）、`gui_v14.py`（引用列表与跳转）、`gui_v12.py`（浮窗避让输入框 + 批注块）通过；v9/v10/v11 回归通过（侧栏改为显式打开）。
+
 ## 本次留下的测试会话
 
 - `session-8dc1d912-fe73-41ff-b89a-3897ec328c8b`：空白的「新会话」，留给用户测试用（未删除）。

@@ -43,6 +43,29 @@ def new_session(driver):
     time.sleep(2.0)
 
 
+def open_history(driver):
+    # The sidebar no longer opens by itself when an annotation is added: open the
+    # right dock, then its 批注 tab, like the user would.
+    driver.execute_script("""
+      const pane = document.querySelector('[data-dsh-anno-sidebar]');
+      if (pane) return;
+      const toggle = [...document.querySelectorAll('button[aria-label]')]
+        .find(b => /打开右侧边栏/.test(b.getAttribute('aria-label') || ''));
+      if (toggle) toggle.click();
+    """)
+    time.sleep(0.8)
+    driver.execute_script("""
+      const candidates = [...document.querySelectorAll('[role="tab"], button')];
+      const tab = candidates.find(t => (t.innerText || '').trim().startsWith('批注'));
+      if (tab) tab.click();
+    """)
+    for _ in range(40):
+        if driver.execute_script("return !!document.querySelector('[data-dsh-anno-sidebar]')"):
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def annotate(driver, note):
     driver.execute_script(SELECT_JS)
     for _ in range(40):
