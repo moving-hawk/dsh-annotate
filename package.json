@@ -1,6 +1,6 @@
 {
   "name": "dsh-annotate",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "DSH Web selection annotations: mark assistant passages with dashed underlines and turn/comment tags, keep an annotation history, and send the quoted text with your question.",
   "type": "module",
   "main": "./index.mjs",
@@ -25,7 +25,8 @@
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat"
       ],
       "platform": "web"
     }
@@ -35,8 +36,9 @@
     "dsh": ">=0.2.0-0 <0.3.0"
   },
   "scripts": {
+    "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
-    "check": "node --check lib/client.js && node --check index.mjs && node --test test/*.test.mjs"
+    "check": "node scripts/build.mjs --check && node --check lib/client.js && node --check index.mjs && node --test test/*.test.mjs"
   },
   "license": "MIT",
   "keywords": [

@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>isolated annotation reader fixture</title>
+<link rel="stylesheet" href="/official/theme.css"><link rel="stylesheet" href="/official/assets/vendor-DV2921Zo.css"><link rel="stylesheet" href="/official/assets/index-Jtzf36XE.css">
+<style>body{padding:24px;background:#f7f8fa}#root{display:none}main{max-width:900px;margin:auto}button{padding:8px;margin:8px;border:1px solid #aab;border-radius:6px;background:white}#status{white-space:pre-wrap}#outside{margin-top:460px;padding:16px;border:1px solid #aab}textarea{display:block;width:95%;height:50px;background:white}[data-composer-seat]{position:fixed;bottom:0;height:90px;background:#eef1f5;width:90%;padding:10px;box-sizing:border-box}</style></head>
+<body><div id="root"></div><main><h1>Reader 独立合成 fixture</h1><pre id="status">Loading...</pre><div><button id="open-prose">打开正文</button><button id="open-math">打开公式</button><button id="open-code">打开代码</button><button id="open-missing">未加载正文</button><button id="dispose">卸载 reader</button></div><div id="outside">浮窗外部（移出不关闭）</div><div data-composer-seat><textarea id="draft" aria-label="合成草稿">合成草稿</textarea></div></main>
+<script>
+window.fixtureEvidence={expectedBootStops:0,errors:[],networkAttempts:[],violations:[],rootCreates:0,rootUnmounts:0,highlights:[]};
+const record=window.fixtureEvidence;
+window.fetch=(...a)=>{record.networkAttempts.push('fetch:'+a[0]);return Promise.reject(new Error('Fixture denies fetch'));};
+window.XMLHttpRequest=class{constructor(){record.networkAttempts.push('XHR');throw new Error('Fixture denies XHR');}};
+window.WebSocket=class{constructor(u){record.networkAttempts.push('WebSocket:'+u);throw new Error('Fixture denies WebSocket');}};
+window.EventSource=class{constructor(u){record.networkAttempts.push('EventSource:'+u);throw new Error('Fixture denies EventSource');}};
+window.addEventListener('error',e=>record.errors.push(String(e.message)));
+window.addEventListener('unhandledrejection',e=>record.errors.push(String(e.reason)));
+document.addEventListener('securitypolicyviolation',e=>record.violations.push({uri:e.blockedURI,directive:e.effectiveDirective}));
+window.__ModuleLoader__={create(o){window.fixtureModules=o.staticModules;record.expectedBootStops++;throw new Error('FixtureStop: synthetic loader captures modules and denies DSH app boot');}};
+</script>
+<script src="/source/core.js"></script><script src="/source/selection.js"></script><script src="/source/reader.js"></script>
+<script type="module">
+try{
+ await import('/official/assets/index--TtJvO-i.js');
+ const modules=window.fixtureModules;
+ const React=modules.react;
+ const nodes=new Map([
+ ['source-1',{kind:'assistant-step',data:{status:'settled',turn:1,blocks:[{kind:'reasoning',text:'REASONING_MUST_NEVER_APPEAR'},{kind:'text',text:'# 合成正文\n\n定位目标段落，只在source-1高亮。\n\n行内公式 $x^2+y^2=z^2$。\n\n$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$\n\n```javascript\nfunction square(x) {\n  const b = 2;\n  return x * x + b;\n}\n```'}]}}],
+ ['source-2',{kind:'assistant-step',data:{status:'settled',turn:1,blocks:[{kind:'text',text:'第二条正文：定位目标段落，只在source-1高亮。'}]}}],
+ ['running',{kind:'assistant-step',data:{status:'running',turn:1,blocks:[{kind:'text',text:'RUNNING_MUST_NEVER_APPEAR'}]}}],
+ ['user-1',{kind:'user',data:{blocks:[{kind:'text',text:'USER_MUST_NEVER_APPEAR'}]}}]
+ ]);
+ const snapshot={nodes,locations:{getTurn(){return ['source-1','source-2','running','user-1'];}}};
+ const ctx={uiConversation:{binding(sid){if(sid!=='synthetic-reader')throw new Error('Unexpected synthetic session');return {target(kind){if(kind!=='chat')throw new Error('Unexpected target');return {getSnapshot(){return snapshot;}};}};}}};
+ const realDom=modules['react-dom/client'];
+ function require(id){if(id==='react-dom/client')return {createRoot(el){record.rootCreates++;const root=realDom.createRoot(el);return {render(v){root.render(v);},unmount(){record.rootUnmounts++;root.unmount();}};}};if(!modules[id])throw new Error('Unmapped fixture require:'+id);return modules[id];}
+ const reader=createAnnotationReader({ctx,React,require});
+ const common={messageKey:'source-1',sourceTurn:1,prefix:'',suffix:'',offset:0};
+ document.getElementById('open-prose').onclick=e=>reader.toggle({...common,quote:'定位目标段落，只在source-1高亮。',exact:'定位目标段落，只在source-1高亮。'},e.currentTarget,{sessionId:'synthetic-reader',posKey:'doc:1-1'});
+ document.getElementById('open-math').onclick=e=>reader.toggle({...common,kind:'math',quote:'$x^2+y^2=z^2$',exact:'$x^2+y^2=z^2$'},e.currentTarget,{sessionId:'synthetic-reader',posKey:'math:1-1'});
+ document.getElementById('open-code').onclick=e=>reader.toggle({...common,kind:'code',quote:'```javascript\nconst b = 2;\n```',exact:'const b = 2;'},e.currentTarget,{sessionId:'synthetic-reader',posKey:'code:1-1'});
+ document.getElementById('open-missing').onclick=e=>reader.toggle({...common,messageKey:'missing',quote:'不存在'},e.currentTarget,{sessionId:'synthetic-reader',posKey:'missing'});
+ document.getElementById('dispose').onclick=()=>{reader.dispose();document.getElementById('status').textContent='DISPOSED';};
+ document.getElementById('status').textContent='READY / 原始官方MarkdownText / 合成snapshot / 无生产DSH';
+}catch(e){record.errors.push(String(e));document.getElementById('status').textContent='FAILED: '+e;}
+</script></body></html>

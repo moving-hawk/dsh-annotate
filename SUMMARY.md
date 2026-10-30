@@ -1,121 +1,72 @@
-# dsh-annotate — 会话交接摘要
+# dsh-annotate 重构验收摘要
 
-版本：**0.10.1**（2026-10-28）
-仓库：`/home/zjh/Code/agent/dsh-annotate`（独立 git 仓库，分支 `master`）
-最近提交：`fe5bc55`（阅读浮窗 + 提示词引用要求）
+- 版本：0.15.0；分支：`refactor-reading-annotations`。
+- 基线：原 8 项 Node 测试；当前构建加入核心/reader 契约回归。
+- 本次没有安装或切换全局插件，没有读取生产 profile/凭据，没有访问或写入真实会话，没有启动替代 DSH server。
+- 当前验收对象是**合成 fixture + 严格 fake ctx + 真实 Firefox/官方 renderer**，不是 `http://127.0.0.1:3080` 的端到端 GUI。
 
-## 一句话
+## 已完成的独立检查
 
-给 DSH Web 的助手回答加一层可持久化的批注：选中原文写注释，原文带虚线下划线与 `轮次-序号` 标签；批注历史在右侧栏按轮次折叠；输入框里用 `!2-1!` 引用批注，发送时展开成「编号 + 原文 + 注释」；宿主提示词要求模型在回复里引用对应的 `!2-1!`，客户端把回复里的 tag 渲染成可点标签。
+1. 阅读原插件与官方公开 input/snapshot/Markdown 契约；与 core/reader 分工协调。
+2. 使用系统 Firefox 159.0、Selenium 4.47.0、系统 geckodriver；所有 HOME/profile/TMPDIR/cache/日志/截图位于工作区的被忽略目录。
+3. 白名单静态服务仅绑定 `127.0.0.1:38173`。原始官方 shell 在创建共享模块表时被预期 `FixtureStop` 截断，不进入 DSH 应用启动。原始 `MarkdownText`、React、KaTeX/CSS/字体在本地只读加载。
+4. 所有网络 API 拒绝并记录，CSP `connect-src 'none'`；仅允许本地静态资源及原主题的内嵌 data 字体。
+5. 严格 fake input 拒绝缺 span/过期 draftRev；TokenSpan 校验包括整数、边界、版本 CAS 与 chip 压缩坐标。fake host 只承担环境准备和可观察适配，不是实际 Lexical。
 
-## 当前用户可见行为（v0.10.1）
+## 测试与证据
 
-**创建与展示**
-- 拖选助手正文 → 浮出「＋ 批注」→ 写注释（可空，Ctrl+Enter 保存）；保存后右侧栏自动打开。
-- 原文显示虚线下划线 + 右上角上标 `2-1`；悬停下划线只显示 comment（宽度自适应，最高 260px，超出滚动）；上标没有 hover，左键跳原文。
-- 同一处多次重叠：按区间聚类，默认显示最新一条；分组 tag 变琥珀色，右键下划线在历史版本间循环。
-- 单击下划线编辑：未发送原地改；已发送生成**当前轮新批注**，旧批注保留，新批注带 `历史批注：!2-1!` 链。
+最终 Node 检查 **30/30 通过**，生成 bundle 新鲜度/语法与 `git diff --check` 通过。以下为最终独立验收结果（状态数不是独立测试案例数）：
 
-**右侧栏「批注」标签页**
-- 历史轮次在上、默认折叠并显示条数；当前轮次在最下、默认展开。
-- 条目：编号（可点跳原文）、添加时间、原文、注释；相互重叠的条目底部列「重叠 2-1」琥珀 tag，点击切换。
-- 右键条目：上方/下方自适应打开整轮正文的阅读浮窗；再次右键同一条目、右键浮窗内部关闭。
-- 待发送可编辑/删除；已发送只读，✎ 会生成当前轮新批注。
+| 验收层 | 结果 | 内容与结构化证据 |
+|---|---|---|
+| Reader 真正官方渲染 | 12 状态通过 | 正文过滤、限定 source、移出不关/外部输入、Esc/拖动/右键、640px/半屏、缺源提示、异步 Shiki Range、3 roots 全部 unmount；[JSON](<.screenshots/refactor/evidence/reader.json>) |
+| 严格 fake input + fallback 工具条 | 39 状态通过 | 一键追问、两类同段、note codec/发送隔离、显式复制 note、已发送修订立即草稿、整条提问 hover、最近 reply 与旧版本/notes 跳转、bulk 仅 question、正常 composer 复制；[JSON](<.screenshots/refactor/evidence/app-fallback.json>) |
+| public registry + fake slot host | 39 状态通过 | 同样流程；真实插件 register/handler/slot/actions/dismiss，注册 1 次、打开/关闭各 2 次；[JSON](<.screenshots/refactor/evidence/app-native.json>) |
+| 真正复制 → 原生 Ctrl+V | 9 cases / 50 状态通过 | 局部行内式→整式 TeX、文式混选、局部独立式→整式 TeX、代码局部/整块/混选、reader 内公式与代码；另以真实点击工具条「复制」验证 Clipboard API 后原生粘贴完整 display TeX；[JSON](<.screenshots/refactor/evidence/copy.json>) |
+| Rich 引用与重新装饰 | 2 类 / 6 状态通过 | 局部 display→整式 anchor 与完整右上标签；局部代码→语言/缩进围栏；重挂后标记不重复、KaTeX/MathML 不破坏；[JSON](<.screenshots/refactor/evidence/rich.json>) |
 
-**输入框**
-- 不再自动插入批注块，也没有数量气泡。
-- `!2-1!` 变成官方 reference chip；右键芯片打开阅读浮窗；发送时由 codec 展开成 `!2-1! “原文” — 注释`。
-- 批量引用：`!all!`（当前轮待发送全部）、`!2-*!`、`!2-[1,3,5]!`、`!2-[1-3]!`。
-- 发送后：被引用的编号不变；当前轮未引用的待发送批注重编号到下一轮（未发送编号安全重排）。
-- 发送出去的用户消息里 `!2-1!` 渲染为蓝色芯片，后面引文变斜体 + 左侧强调线；芯片可右键预览、左键跳原文。
+Clipboard 证据包含 8 个 trusted 原生 copy 事件路径及 1 个真实工具条 Clipboard API 点击路径，都通过实际原生粘贴值核对，**未 mock `writeText`**。最终涉及剪贴板的 suites 串行运行。局部代码的鼠标选区若包含前导换行，期望值依据实际选区保留，不通过 trim 掩盖。
 
-**阅读浮窗**
-- 520px 宽、120–260px 高、可滚动；打开时自动滚到被批注段落并高亮。
-- 鼠标移入不关闭；只有再次右键触发源或右键浮窗内部关闭。
-- 顶部 grip 可拖动，位置记忆（`state.readerPos`），方便对照预览打字。
+主要终态截图已实际打开核对；逐键焦点/选中等中间状态全部保存并做 DOM 检查，但不宣称对每张近似重复截图完成全面视觉设计审计。工具条「复制」最后另做了真实 Clipboard API 点击回归，不以快捷键通过代替该项；[实际粘贴截图](<.screenshots/refactor/evidence/copy-09-toolbar-native-paste.png>)。
 
-**提示词**
-- 宿主 `index.mjs` 注册静态 section：回复针对批注时必须在对应句子/段落开头写 `!N-M!`，逐条引用、不得编造。
-- 客户端把回复里的 `!N-M!` 渲染成 `.dshAnnoReplyTag`；实测真实回复出现 3 个 `!2-1!` 并渲染成功。
+- [Reader 正文 / 真正 KaTeX 与代码块](<.screenshots/refactor/evidence/reader-01-prose.png>)
+- [Shiki 稳定后代码定位](<.screenshots/refactor/evidence/reader-09-code-stable.png>)
+- [Reader 逐态结构化证据](<.screenshots/refactor/evidence/reader.json>)
 
-## 架构
+源码测试入口：[reader](<test/refactor-gui-reader.py>)、[app / fallback 与 public registry fake host](<test/refactor-gui-app.py>)、[真实 copy/paste](<test/refactor-gui-copy.py>)、[公式代码引用重装饰](<test/refactor-gui-rich.py>)。服务入口：[静态白名单 server](<test/refactor-gui-server.py>)。
 
-```
-lib/client.js     浏览器 bundle（手写 CJS factory, window.__ModuleLoader__.load）
-index.mjs         Node 半侧：ctx.systemPrompt.section(...)
-cordis.patch.yml  bundle 层插入插件行
-install.sh / uninstall.sh / scripts/select-bundle.mjs
-test/             纯函数单测 + Selenium 验收脚本
-README.md / DESIGN.md / SUMMARY.md
-```
+## 验收中发现并推动修复
 
-客户端内部（`createApp`）：
-- **Store**：per-session localStorage `dsh-annotate/v1/<sid>`；items + 旧 block；`renumber`、`markSent`、订阅。
-- **锚点**：`messageKey`、`role`、`sourceTurn`、`quote`、`prefix/suffix`、`offset`、`blockIndex`、`heading`、`context`（所在段）、`messageText`、`turnText`（整轮 assistant 文本）。
-- **装饰器**：mark/sup；重叠聚类；`clusterPicks` 右键循环；用户消息 tag（`decorateUserTags`）；回复 tag（`decorateReplyTags`）；MutationObserver + 定期安全重装饰。
-- **选择/编辑**：选区浮条、浮动编辑器（new/edit/revise）。
-- **右侧栏**：`ctx.sidebarRightTabs.register` + `sidebar.right.pane.tab` slot，React body。
-- **引用芯片**：`ctx.inputTriggers.registerSource({trigger:'@', name:'annotate', codec})`；`shell.insertReference`；`!...!` 扫描；批量表达式用 `slash/input-insert-text` 展开。
-- **跳转**：`attemptJump` 最多 8 次，展开折叠分组 / 点「加载更早」/ 滚到顶，找到后 flash。
-- **阅读浮窗**：`showReader/toggleReader`，`readerPos` 记忆。
+- 真实官方 Shiki 异步重建代码 DOM 后，CSS Highlight 的 Range 变为空：reader 增加仅限 source 的局部观察与 rAF 去抖重定位，关闭时清理。
+- 最初 fake ctx 过宽松，掩盖一键追问漏必填 TokenSpan：该早期通过结论已撤回；实现改用公开 `insertReference(ref, span)`、检查 applied，fake 同时加严格拒绝守卫，重新验收。
+- 官方代码 DOM 没有 `language-*` 或 data language，只有独立 banner infostring：补充读取此真实结构，避免复制/引用丢语言。
+- 旧 question 历史切换与 note/question 共享区间的跳转装饰修复：严格两支行为回归通过。
+- Display 标签向上偏移 4px 被官方 `overflow-y:hidden` 裁切：改为 clip 内部，最终几何断言与实际截图同时通过。
 
-## 关键决策
+## 明确局限
 
-- 编号 `轮次-序号`，`N` 是发送轮次（创建时 = 最后一轮 + 1）。
-- 引用文本统一 `!N-M!`（不用 `[N-M]`，避免与 markdown/数组撞）。
-- 只有被引用的批注才发送；未引用批注留在侧栏。
-- 重叠不拒绝：聚类 + 默认最新 + 右键历史 + 琥珀色。
-- 已发送不可改；编辑生成当前轮新版本。
-- 预览全部走右键；hover 只服务于下划线 comment。
-- 系统提示词是静态段，不逐轮变化，KV cache 影响小。
+- 未做 `3080` 生产鉴权或真实会话测试；没有真实发送、模型响应或真实 RPC 验证。
+- public registry 分支使用真实插件 handler/slot 组件与合成 host；不证明真实 Chat 的 owner 优先级、多插件竞争菜单或真实布局不会冲突。
+- composer 是严格 fake facade，不证明真实 Lexical/IME/撤销/光标行为；早期宽松 fake 结果不作为最终验收。
+- Firefox headless Linux 的 Ctrl+C/Ctrl+V 能验证该环境的原生剪贴板路径；不等于 macOS Cmd+C 或其他浏览器跨平台验证。工具条的 Clipboard API 动作也不能由快捷键结果替代证明。
+- 真正超长会话的分页/折叠、虚拟卸载、多会话切换、fork、跨设备同步与生产存储迁移未端到端验证。
+- Reader 官方代码字体实际为 11px/19px，来自宿主默认 token；未另设偏好。暗色/窄屏、拖动中关闭的浏览器压力场景未全面覆盖；部分清理由独立生命周期单测覆盖。
+- Firefox Selenium 不支持通用 console-log API；页面错误事件/未处理 rejection/CSP 与可见状态单独记账，不宣称收集了全部浏览器 console。
+- 测试依赖本机官方安装路径与静态 asset hash；升级后应先重新核对。所有截图只来自合成数据，不代表生产界面已更新。
 
-## 测试方式
+## 进程与 managed jobs 收尾
 
-- `test/pure.test.mjs`：编号、块格式、草稿剥离。
-- Selenium（系统 Firefox / geckodriver）脚本：
-  `gui_flow.py`、`gui_sidebar.py`、`gui_chip.py`、`gui_overlap.py`、`gui_revise.py`、`gui_replytag.py`、`gui_v4..v10.py`、`gui_prompt_cite.py`。
-- 从 `~/.dsh/.credentials.yaml` 现签本地 cookie，或使用启动 URL token。
-- **不在用户已有会话里测试**：每次新建一次性会话，测完 `delete-batch`（需等 turn 结束）。
-- 当前用户给的启动 URL token：`9r_TliAUadKDMxCh-Ora8pXCUWZkQPyOaNRRchWRq1k`（进程重启会变）。
+全部 jobs 已通过 `job_output` 收集，无运行中的测试 job。全部 Firefox 在 `finally` 中 quit，隔离 profile 清理仅限工作区。静态 server 全部主动 `job_kill` 后收集为 SIGTERM；最后 `127.0.0.1:38173` 的 `connect_ex=111`，确认端口释放。服务日志未发现 `3080`、API/RPC 或写请求。
 
-## 已知问题 / 限制
+- Server（均 killed/SIGTERM）：`bash-1c96791f50db489c`、`bash-e7de4ab72d1d4bed`、`bash-4047556b13e64db9`、`bash-674e96329e97491e`、`bash-88556c7648044d0e`、`bash-7923d9c619b44405`。
+- 最终有效通过（均 collected/exit 0）：renderer `bash-3635a8a1f47c4fdd`；reader `bash-0290c68fe51c44e2`；fallback `bash-5598fa61acc84af8`；native `bash-e7ff985c488d40f8`；copy 八例 `bash-371848439a4e4d61` 及最终工具条扩展九例 `bash-7ba8c5c7aff74bf7`；rich `bash-d81ffe59a3cf40ea`；只读 DOM probe `bash-c9aa2d84922f4a34`；最终 Python 8 文件语法 / diff / Node 30 项检查 `bash-5c76ae27dd954473`。
+- 较早阶段失败（均 collected/exit 1，最终复跑取代）：`bash-946ae0bc13b14243`、`bash-417d3fbd74d84236`（fixture CSP）；`bash-1ab331285ddf4d03`（真实 reader Range bug）；`bash-0834a2edd5b94c48`（fixture data-font CSP）；`bash-bec67a8ce2b84133`、`bash-72b51760887646c9`（测试 pointer API）；`bash-56849f54bd2042d7`、`bash-ca777b4353bb40a7`（fixture locator/fake host）；`bash-ba177603969f428c`（代码语言丢失）；`bash-31cc577deef04e30`、`bash-903adb2301db49f2`、`bash-5e9edfa5ccdf43c0`、`bash-a66e10529e7b4540`（观测未等待 smooth scroll / stale element）；`bash-851aa306e64b4500`（前序 tooltip 遮住下一选择）。失败从未用 JS 修改选区或点击来强行绕过；修正准备/定位后重新开始受影响流程。
+- 中间阶段 exit 0 但不作为最终验收：`bash-580cc35440304611`、`bash-104bad3ceddb43b7`（宽松 fake，结论撤回）；`bash-2bfd9cce2b6f4361`、`bash-bc2638d03a8a4dff`（rich 几何初验，随后发现标签裁切，以最终 rich 替代）。
 
-- 当前这个长会话里的老消息可能没有装饰（页面在插件加载前渲染）；新会话正常。刷新/重开应触发全量装饰。
-- 宿主半侧（提示词）改动需要宿主重新装载插件；已通过触碰 profile 清单触发过一次重组，但重启最可靠。
-- 阅读浮窗默认包含整轮 assistant markdown 正文（reasoning 已尽量排除，取 `[class*="_markdown_"]`）；代码块/LaTeX 尚未渲染，只是纯文本。
-- 虚拟滚动/分页的自动加载逻辑已实现但未在真正的超长历史上实测。
-- 侧栏只读当前选中会话的 store；后台会话 tab 未完全隔离。
-- 旧插件 `@changfenhuang/dsh-annotation` 仍启用，会和本插件同时出现选择浮条；建议停用。
-- 批注存浏览器 localStorage，不跨设备。
-- 会话 fork 继承已实现（0.11.0）：fork 时的切点轮次之前创建的批注复制到子会话，之后的不复制；切点由本页触发 fork 时记录的 `lastTurn()` 决定，插件晚加载时回退到子会话当时渲染的最大轮次。
+调查用 shell 源码摘录与提取脚本已从 fixture 源目录删除；官方 bundle 未复制进仓库。截图/缓存/派生审计材料仅位于被忽略目录。
 
-## v0.11（本版）
+推荐两张最终截图：[完整右上 display 标签](<.screenshots/refactor/evidence/rich-02-display-question.png>)、[reader 公式原生复制粘贴](<.screenshots/refactor/evidence/copy-07-reader-inline-native-paste.png>)。
 
-- 阅读浮窗位置按「来源 + 批注 id」分别记忆（`doc:2-1` / `side:2-1` / chip），拖动正文浮窗不再影响侧栏浮窗；位置写进 `dsh-annotate/v1/reader-positions`。
-- hover 闪烁修复：装饰器加行级 stamp（`data-dsh-anno-stamp` = epoch + picks + store 版本 + 文本摘要），内容没变就不重建 mark；`onMutations` 把带 `data-dsh-annotate` 的自身浮层当作内部改动，不再触发重新装饰。之前每开一次提示浮窗都会触发一次全量 unwrap/rebuild，指针下的 mark 被替换后触发 mouseout/mouseover，形成提示浮窗自激闪烁。
-- fork 继承：包装 `ctx.sessions.fork`，在 `onCreated` 里记录 `{parentId, cutTurn}` 到 `dsh-annotate/v1/fork-cuts`；子会话 bind 时把父会话中 `turn <= cutTurn` 的批注复制进来（保留 id、sentAt、previousTags，加 `inheritedFrom`）。子会话刷新不会重复继承（`done` 标记 + id 去重）。
-- 测试：`gui_v11.py` 三项全过（hover 2.2s 内 tipAdds=1 / markRemoved=0；正文与侧栏浮窗位置独立且各自记忆；fork 子会话继承 `2-1`、排除 `3-1`，刷新后仍 1 条 1 个 mark）。
+## 接管
 
-## v0.12–v0.14（本段）
-
-- 正文阅读浮窗限制在输入框上方（`[data-composer-seat]` 的 top），拖动也夹在同一区域；位置按 `doc:<id>` / `side:<id>` / chip 分别记忆。
-- 已发送批注在用户消息里改为整块渲染（左竖线 + `批注 2-1` + 原文 + 注释），全正体；单击只有编号跳转，右键整块开预览。
-- 原文处上标改为「标记」语义：单击列出这条批注在别处的引用（用户消息 / 回复引用 / 输入框草稿）并可跳转；右键列出该处的历史批注，选一条切换；当前轮的批注可在该列表里删除。
-- 新建/修改批注的浮窗可用标题栏拖动，位置复用。
-- 新增批注不再自动打开右侧栏（改为手动：右上角「打开右侧边栏」→「批注」）。
-- 视觉对齐官方 tokens：`--dsw-radius-sm/md/lg`、`.5px` 边框、13px/20px 正文、官方引用样式（回复里的 `2-1` 为纯文本蓝字，不再用胶囊）。
-- 装饰循环逐行 try/catch，user row 每 tick 重试，避免单行异常导致整轮不装饰。
-- 测试：`gui_v13.py`（标记/引用/删除/拖动/无自动侧栏）、`gui_v14.py`（引用列表与跳转）、`gui_v12.py`（浮窗避让输入框 + 批注块）通过；v9/v10/v11 回归通过（侧栏改为显式打开）。
-
-## 本次留下的测试会话
-
-- `session-8dc1d912-fe73-41ff-b89a-3897ec328c8b`：空白的「新会话」，留给用户测试用（未删除）。
-- 其余测试会话均已删除。
-
-## 下一步候选
-
-1. 预览里渲染代码块 / LaTeX（复用 reader body 的内容块）。
-2. 超长历史下验证自动加载（真正的 paged session）。
-3. 侧栏多会话隔离。
-4. 考虑停用旧插件或在冲突时提示。
-5. 用户对预览尺寸/位置/交互的进一步微调。
+源码与构建说明见 [README](<README.md>)，模块/契约见 [DESIGN](<DESIGN.md>)。用户审查生成物后自行选择目标 profile 手动安装；本轮不代劳覆盖生产环境。

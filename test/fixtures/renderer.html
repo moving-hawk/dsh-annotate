@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>dsh-annotate isolated official renderer fixture</title>
+<link rel="stylesheet" href="/official/theme.css">
+<link rel="stylesheet" href="/official/assets/vendor-DV2921Zo.css">
+<link rel="stylesheet" href="/official/assets/index-Jtzf36XE.css">
+<style>body{margin:24px;background:#f7f8fa;color:#202124;font-family:system-ui}#root{display:none}main{max-width:900px;margin:auto}#status{white-space:pre-wrap}#rendered{background:white;padding:20px;border:1px solid #ccd2da;border-radius:12px}</style>
+</head><body><div id="root"></div><main><h1>合成隔离 fixture / 官方 MarkdownText</h1><pre id="status">Loading official shared modules...</pre><div id="rendered"></div></main>
+<script>
+window.fixtureEvidence = {expectedBootStops:0, errors:[], networkAttempts:[], violations:[]};
+const record = window.fixtureEvidence;
+window.fetch = (...args) => {record.networkAttempts.push('fetch:'+String(args[0])); return Promise.reject(new Error('Fixture denies fetch'));};
+window.XMLHttpRequest = class {constructor(){record.networkAttempts.push('XHR');throw new Error('Fixture denies XHR');}};
+window.WebSocket = class {constructor(url){record.networkAttempts.push('WebSocket:'+String(url));throw new Error('Fixture denies WebSocket');}};
+window.EventSource = class {constructor(url){record.networkAttempts.push('EventSource:'+String(url));throw new Error('Fixture denies EventSource');}};
+document.addEventListener('securitypolicyviolation', e => record.violations.push({uri:e.blockedURI,directive:e.effectiveDirective}));
+window.addEventListener('error', e => record.errors.push(String(e.message)));
+window.addEventListener('unhandledrejection', e => record.errors.push(String(e.reason)));
+window.__ModuleLoader__ = {create(options){window.fixtureModules=options.staticModules;record.expectedBootStops++;throw new Error('FixtureStop: captured shared modules; production app boot intentionally denied');}};
+</script>
+<script type="module">
+try {
+ await import('/official/assets/index--TtJvO-i.js');
+ const modules=window.fixtureModules;
+ if(!modules) throw new Error('Official shared modules were not captured');
+ const React=modules.react;
+ const {createRoot}=modules['react-dom/client'];
+ const {MarkdownText}=modules['@deepseek-ai/dsh-client-ui-primitives'];
+ window.fixtureRoot=createRoot(document.getElementById('rendered'));
+ window.fixtureRoot.render(React.createElement(MarkdownText,{text:'# 原始 Markdown 正文\n\n合成内容，行内公式 $x^2+y^2=z^2$。\n\n$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$\n\n```javascript\nfunction square(x) {\n  return x * x;\n}\n```\n\n**正文** 与 `inline code`。',streaming:false,labels:{code:{copyLabel:'复制代码',copiedLabel:'已复制',toolbarLabels:{codeLabel:'代码',wrapLabel:'换行',unwrapLabel:'不换行'}},footnotes:'脚注'}}));
+ document.getElementById('status').textContent='READY: original installed MarkdownText, React and createRoot captured; no DSH boot/profile/session. Expected FixtureStop='+window.fixtureEvidence.expectedBootStops;
+} catch(error) {window.fixtureEvidence.errors.push(String(error));document.getElementById('status').textContent='FAILED: '+error;}
+</script></body></html>
