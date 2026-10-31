@@ -22,9 +22,14 @@ function createApp(ctx) {
     forkTries: 0,
     toast: null,
     toastTimer: 0,
+    toastAnchor: null,
+    toastAnchorRect: null,
     decorateTimer: 0,
     lastSeenTurn: 0,
     tickTimer: 0,
+    chipDock: null,
+    chipDockTimer: 0,
+    commentBackfill: null,
     disposers: [],
     disposed: false,
   };
@@ -40,43 +45,13 @@ function createApp(ctx) {
     return timer;
   }
 
-  function insertQuestion(item) {
-    if (!isQuestion(item)) return false;
-    var shell = shellOf(state.sessionId);
-    if (!shell) return false;
-    // Append through the public revision-guarded facade. Chip occurrences occupy
-    // one detect-coordinate unit, not their clipboard token's string length.
-    try {
-      var snapshot = shell.state.getSnapshot();
-      var span = draftEndSpan(snapshot);
-      var applied = shell.insertReference(
-          {
-            source: 'annotate',
-            ref: item.id,
-            label: item.id,
-            appearance: 'session',
-            clipboardText: '!' + item.id + '!'
-          },
-          span);
-      if (applied) {
-        if (typeof shell.focus === 'function') shell.focus();
-        return true;
-      }
-    } catch (_) {
-    }
-    toast('引用未插入，请在输入框输入 !' + item.id + '!');
-    return false;
-  }
-  function askFromNote(item) {
-    if (!isNote(item)) return;
-    var question = addAnnotation(item.anchor, item.note, [], 'question');
-    insertQuestion(question);
-    decorateAll();
-  }
+  // A question never touches the composer: it only creates the record and the
+  // source marker. The user types `!n-m!` in the input to reference it, and
+  // the next user comment becomes the question's comment on send.
   function selectionAction(index, anchor, rect) {
     hideBar();
     if (index === 0) {
-      insertQuestion(addAnnotation(anchor, '', [], 'question'));
+      addAnnotation(anchor, '', [], 'question');
       decorateAll();
     } else if (index === 1)
       openEditor({mode: 'new', type: 'note', anchor: anchor, quote: anchor.quote, rect: rect});
@@ -141,22 +116,167 @@ function createApp(ctx) {
       return [];
     }
   }
-  function renumberPending(turn) {
-    var changes = store.renumber(turn);
-    if (!changes) return false;
-    var shell = shellOf(state.sessionId), draft = shell && readDraft(shell);
-    if (draft)
-      writeDraft(shell, draft.replace(/!(\d+-\d+)!/g, function(token, id) {
-        return changes[id] ? '!' + changes[id] + '!' : token;
-      }));
+  // ---------- annotation id changes (delete / turn move) ----------
+  // The draft is one text document plus atomic chip occurrences, so a rewrite of
+  // several chips at once has to go through `setDraft`: read the plain text,
+  // drop/rename the `!n-m!` tokens there, and let the next chip scan turn the
+  // remaining tokens back into chips. This keeps the user's typed text and never
+  // leaves a token that scanChips() would insert again.
+  function applyTagChanges(text, skipId, changes) {
+    return String(text == null ? '' : text).replace(/!(\d+-\d+)!/g, function(token, id) {
+      if (skipId && id === skipId) return token;
+      return changes && changes[id] ? '!' + changes[id] + '!' : token;
+    });
+  }
+
+  function isFrozenPhase(phase) {
+    return phase === 'adjudicating' || phase === 'submitting' || phase === 'sending';
+  }
+
+  function writeDraftText(shell, text) {
+    if (!shell || typeof text !== 'string') return false;
+    var written = false;
+    try {
+      shell.setDraft(text);
+      written = true;
+    } catch (_) {
+      written = false;
+    }
+    if (!written) return false;
     scheduleChipScan();
+    scheduleChipDock(60);
+    return true;
+  }
+
+  // Rewrite every `!old!` token in the draft and rebuild the chips, so a
+  // renumbered record still points at the same annotation.
+  function rewriteDraftTags(changes) {
+    if (!changes || typeof changes !== 'object') return false;
+    var shell = shellOf(state.sessionId), snapshot = shell && readSnapshot(shell);
+    if (!snapshot) return false;
+    var draft = String(snapshot.draft || '');
+    var next = applyTagChanges(draft, '', changes);
+    if (next === draft) return false;
+    return writeDraftText(shell, next);
+  }
+
+  // The chip's own token plus every renumbered token leaves the draft in one
+  // setDraft write. The record is already gone, so nothing can re-chip it.
+  function removeDraftTag(id, changes) {
+    if (!id) return false;
+    var shell = shellOf(state.sessionId), snapshot = shell && readSnapshot(shell);
+    if (!snapshot) return false;
+    if (isFrozenPhase(snapshot.phase)) return false;
+    var draft = String(snapshot.draft || '');
+    var token = '!' + id + '!';
+    var at = draft.indexOf(token);
+    if (at < 0)
+      return changes && typeof changes === 'object' ? rewriteDraftTags(changes) : false;
+    var end = at + token.length;
+    // insertReference() leaves one separator space after a chip. Drop it when it
+    // is redundant (the token starts the line/draft or a space already precedes
+    // it); keep it when it separates two words, so neighbours never merge.
+    var before = at > 0 ? draft.charAt(at - 1) : '';
+    if (draft.charAt(end) === ' ' && (before === '' || /\s/.test(before))) end += 1;
+    var next = applyTagChanges(draft.slice(0, at) + draft.slice(end), id, changes);
+    if (writeDraftText(shell, next)) return true;
+    // Fallback: revision-guarded deletion of the chip's single detect unit.
+    return removeChipSpan(shell, snapshot, id);
+  }
+
+  function findOccurrence(snapshot, id) {
+    var occurrences = snapshot && snapshot.occurrences || [];
+    for (var i = 0; i < occurrences.length; i++) {
+      if (occurrences[i].source === 'annotate' && occurrences[i].ref === id) return occurrences[i];
+    }
+    return null;
+  }
+
+  function removeChipSpan(shell, snapshot, id) {
+    var occurrence = findOccurrence(snapshot, id);
+    if (!occurrence || !shell || typeof shell.insertText !== 'function') return false;
+    var applied = false;
+    try {
+      // One chip occupies exactly one detect unit.
+      applied = shell.insertText(
+          '', draftSpanToDetect(snapshot, occurrence.offset, occurrence.offset + 1));
+    } catch (_) {
+      applied = false;
+    }
+    if (applied) scheduleChipDock(30);
+    return applied === true;
+  }
+
+  // After a new turn starts, unsent questions move to the new question turn.
+  // The store owns the renumbering; this only adapts the draft.
+  function movePendingTo(turn) {
+    var changes = false;
+    try {
+      if (store && typeof store.movePendingTo === 'function')
+        changes = store.movePendingTo(turn);
+      else if (store && typeof store.renumber === 'function')
+        changes = store.renumber(turn);
+    } catch (_) {
+      changes = false;
+    }
+    if (!changes) return false;
+    rewriteDraftTags(changes);
+    return true;
+  }
+  function renumberPending(turn) {
+    return movePendingTo(turn);
+  }
+
+  // One delete path for the sidebar and the chip ×: remove the record, then
+  // strip its own token plus every renumbered token from the draft. Deleting a
+  // note renumbers its source turn; deleting an unsent question renumbers that
+  // question turn (sent ids never change).
+  function deleteAnno(id, anchorEl) {
+    // Snapshot the trigger box first: removing a chip rewrites the draft and
+    // detaches the element before the hint exists.
+    var anchorRect = anchorRectOf(anchorEl);
+    var item = id ? store.get(id) : null;
+    if (!item) {
+      // A chip whose record disappeared elsewhere still has to leave the
+      // composer, so the send cannot reference an unknown annotation.
+      var stale = id ? removeDraftTag(id, null) : false;
+      if (stale) {
+        toast('已移除失效引用 !' + id + '!', anchorEl, anchorRect);
+        scheduleChipDock(40);
+      }
+      return stale;
+    }
+    if (isQuestion(item) && item.sentAt) {
+      // Sent questions keep their record and history; only the reference that
+      // has not been sent yet leaves the composer.
+      var unlinked = removeDraftTag(item.id, null);
+      hideTip();
+      hideChooser();
+      decorateAll();
+      scheduleChipDock(40);
+      if (unlinked)
+        toast('已移除引用 !' + item.id + '!，已发送的追问记录保留', anchorEl, anchorRect);
+      return unlinked;
+    }
+    var changes = false;
+    try {
+      changes = store.remove(item.id);
+    } catch (_) {
+      changes = false;
+    }
+    if (changes === false || changes === undefined || changes === null) return false;
+    removeDraftTag(item.id, typeof changes === 'object' ? changes : {});
+    hideTip();
+    hideChooser();
+    decorateAll();
+    scheduleChipDock(40);
     return true;
   }
 
   function isOurs(element) {
     return element && element.closest ?
         element.closest(
-            '.dshAnnoBar,.dshAnnoEditor,.dshAnnoDock,.dshAnnoTip,.dshAnnoToast,.dshAnnoReader,.dshAnnoChooser') :
+            '.dshAnnoBar,.dshAnnoEditor,.dshAnnoDock,.dshAnnoTip,.dshAnnoToast,.dshAnnoReader,.dshAnnoChooser,.dshAnnoChipDock,.dshAnnoChipDel') :
         null;
   }
 
@@ -196,21 +316,16 @@ function createApp(ctx) {
     }
   }
 
-  function readDraft(shell) {
+  // The published input snapshot: {draft, occurrences, draftRev, phase, ...}.
+  // `draft` is clipboard text, occurrence offsets index into it, and every chip
+  // occupies one detect unit.
+  function readSnapshot(shell) {
+    if (!shell || !shell.state || typeof shell.state.getSnapshot !== 'function') return null;
     try {
       var snapshot = shell.state.getSnapshot();
-      return snapshot && typeof snapshot.draft === 'string' ? snapshot.draft : '';
+      return snapshot && typeof snapshot === 'object' ? snapshot : null;
     } catch (_) {
       return null;
-    }
-  }
-
-  function writeDraft(shell, text) {
-    try {
-      shell.setDraft(text);
-      return true;
-    } catch (_) {
-      return false;
     }
   }
 
@@ -394,7 +509,13 @@ function createApp(ctx) {
     state.editorPayload = null;
   }
 
+  // Only private notes have an editor now. Questions are created by marking
+  // the source passage and are referenced by typing their id in the composer.
   function openEditor(payload) {
+    if (!payload) return;
+    var noteItem = payload.anno && isNote(payload.anno) ? payload.anno : null;
+    if (payload.anno && !noteItem) return;
+    if (!noteItem && payload.type !== 'note') return;
     closeEditor();
     hideBar();
     var card = document.createElement('div');
@@ -407,23 +528,14 @@ function createApp(ctx) {
     var title = document.createElement('div');
     title.className = 'dshAnnoEditorTitle';
     var titleText = document.createElement('span');
-    if (payload.mode === 'edit') {
-      titleText.textContent = (isNote(payload.anno) ? '编辑笔记 ' : '编辑追问 ') + payload.anno.id;
-    } else if (payload.mode === 'revise') {
-      titleText.textContent = '修订批注 ' + payload.anno.id;
-    } else {
-      titleText.textContent = payload.type === 'note' ? '新建笔记' : '新建追问';
-    }
+    titleText.textContent = noteItem ? '编辑笔记 ' + noteItem.id : '新建笔记';
     var titleMeta = document.createElement('span');
     titleMeta.style.cssText =
         'font-weight:400;font-size:11px;color:var(--dsw-alias-label-tertiary,#7a7a80);';
-    if (payload.mode === 'edit' || payload.mode === 'revise') {
-      titleMeta.textContent = locationText(payload.anno.anchor) +
-          (payload.mode === 'revise' ? ' · 将生成第' + (lastTurn() + 1) + '轮的新批注' : '');
+    if (noteItem) {
+      titleMeta.textContent = locationText(noteItem.anchor);
     } else if (payload.anchor) {
-      titleMeta.textContent = payload.type === 'note' ?
-          '原文第' + payload.anchor.sourceTurn + '轮 · 私人笔记' :
-          '第' + (lastTurn() + 1) + '轮追问';
+      titleMeta.textContent = '原文第' + payload.anchor.sourceTurn + '轮 · 私人笔记';
     }
     title.appendChild(titleText);
     title.appendChild(titleMeta);
@@ -431,19 +543,13 @@ function createApp(ctx) {
     var quote = document.createElement('div');
     quote.className = 'dshAnnoEditorQuote';
     quote.textContent = '“' +
-        truncate((payload.mode === 'edit' || payload.mode === 'revise') ?
-                     normalizeText(payload.anno.anchor.quote) :
-                     normalizeText(payload.quote),
-                 220) +
+        truncate(
+            normalizeText(noteItem ? noteItem.anchor.quote : payload.quote), 220) +
         '”';
 
     var textarea = document.createElement('textarea');
-    textarea.placeholder = payload.type === 'note' || isNote(payload.anno) ?
-        '写下私人笔记（不会发送）' :
-        '写下专属注释（追问内容可在主输入框补充）';
-    textarea.value = (payload.mode === 'edit' || payload.mode === 'revise') ?
-        String(payload.anno.note || '') :
-        '';
+    textarea.placeholder = '写下私人笔记（不会发送）';
+    textarea.value = noteItem ? String(noteItem.note || '') : '';
     textarea.addEventListener('keydown', function(event) {
       if (event.key === 'Escape') {
         event.stopPropagation();
@@ -561,17 +667,13 @@ function createApp(ctx) {
     var payload = state.editorPayload;
     if (!payload) return;
     var value = String(note == null ? '' : note);
-    if (payload.mode === 'edit') {
+    if (payload.mode === 'edit' && payload.anno && isNote(payload.anno)) {
       store.updateNote(payload.anno.id, value);
-    } else if (payload.mode === 'new') {
-      addAnnotation(payload.anchor, value, [], payload.type);
-    } else if (payload.mode === 'revise') {
-      insertQuestion(addAnnotation(
-          payload.anno.anchor, value, [payload.anno.id].concat(payload.anno.previousTags || [])));
+    } else if (payload.mode === 'new' && payload.type === 'note' && payload.anchor) {
+      addAnnotation(payload.anchor, value, [], 'note');
     }
     closeEditor();
     decorateAll();
-    syncComposer();
   }
 
   // ---------- tooltip ----------
@@ -605,24 +707,19 @@ function createApp(ctx) {
       if (!item) return;
       var note = document.createElement('div');
       note.className = 'dshAnnoTipNote';
-      note.textContent = (isNote(item) ? '笔记 ' : '追问 ') + id + ' · ' +
-          (String(item.note || '').trim() || '（无专属注释）');
+      // A pending question has no comment yet: its text is whatever the user
+      // types under the reference, and only a sent question gets it back-filled.
+      // Hovering the source marker shows only the record's own text: a note's
+      // note, or the comment a sent question received. The whole user message
+      // is not repeated here (the sidebar keeps the full history).
+      var noteText = String(item.note || '').trim();
+      if (isNote(item))
+        note.textContent = '笔记 ' + id + ' · ' + (noteText || '（无专属注释）');
+      else if (!item.sentAt)
+        note.textContent = '追问 ' + id + ' · 待发送';
+      else
+        note.textContent = '追问 ' + id + ' · ' + (noteText || '（无 comment）');
       tip.appendChild(note);
-      if (isQuestion(item) && item.sentAt) {
-        var questions = userQuestions(id);
-        if (!questions.length) {
-          var unavailable = document.createElement('div');
-          unavailable.className = 'dshAnnoTipContext';
-          unavailable.textContent = '关联提问尚未加载';
-          tip.appendChild(unavailable);
-        }
-        questions.forEach(function(question) {
-          var whole = document.createElement('div');
-          whole.className = 'dshAnnoTipContext';
-          whole.textContent = '整条提问（含所有引用）：\n' + question.text;
-          tip.appendChild(whole);
-        });
-      }
     });
     if (!tip.childNodes.length) return;
     document.body.appendChild(tip);
@@ -672,9 +769,7 @@ function createApp(ctx) {
 
   function deleteClusterItem(id) {
     if (!id) return;
-    store.remove(id);
-    decorateAll();
-    syncComposer();
+    deleteAnno(id);
     hideChooser();
   }
 
@@ -915,20 +1010,104 @@ function createApp(ctx) {
     attemptJump(id, 0);
   }
 
-  function toast(message) {
+  function hideToast() {
+    if (state.toastTimer) {
+      window.clearTimeout(state.toastTimer);
+      state.toastTimer = 0;
+    }
     if (state.toast && state.toast.parentNode) state.toast.parentNode.removeChild(state.toast);
+    state.toast = null;
+    state.toastAnchor = null;
+    state.toastAnchorRect = null;
+  }
+
+  function anchorRectOf(element) {
+    if (!element || typeof element.getBoundingClientRect !== 'function') return null;
+    var rect = null;
+    try {
+      rect = element.getBoundingClientRect();
+    } catch (_) {
+      rect = null;
+    }
+    if (!rect || (!rect.width && !rect.height)) return null;
+    return {
+      left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+      width: rect.width, height: rect.height
+    };
+  }
+
+  function composerSeatRect() {
+    var seat = document.querySelector('[data-composer-seat]');
+    var rect = seat ? anchorRectOf(seat) : null;
+    return rect && (rect.width || rect.height) ? rect : null;
+  }
+
+  // A hint bubble is placed next to the element that triggered it. Above the
+  // anchor is preferred; below is the fallback; whatever happens it stays fully
+  // inside the viewport and clear of the composer.
+  function toastTopFor(anchorRect, height, composer, margin, viewportHeight) {
+    function clear(top) {
+      if (top < margin || top + height > viewportHeight - margin) return false;
+      if (!composer) return true;
+      return top + height <= composer.top - margin || top >= composer.bottom + margin;
+    }
+    var above = Math.round(anchorRect.top - margin - height);
+    if (clear(above)) return above;
+    var below = Math.round(anchorRect.bottom + margin);
+    if (clear(below)) return below;
+    return null;
+  }
+
+  function positionToast() {
+    var el = state.toast;
+    if (!el || !el.parentNode) return;
+    var margin = 8;
+    var width = el.offsetWidth, height = el.offsetHeight;
+    var viewportWidth = window.innerWidth, viewportHeight = window.innerHeight;
+    var composer = composerSeatRect();
+    var anchorRect = state.toastAnchor ? anchorRectOf(state.toastAnchor) : null;
+    if (!anchorRect) anchorRect = state.toastAnchorRect;
+    var left, top;
+    if (anchorRect) {
+      left = Math.round(anchorRect.left + anchorRect.width / 2 - width / 2);
+      top = toastTopFor(anchorRect, height, composer, margin, viewportHeight);
+      if (top === null) {
+        // Both sides are blocked: park it in the band right above the composer.
+        var floor = composer ? composer.top - margin : viewportHeight - margin;
+        top = Math.round(floor - height);
+      }
+    } else {
+      // No trigger element: keep the bottom-centered notice, lifted above the
+      // composer when one is on screen.
+      var bottom = Math.min(
+          viewportHeight - 96, composer ? composer.top - 12 : viewportHeight - 96);
+      top = Math.round(bottom - height);
+      left = Math.round((viewportWidth - width) / 2);
+    }
+    left = Math.max(margin, Math.min(left, viewportWidth - margin - width));
+    top = Math.max(margin, Math.min(top, viewportHeight - margin - height));
+    if (composer && top + height > composer.top - margin && top < composer.bottom + margin)
+      top = Math.max(margin, Math.min(top, composer.top - margin - height));
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+  }
+
+  // `anchorEl` is optional: with a trigger the bubble sits beside it, without
+  // one it keeps the old bottom-centered placement. `anchorRect` pins the
+  // trigger's box for callers that remove the element before the hint appears
+  // (a chip deletion drops the chip synchronously).
+  function toast(message, anchorEl, anchorRect) {
+    hideToast();
     var el = document.createElement('div');
     el.className = 'dshAnnoToast';
     el.setAttribute('data-dsh-annotate', '');
     el.textContent = message;
     document.body.appendChild(el);
     state.toast = el;
-    if (state.toastTimer) window.clearTimeout(state.toastTimer);
-    state.toastTimer = later(function() {
-      if (el.parentNode) el.parentNode.removeChild(el);
-      if (state.toast === el) state.toast = null;
-      state.toastTimer = 0;
-    }, 2600);
+    state.toastAnchor = anchorEl || null;
+    state.toastAnchorRect = anchorRect || (anchorEl ? anchorRectOf(anchorEl) : null);
+    positionToast();
+    state.toastTimer = later(hideToast, 2600);
   }
 
   function formatStamp(timestamp) {
@@ -941,12 +1120,26 @@ function createApp(ctx) {
         pad(date.getHours()) + ':' + pad(date.getMinutes());
   }
 
+  var HISTORY_TABS = [
+    {id: 'current', label: '当前轮次'},
+    {id: 'questions', label: '全部追问历史'},
+    {id: 'notes', label: '全部笔记'}
+  ];
+
+  // The history sidebar has three tabs. Every tab groups by turn and every
+  // group can be collapsed; one `collapsed` map keyed by tab keeps the open
+  // state when the user switches tabs. Notes are private, so only notes have
+  // an editor; questions are created from the passage marker and referenced
+  // by typing their id in the composer.
   function HistoryBody() {
     var bump = React.useState(0);
     var force = bump[1];
     var editState = React.useState(null);
     var editing = editState[0];
     var setEditing = editState[1];
+    var tabState = React.useState('current');
+    var tab = tabState[0];
+    var setTab = tabState[1];
     var collapseState = React.useState({});
     var collapsed = collapseState[0];
     var setCollapsed = collapseState[1];
@@ -957,35 +1150,22 @@ function createApp(ctx) {
           sessionId = store.sessionId();
           setEditing(null);
           setCollapsed({});
+          setTab('current');
         }
         force(function(n) {
           return n + 1;
         });
       });
     }, []);
-
     function startEdit(item) {
-      setEditing({
-        id: item.id,
-        text: String(item.note || ''),
-        revise: isQuestion(item) && item.sentAt != null
-      });
+      setEditing({id: item.id, text: String(item.note || '')});
     }
 
     function saveEdit() {
       if (!editing) return;
-      if (editing.revise) {
-        var old = store.get(editing.id);
-        if (old) {
-          insertQuestion(
-              addAnnotation(old.anchor, editing.text, [old.id].concat(old.previousTags || [])));
-        }
-      } else {
-        store.updateNote(editing.id, editing.text);
-      }
+      store.updateNote(editing.id, editing.text);
       setEditing(null);
       decorateAll();
-      syncComposer();
     }
 
     function cancelEdit() {
@@ -993,17 +1173,24 @@ function createApp(ctx) {
     }
 
     function removeItem(id) {
-      store.remove(id);
-      setEditing(null);
-      hideTip();
-      decorateAll();
-      syncComposer();
+      setEditing(function(current) {
+        return current && current.id === id ? null : current;
+      });
+      deleteAnno(id);
     }
 
-    function toggleTurn(turn) {
+    function toggleGroup(key) {
       var next = Object.assign({}, collapsed);
-      next[turn] = collapsed[turn] === false ? true : false;
+      next[key] = collapsed[key] !== true;
       setCollapsed(next);
+    }
+
+    function groupCollapsed(key) {
+      return collapsed[key] === true;
+    }
+
+    function byC(a, b) {
+      return (a.c || 0) - (b.c || 0) || (a.createdAt || 0) - (b.createdAt || 0);
     }
 
     function overlapsFor(item) {
@@ -1025,73 +1212,120 @@ function createApp(ctx) {
           });
     }
 
+    function groupHead(key, label, count) {
+      var isCollapsed = groupCollapsed(key);
+      return h(
+          'button', {
+            type: 'button',
+            key: key,
+            className: 'dshAnnoSbGroupHead' + (isCollapsed ? ' is-collapsed' : ''),
+            'data-dsh-anno-group': key,
+            onClick: function() {
+              toggleGroup(key);
+            }
+          },
+          h('span', {className: 'dshAnnoSbGroupChevron'}, isCollapsed ? '▸' : '▾'),
+          h('span', null, label),
+          h('span', {className: 'dshAnnoSbGroupCount'}, count + ' 条'));
+    }
+
+    function renderGrouped(keyPrefix, items, labelOf) {
+      var byTurn = {};
+      items.forEach(function(item) {
+        var turn = item.turn || 0;
+        if (!byTurn[turn]) byTurn[turn] = [];
+        byTurn[turn].push(item);
+      });
+      var turns = Object.keys(byTurn).map(Number).sort(function(a, b) {
+        return a - b;
+      });
+      var out = [];
+      for (var t = 0; t < turns.length; t++) {
+        var turn = turns[t];
+        var group = byTurn[turn].slice().sort(byC);
+        var groupKey = keyPrefix + turn;
+        out.push(groupHead(groupKey, labelOf(turn), group.length));
+        if (!groupCollapsed(groupKey)) {
+          for (var i = 0; i < group.length; i++) out.push(renderItem(group[i]));
+        }
+      }
+      return out;
+    }
+
     function renderItem(item) {
       var isEditing = editing !== null && editing.id === item.id;
-      var quote = truncate(normalizeText(item.anchor.quote), 220);
+      var note = isNote(item);
+      var sent = isQuestion(item) && item.sentAt != null;
+      var quote = truncate(normalizeText(item.anchor && item.anchor.quote), 220);
       var noteText = String(item.note || '').trim();
       var overlaps = overlapsFor(item);
-      var children = [
-        h('div', {key: 'actions', className: 'dshAnnoSbTopActions'},
-          h('button', {
-            key: 'edit',
-            type: 'button',
-            className: 'dshAnnoSbIcon',
-            'data-dsh-anno-sb-edit': item.id,
-            title: isQuestion(item) && item.sentAt ? '修订（生成当前轮新批注）' : '编辑注释',
-            onClick: function() {
-              startEdit(item);
-            }
-          },
-            '✎'),
-          (isQuestion(item) && item.sentAt) ? null :
-                                              h('button', {
-                                                key: 'del',
-                                                type: 'button',
-                                                className: 'dshAnnoSbIcon',
-                                                'data-dsh-anno-sb-del': item.id,
-                                                title: '删除批注',
-                                                onClick: function() {
-                                                  removeItem(item.id);
-                                                }
-                                              },
-                                                '×')),
-        h('div', {key: 'meta', className: 'dshAnnoSbItemMeta'},
-          isNote(item) ? h('button', {
-            type: 'button',
-            className: 'dshAnnoSbBtn',
-            'data-dsh-anno-note-ask': item.id,
-            onClick: function() {
-              askFromNote(item);
-            }
-          },
-                           '追问') :
-                         null,
-          h('button', {
-            key: 'tag',
-            type: 'button',
-            className: 'dshAnnoSbItemTag',
-            'data-dsh-anno-sb-tag': item.id,
-            title: '跳到原文',
-            onClick: function(id) {
-              return function(event) {
-                event.stopPropagation();
-                jumpTo(id);
-              };
-            }(item.id)
-          },
-            item.id),
-          (isNote(item) ? ' 笔记 · 原文第' : ' 追问 · 原文第') + (item.anchor.sourceTurn || '?') +
-              '轮 · ' + formatStamp(item.createdAt))
-      ];
+      var actions = [];
+      if (note) {
+        actions.push(h(
+            'button', {
+              key: 'edit',
+              type: 'button',
+              className: 'dshAnnoSbIcon',
+              'data-dsh-anno-sb-edit': item.id,
+              title: '编辑笔记',
+              onClick: function() {
+                startEdit(item);
+              }
+            },
+            '✎'));
+      }
+      if (note || !sent) {
+        actions.push(h(
+            'button', {
+              key: 'del',
+              type: 'button',
+              className: 'dshAnnoSbIcon',
+              'data-dsh-anno-sb-del': item.id,
+              title: note ? '删除笔记并重排该轮编号' : '删除追问并重排该轮编号',
+              onClick: function() {
+                removeItem(item.id);
+              }
+            },
+            '×'));
+      }
+      var children = [];
+      if (actions.length) {
+        children.push(
+            h('div', {key: 'actions', className: 'dshAnnoSbTopActions'}, actions));
+      }
+      children.push(h(
+          'div', {key: 'meta', className: 'dshAnnoSbItemMeta'},
+          h(
+              'button', {
+                key: 'tag',
+                type: 'button',
+                className: 'dshAnnoSbItemTag',
+                'data-dsh-anno-sb-tag': item.id,
+                title: '跳到原文',
+                onClick: function(event) {
+                  event.stopPropagation();
+                  jumpTo(item.id);
+                }
+              },
+              item.id),
+          h(
+              'span', {key: 'kind', className: 'dshAnnoSbItemKind'},
+              (note ? '笔记' : '追问') + ' · 原文第' +
+                  ((item.anchor && item.anchor.sourceTurn) || '?') + '轮'),
+          (!note && !sent) ?
+              h('span', {key: 'state', className: 'dshAnnoSbPending'}, '待发送') :
+              null,
+          h('span', {key: 'time', className: 'dshAnnoSbTime'}, formatStamp(item.createdAt))));
       if (isEditing) {
-        children.push(h('div', {key: 'quote', className: 'dshAnnoSbItemQuote'}, '“' + quote + '”'));
+        children.push(
+            h('div', {key: 'quote', className: 'dshAnnoSbItemQuote'}, '“' + quote + '”'));
         children.push(h('textarea', {
           key: 'edit',
           className: 'dshAnnoSbEdit',
           value: editing.text,
           autoFocus: true,
           onChange: function(event) {
-            setEditing({id: item.id, text: event.target.value, revise: editing.revise});
+            setEditing({id: item.id, text: event.target.value});
           },
           onKeyDown: function(event) {
             if (event.key === 'Escape') {
@@ -1119,13 +1353,13 @@ function createApp(ctx) {
                 'data-dsh-anno-sb-cancel': '',
                 onClick: cancelEdit
               },
-                '取消'),
-              editing.revise ?
-                  h('span', {className: 'dshAnnoSbReviseHint'}, '保存后生成当前轮新批注') :
-                  null));
+                '取消')));
       } else {
-        children.push(h('div', {key: 'quote', className: 'dshAnnoSbItemQuote'}, '“' + quote + '”'));
-        if (noteText) {
+        children.push(
+            h('div', {key: 'quote', className: 'dshAnnoSbItemQuote'}, '“' + quote + '”'));
+        // A pending question shows only its id and source excerpt; its comment
+        // is whatever the user writes under the reference in the composer.
+        if (noteText && (note || sent)) {
           children.push(h('div', {key: 'note', className: 'dshAnnoSbItemNote'}, noteText));
         }
       }
@@ -1154,13 +1388,16 @@ function createApp(ctx) {
             key: item.id,
             className: 'dshAnnoSbItem',
             'data-dsh-anno-row': item.id,
-            'data-dsh-anno-type': isNote(item) ? 'note' : 'question',
+            'data-dsh-anno-type': note ? 'note' : 'question',
+            'data-dsh-anno-state': note ? 'note' : (sent ? 'sent' : 'pending'),
             onContextMenu: function(event) {
               event.preventDefault();
               event.stopPropagation();
-              toggleReader(item, event.currentTarget, {
-                container: event.currentTarget.closest('[data-dsh-anno-sidebar]'),
-                posKey: 'side:' + item.id
+              var current = store.get(item.id) || item;
+              toggleReader(current, event.currentTarget, {
+                container: event.currentTarget.closest('[data-dsh-anno-sidebar]') ||
+                    undefined,
+                posKey: 'side:' + current.id
               });
             }
           },
@@ -1168,65 +1405,98 @@ function createApp(ctx) {
     }
 
     var all = store.list().slice();
-    var pending = all.filter(function(item) {
-                       return isQuestion(item) && !item.sentAt;
-                     })
-                      .sort(function(a, b) {
-                        return (a.createdAt || 0) - (b.createdAt || 0);
-                      });
-    var sent = all.filter(function(item) {
-      return isNote(item) || item.sentAt;
+    var pending = all
+                      .filter(function(item) {
+                        return isQuestion(item) && !item.sentAt;
+                      })
+                      .sort(byC);
+    var sentQuestions = all.filter(function(item) {
+      return isQuestion(item) && item.sentAt;
     });
-    var byTurn = {};
-    sent.forEach(function(item) {
-      if (!byTurn[item.turn]) byTurn[item.turn] = [];
-      byTurn[item.turn].push(item);
+    var notes = all.filter(function(item) {
+      return isNote(item);
     });
-    var turns = Object.keys(byTurn).map(Number).sort(function(a, b) {
-      return b - a;
-    });
+    var currentTurn = lastTurn();
+    var currentNotes = notes
+                           .filter(function(item) {
+                             return item.turn === currentTurn;
+                           })
+                           .sort(byC);
+    var counts = {
+      current: pending.length + currentNotes.length,
+      questions: sentQuestions.length,
+      notes: notes.length
+    };
 
-    var children = [h(
-        'div', {className: 'dshAnnoSbHead', key: 'head'},
-        h('div', {className: 'dshAnnoSbTitle', key: 'title'}, '批注历史'),
-        h('span', {className: 'dshAnnoSbVersion', key: 'version'}, 'v' + PLUGIN_VERSION),
-        h('div', {className: 'dshAnnoSbSub', key: 'sub'},
-          all.length + ' 条' + (pending.length ? ' · ' + pending.length + ' 条待发送追问' : '')))];
+    var children = [
+      h(
+          'div', {className: 'dshAnnoSbHead', key: 'head'},
+          h('div', {className: 'dshAnnoSbTitle', key: 'title'}, '批注历史'),
+          h('span', {className: 'dshAnnoSbVersion', key: 'version'}, 'v' + PLUGIN_VERSION),
+          h(
+              'div', {className: 'dshAnnoSbSub', key: 'sub'},
+              all.length + ' 条' +
+                  (pending.length ? ' · ' + pending.length + ' 条待发送' : ''))),
+      h(
+          'div', {className: 'dshAnnoSbTabs', key: 'tabs'},
+          HISTORY_TABS.map(function(spec) {
+            return h(
+                'button', {
+                  key: spec.id,
+                  type: 'button',
+                  className: 'dshAnnoSbTab' + (tab === spec.id ? ' is-active' : ''),
+                  'data-dsh-anno-tab': spec.id,
+                  onClick: function() {
+                    setTab(spec.id);
+                  }
+                },
+                spec.label,
+                h('span', {className: 'dshAnnoSbTabCount'}, String(counts[spec.id])));
+          }))
+    ];
 
-    if (!all.length) {
-      children.push(
-          h('div', {className: 'dshAnnoSbEmpty', key: 'empty'}, '选中正文：追问、笔记或复制。'));
-    } else {
-      for (var t = 0; t < turns.length; t++) {
-        var turn = turns[t];
-        var items = byTurn[turn].slice().sort(function(a, b) {
-          return (a.c || 0) - (b.c || 0);
-        });
-        var isCollapsed = collapsed[turn] !== false;
+    if (tab === 'current') {
+      if (!pending.length && !currentNotes.length) {
         children.push(
-            h('button', {
-              type: 'button',
-              className: 'dshAnnoSbGroupHead' + (isCollapsed ? ' is-collapsed' : ''),
-              key: 'turn' + turn,
-              onClick: function(value) {
-                return function() {
-                  toggleTurn(value);
-                };
-              }(turn)
-            },
-              h('span', {className: 'dshAnnoSbGroupChevron'}, isCollapsed ? '▸' : '▾'),
-              h('span', null, '第 ' + turn + ' 轮'),
-              h('span', {className: 'dshAnnoSbGroupCount'}, items.length + ' 条')));
-        if (!isCollapsed) {
-          for (var i = 0; i < items.length; i++) children.push(renderItem(items[i]));
+            h('div', {className: 'dshAnnoSbEmpty', key: 'empty'},
+              '本轮还没有待发送追问或笔记。选中正文即可添加。'));
+      } else {
+        // Ascending by turn: this reply's notes come before the next question.
+        if (currentNotes.length) {
+          var noteKey = 'current:n:' + currentTurn;
+          children.push(groupHead(
+              noteKey, '本轮笔记 · 第 ' + currentTurn + ' 轮', currentNotes.length));
+          if (!groupCollapsed(noteKey)) {
+            for (var c = 0; c < currentNotes.length; c++)
+              children.push(renderItem(currentNotes[c]));
+          }
+        }
+        if (pending.length) {
+          children.push(groupHead('current:q', '待发送追问', pending.length));
+          if (!groupCollapsed('current:q')) {
+            for (var p = 0; p < pending.length; p++) children.push(renderItem(pending[p]));
+          }
         }
       }
-      if (pending.length) {
+    } else if (tab === 'questions') {
+      if (!sentQuestions.length) {
         children.push(
-            h('div', {className: 'dshAnnoSbGroupHead is-current', key: 'current'},
-              h('span', {className: 'dshAnnoSbGroupChevron'}, '▾'), h('span', null, '当前轮次'),
-              h('span', {className: 'dshAnnoSbGroupCount'}, pending.length + ' 条待发送追问')));
-        for (var p = 0; p < pending.length; p++) children.push(renderItem(pending[p]));
+            h('div', {className: 'dshAnnoSbEmpty', key: 'empty'},
+              '还没有已发送的追问。在输入框引用追问后发送，这里会出现记录与你的 comment。'));
+      } else {
+        children = children.concat(renderGrouped('questions:', sentQuestions, function(turn) {
+          return '第 ' + turn + ' 轮提问';
+        }));
+      }
+    } else {
+      if (!notes.length) {
+        children.push(
+            h('div', {className: 'dshAnnoSbEmpty', key: 'empty'},
+              '还没有私人笔记。选中正文后点「笔记」写下私人笔记。'));
+      } else {
+        children = children.concat(renderGrouped('notes:', notes, function(turn) {
+          return '第 ' + turn + ' 轮回复';
+        }));
       }
     }
 
@@ -1252,7 +1522,7 @@ function createApp(ctx) {
             return '批注历史';
           },
           description: function() {
-            return '查看和修改本会话的批注';
+            return '查看本会话的追问历史与私人笔记';
           }
         }]
       });
@@ -1264,55 +1534,255 @@ function createApp(ctx) {
     }, 'dsh-annotate: history tab body');
   }
 
-  // ---------- composer sync ----------
-  // v0.3: the composer no longer carries an auto-inserted annotation block.
-  // Only legacy drafts written by v0.2 are cleaned once, so an old block is
-  // not silently sent as if it were the user's own text.
-  function syncComposer() {
-    if (state.disposed) return;
-    var shell = shellOf(store.sessionId());
-    if (!shell) return;
-    var draft = readDraft(shell);
-    if (!draft) return;
-    if (draft.indexOf(BLOCK_HEAD) === 0 && draft.indexOf(BLOCK_TAIL_PREFIX) >= 0) {
-      writeDraft(shell, stripExistingBlock(draft, ''));
+  // ---------- send detection ----------
+  // A referenced annotation expands into the user message as
+  // `!2-1! “quoted text”` followed by the user's comment on the next line, so
+  // its tag appearing in the newest user row is the send receipt. The comment
+  // itself is read from the snapshot's raw user text: decorateUserTags() has
+  // already replaced the DOM text with tag spans, so the DOM cannot restore it.
+  function newestUserTextFor(id) {
+    var entries = userQuestions(id);
+    if (!entries.length) return '';
+    var best = entries[0];
+    for (var i = 1; i < entries.length; i++) {
+      // Same id can appear in several later messages; the newest turn wins.
+      if ((entries[i].turn || 0) >= (best.turn || 0)) best = entries[i];
     }
+    return String(best.text || '');
   }
 
-  // ---------- send detection ----------
-  // A referenced annotation is expanded into the user message as "[2-1] …",
-  // so its tag appearing in the newest user row is the send receipt.
   function detectSent() {
     var pending = store.pending();
-    if (!pending.length) return;
-    var rows = document.querySelectorAll(USER_ROW_SELECTOR);
-    if (!rows.length) return;
-    var text = '';
-    var decoratedIds = {};
-    for (var r = rows.length - 1; r >= 0 && r >= rows.length - 4; r--) {
-      text += '\n' + (rows[r].textContent || '');
-      var rowTags = rows[r].querySelectorAll('[data-dsh-anno-user-tag]');
-      for (var t = 0; t < rowTags.length; t++) {
-        decoratedIds[rowTags[t].getAttribute('data-dsh-anno-user-tag')] = true;
+    if (pending.length) {
+      var rows = document.querySelectorAll(USER_ROW_SELECTOR);
+      if (rows.length) {
+        var text = '';
+        var decoratedIds = {};
+        for (var r = rows.length - 1; r >= 0 && r >= rows.length - 4; r--) {
+          text += '\n' + (rows[r].textContent || '');
+          var rowTags = rows[r].querySelectorAll('[data-dsh-anno-user-tag]');
+          for (var t = 0; t < rowTags.length; t++) {
+            decoratedIds[rowTags[t].getAttribute('data-dsh-anno-user-tag')] = true;
+          }
+        }
+        var sentIds = [];
+        for (var i = 0; i < pending.length; i++) {
+          var pid = pending[i].id;
+          if (decoratedIds[pid] || text.indexOf('!' + pid + '!') >= 0) sentIds.push(pid);
+        }
+        if (sentIds.length) {
+          store.markSent(sentIds);
+          state.commentBackfill = {sessionId: state.sessionId, ids: sentIds, tries: 0};
+        }
       }
     }
-    var sentIds = [];
-    for (var i = 0; i < pending.length; i++) {
-      var pid = pending[i].id;
-      if (decoratedIds[pid] || text.indexOf('!' + pid + '!') >= 0) sentIds.push(pid);
+    backfillComments();
+  }
+
+  // Back-fill every comment that followed a just-sent reference row. The store
+  // commit from updateNote() refreshes the sidebar by subscription; hover cards
+  // are rebuilt on the next mouseover.
+  function backfillComments() {
+    var job = state.commentBackfill;
+    if (!job || job.sessionId !== state.sessionId) {
+      state.commentBackfill = null;
+      return;
     }
-    if (!sentIds.length) return;
-    store.markSent(sentIds);
+    var waiting = [];
+    var wrote = false;
+    for (var i = 0; i < job.ids.length; i++) {
+      var item = store.get(job.ids[i]);
+      if (!item || !isQuestion(item)) continue;
+      var message = newestUserTextFor(item.id);
+      if (!message) {
+        // The new user node is not in the snapshot yet; retry a few ticks.
+        waiting.push(item.id);
+        continue;
+      }
+      var comment = extractSentComment(message, item);
+      if (comment && String(item.note || '') !== comment) {
+        store.updateNote(item.id, comment);
+        wrote = true;
+      }
+    }
+    if (wrote) {
+      hideTip();
+      decorateUserRows();
+      scheduleChipDock(40);
+    }
+    if (!waiting.length) {
+      state.commentBackfill = null;
+      return;
+    }
+    if (job.tries >= 4) {
+      state.commentBackfill = null;
+      return;
+    }
+    job.tries += 1;
+    job.ids = waiting;
+    later(backfillComments, 600);
   }
 
   // ---------- !N-M! reference chips ----------
   var chipScanTimer = 0;
   var chipRetry = 0;
 
+  // The codec expands a chip into the annotation's reference block (which
+  // ends with a newline), so the user's text becomes the next-line comment.
+  //
+  // Referencing an already-sent question cannot reuse its number: the record
+  // belongs to an older question turn. The send path creates the current-turn
+  // copy once and serializes the new id, so the source marker and the message
+  // reference share one cluster with the old record.
+  //
+  // A private note index (`!N2-1!`) is copied the same way when the send
+  // happens before the chip scan replaced it: the message carries the new
+  // question row plus the note body as the comment.
   function serializeAnnotation(ref) {
     var item = store.get(ref);
+    if (isNote(item)) {
+      var noteCopy = noteCodecCopy(item);
+      if (!noteCopy) return '';
+      var body = String(item.note || '').trim();
+      return ' ' + annotationRowText(noteCopy) + (body ? body + '\n' : '');
+    }
     if (!isQuestion(item)) return '';
-    return ' ' + annotationRowText(item) + ' ';
+    var target = item;
+    if (item.sentAt) {
+      var copyId = requoteToCurrentTurn(item.id);
+      if (copyId) target = store.get(copyId) || item;
+    }
+    return ' ' + annotationRowText(target);
+  }
+
+  function annotationReference(id) {
+    return {
+      source: 'annotate',
+      ref: id,
+      label: id,
+      appearance: 'session',
+      clipboardText: '!' + id + '!'
+    };
+  }
+
+  // A pending current-turn copy of one sent question, created by an earlier
+  // attempt at this send (the codec is retried, the draft is kept on failure).
+  function pendingRequoteOf(id) {
+    var pending = store.pending();
+    for (var i = pending.length - 1; i >= 0; i--) {
+      var item = pending[i];
+      if (Array.isArray(item.previousTags) && item.previousTags[0] === id) return item;
+    }
+    return null;
+  }
+
+  // Create (or reuse) the current-turn copy of a sent question. The copy keeps
+  // the old anchor and chains previousTags, while the old record stays
+  // untouched. Returns the copy id, or '' when the record is not a sent
+  // question.
+  function requoteToCurrentTurn(id) {
+    var item = store.get(id);
+    if (!isQuestion(item) || !item.sentAt) return '';
+    var target = pendingRequoteOf(item.id);
+    if (!target) {
+      var turn = lastTurn() + 1;
+      var tag = store.nextTag(turn, 'question');
+      target = store.add({
+        id: tag.id,
+        turn: turn,
+        c: tag.c,
+        type: 'question',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        sentAt: null,
+        note: '',
+        anchor: JSON.parse(JSON.stringify(item.anchor || {})),
+        previousTags: [item.id].concat(Array.isArray(item.previousTags) ? item.previousTags : [])
+      });
+    }
+    return target.id;
+  }
+
+  // Copies of private notes that the codec made when the composer still held
+  // an un-scanned `!N-m!` token. Mapped by note id so a retried send reuses the
+  // copy instead of creating a second one.
+  var noteCodecCopies = new Map();
+
+  // The new question a note is copied into. `keep` records the copy for the
+  // codec retry path; `take` consumes such a record first, so a scan after a
+  // failed send does not create a duplicate.
+  function copyNoteToCurrentTurn(note, options) {
+    if (!isNote(note)) return null;
+    var opts = options || {};
+    if (opts.take) {
+      var mapped = noteCodecCopies.get(note.id);
+      noteCodecCopies.delete(note.id);
+      var pending = mapped ? store.get(mapped) : null;
+      if (pending && isQuestion(pending) && !pending.sentAt) return pending;
+    }
+    var copy = addAnnotation(note.anchor, '', [], 'question');
+    if (opts.keep) noteCodecCopies.set(note.id, copy.id);
+    return copy;
+  }
+
+  function noteCodecCopy(note) {
+    var mapped = noteCodecCopies.get(note.id);
+    var existing = mapped ? store.get(mapped) : null;
+    if (existing && isQuestion(existing) && !existing.sentAt) return existing;
+    return copyNoteToCurrentTurn(note, {keep: true});
+  }
+
+  // Insert the note body right after the chip that now carries the reference.
+  // Detect coordinates: the chip occupies one unit, so its mapped start plus
+  // one is the collapsed span directly behind it.
+  function insertTextAfterChip(shell, id, text) {
+    var snapshot = readSnapshot(shell);
+    if (!snapshot || typeof shell.insertText !== 'function') return false;
+    var occurrence = findOccurrence(snapshot, id);
+    if (!occurrence) return false;
+    var at = draftSpanToDetect(snapshot, occurrence.offset, occurrence.offset + 1);
+    var applied = false;
+    try {
+      applied = shell.insertText(
+                   ' ' + text, {start: at.start + 1, end: at.start + 1, draftRev: snapshot.draftRev}) ===
+          true;
+    } catch (_) {
+      applied = false;
+    }
+    return applied;
+  }
+
+  // Replace one `!N-m!` note index in the draft with the current-turn question
+  // that carries it. The note body follows the chip as the comment; the note
+  // record itself is never modified.
+  function copyNoteReference(note, start, end, snapshot, shell) {
+    if (!note || !shell) return false;
+    var copy = copyNoteToCurrentTurn(note, {take: true});
+    if (!copy) return false;
+    var body = String(note.note || '').trim();
+    var applied = false;
+    if (typeof shell.insertReference === 'function') {
+      try {
+        applied = shell.insertReference(
+                      annotationReference(copy.id),
+                      draftSpanToDetect(snapshot, start, end)) ===
+            true;
+      } catch (_) {
+        applied = false;
+      }
+    }
+    if (applied && (!body || insertTextAfterChip(shell, copy.id, body))) {
+      scheduleChipScan();
+      scheduleChipDock(60);
+      return true;
+    }
+    // Fallback (or a host without insertText): one setDraft write over the
+    // pre-insertion text; the next scan turns the new token into a chip and
+    // leaves the note body as the following text.
+    var draft = String(snapshot.draft || '');
+    var next = draft.slice(0, start) + '!' + copy.id + '!' + (body ? ' ' + body : '') +
+        draft.slice(end);
+    return writeDraftText(shell, next);
   }
 
   function registerAnnotationSource() {
@@ -1393,15 +1863,22 @@ function createApp(ctx) {
     });
   }
 
-  function expandTagExpression(expression, start, end, snapshot, occurrences) {
-    var ids = resolveTagExpression(expression);
-    if (!ids.length) return false;
+  // Convert a clipboard range into the detect projection the host expects for
+  // insertion: every atomic occurrence before the target takes one unit.
+  function draftSpanToDetect(snapshot, start, end) {
+    var occurrences = snapshot.occurrences || [];
     var shift = 0;
-    for (var j = 0; j < occurrences.length; j++) {
-      var other = occurrences[j];
+    for (var i = 0; i < occurrences.length; i++) {
+      var other = occurrences[i];
       if (other.offset + other.length <= start) shift += other.length - 1;
     }
-    var span = {start: start - shift, end: end - shift, draftRev: snapshot.draftRev};
+    return {start: start - shift, end: end - shift, draftRev: snapshot.draftRev};
+  }
+
+  function expandTagExpression(expression, start, end, snapshot) {
+    var ids = resolveTagExpression(expression);
+    if (!ids.length) return false;
+    var span = draftSpanToDetect(snapshot, start, end);
     var tokens = ids.map(function(id) {
                       return '!' + id + '!';
                     })
@@ -1414,6 +1891,7 @@ function createApp(ctx) {
       return false;
     }
     scheduleChipScan();
+    scheduleChipDock(80);
     return true;
   }
 
@@ -1421,12 +1899,11 @@ function createApp(ctx) {
     if (state.disposed) return;
     var shell = shellOf(store.sessionId());
     if (!shell) return;
-    var snapshot;
-    try {
-      snapshot = shell.state.getSnapshot();
-    } catch (_) {
-      return;
-    }
+    var snapshot = readSnapshot(shell);
+    if (!snapshot) return;
+    // Never edit the draft while an attempt owns it: a chip or note copy
+    // inserted mid-send would race the serializer.
+    if (isFrozenPhase(snapshot.phase)) return;
     var draft = snapshot.draft || '';
     var occurrences = snapshot.occurrences || [];
     var special = /!(all|\d+-(?:\*|\[[0-9,\-\s]+\]))!/i.exec(draft);
@@ -1442,17 +1919,26 @@ function createApp(ctx) {
         }
       }
       if (!alreadyChip &&
-          expandTagExpression(special[1], exprStart, exprEnd, snapshot, occurrences)) {
+          expandTagExpression(special[1], exprStart, exprEnd, snapshot)) {
         return;
       }
     }
-    var re = /!(\d+)-(\d+)!/g;
+    // `!n-m!` refers to a question; `!Nn-m!` is a private note's index.
+    var re = /!(N?)(\d+)-(\d+)!/g;
     var match;
     while ((match = re.exec(draft)) !== null) {
-      var id = match[1] + '-' + match[2];
+      var id = match[1] + match[2] + '-' + match[3];
       var start = match.index;
       var end = start + match[0].length;
-      if (!isQuestion(store.get(id))) continue;
+      var referenced = store.get(id);
+      if (isNote(referenced)) {
+        // Copying a note is a deliberate reference to it, not a revision: the
+        // token becomes a current-turn question chip and the note body becomes
+        // the comment. The note record itself is untouched.
+        if (copyNoteReference(referenced, start, end, snapshot, shell)) return;
+        continue;
+      }
+      if (!isQuestion(referenced)) continue;
       var isChip = false;
       for (var i = 0; i < occurrences.length; i++) {
         var occurrence = occurrences[i];
@@ -1463,23 +1949,10 @@ function createApp(ctx) {
         }
       }
       if (isChip) continue;
-      var shift = 0;
-      for (var j = 0; j < occurrences.length; j++) {
-        var other = occurrences[j];
-        if (other.offset + other.length <= start) shift += other.length - 1;
-      }
-      var span = {start: start - shift, end: end - shift, draftRev: snapshot.draftRev};
+      var span = draftSpanToDetect(snapshot, start, end);
       var applied = false;
       try {
-        applied = shell.insertReference(
-            {
-              source: 'annotate',
-              ref: id,
-              label: id,
-              appearance: 'session',
-              clipboardText: '!' + id + '!'
-            },
-            span);
+        applied = shell.insertReference(annotationReference(id), span);
       } catch (_) {
         applied = false;
       }
@@ -1492,11 +1965,13 @@ function createApp(ctx) {
         // scanning until none remain (each pass consumes one token).
         if (applied) scheduleChipScan();
       }
+      scheduleChipDock(60);
       return;
     }
     chipRetry = 0;
     var chips = document.querySelectorAll('[data-composer-chip="annotate"]');
     for (var c = 0; c < chips.length; c++) stripChipTitle(chips[c]);
+    scheduleChipDock(60);
   }
 
   function scheduleChipScan() {
@@ -1513,6 +1988,169 @@ function createApp(ctx) {
     if (!target || !target.closest) return;
     if (!target.closest('[data-composer-seat]')) return;
     scheduleChipScan();
+    scheduleChipDock(40);
+  }
+
+  // ---------- chip × overlay ----------
+  // Lexical owns the composer contenteditable, so the close button never enters
+  // it: one body-level fixed layer holds one small button per chip, placed from
+  // the chip's own client rect and re-synced on input, scroll, resize and tick.
+  var chipDockButtons = new Map();
+  // The chip element each close button currently sits on (its toast anchor).
+  var chipDockChips = new Map();
+
+  function composerChips() {
+    return Array.prototype.slice.call(
+        document.querySelectorAll('[data-composer-chip="annotate"]'));
+  }
+
+  function chipDockKey(occurrence, index) {
+    // The shell's occurrenceId is stable per chip node, so a button survives a
+    // renumber; the fallback keeps fixture/compat hosts deterministic.
+    if (occurrence && occurrence.occurrenceId != null) return 'o' + occurrence.occurrenceId;
+    return 'r' + (occurrence && occurrence.ref || '') + '#' + index;
+  }
+
+  function chipTextId(chip) {
+    var match = /(\d+-\d+)/.exec((chip && chip.textContent) || '');
+    return match ? match[1] : '';
+  }
+
+  // Pair rendered chips with their occurrences. Our chip labels carry the id,
+  // so a text match wins; equal counts fall back to document order, which is
+  // clipboard order for both sides.
+  function chipOccurrencePairs(chips, occurrences) {
+    var pairs = [], used = [], i, j;
+    for (i = 0; i < chips.length; i++) {
+      var wanted = chipTextId(chips[i]);
+      var found = -1;
+      for (j = 0; j < occurrences.length; j++) {
+        if (used[j] || occurrences[j].ref !== wanted) continue;
+        found = j;
+        break;
+      }
+      if (found < 0) continue;
+      used[found] = true;
+      pairs.push({chip: chips[i], occurrence: occurrences[found], index: found});
+    }
+    if (pairs.length === chips.length) return pairs;
+    if (chips.length !== occurrences.length) return pairs;
+    pairs = [];
+    for (i = 0; i < chips.length; i++)
+      pairs.push({chip: chips[i], occurrence: occurrences[i], index: i});
+    return pairs;
+  }
+
+  function ensureChipDock() {
+    if (state.chipDock && state.chipDock.isConnected) return state.chipDock;
+    var dock = document.createElement('div');
+    dock.className = 'dshAnnoChipDock';
+    dock.setAttribute('data-dsh-annotate', '');
+    document.body.appendChild(dock);
+    state.chipDock = dock;
+    return dock;
+  }
+
+  function teardownChipDock() {
+    if (state.chipDockTimer) {
+      window.clearTimeout(state.chipDockTimer);
+      state.chipDockTimer = 0;
+    }
+    if (state.chipDock && state.chipDock.parentNode)
+      state.chipDock.parentNode.removeChild(state.chipDock);
+    state.chipDock = null;
+    chipDockButtons.forEach(function(button) {
+      if (button.parentNode) button.parentNode.removeChild(button);
+    });
+    chipDockButtons.clear();
+    chipDockChips.clear();
+  }
+
+  function chipDockButton(dock, key, id, rect, chip) {
+    var button = chipDockButtons.get(key);
+    if (!button || !button.isConnected) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'dshAnnoChipDel';
+      button.setAttribute('data-dsh-annotate', '');
+      button.setAttribute('aria-label', '删除这条追问引用');
+      // Keep the composer focused and the caret untouched.
+      button.addEventListener('mousedown', function(event) {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      button.addEventListener('click', function(event) {
+        event.preventDefault();
+        event.stopPropagation();
+        var target = button.getAttribute('data-dsh-anno-chip-del');
+        if (!target) return;
+        deleteAnno(target, chipDockChips.get(button) || button);
+        scheduleChipDock(40);
+      });
+      chipDockButtons.set(key, button);
+    }
+    chipDockChips.set(button, chip || null);
+    if (button.getAttribute('data-dsh-anno-chip-del') !== id)
+      button.setAttribute('data-dsh-anno-chip-del', id);
+    if (button.textContent !== '×') button.textContent = '×';
+    button.style.left = Math.round(rect.right - 7) + 'px';
+    button.style.top = Math.round(rect.top - 7) + 'px';
+    if (button.parentNode !== dock) dock.appendChild(button);
+    return button;
+  }
+
+  function refreshChipDock() {
+    if (state.disposed) {
+      teardownChipDock();
+      return;
+    }
+    var shell = shellOf(state.sessionId), snapshot = shell && readSnapshot(shell);
+    var chips = shell && snapshot ? composerChips() : [];
+    if (!shell || !snapshot || !chips.length || isFrozenPhase(snapshot.phase)) {
+      teardownChipDock();
+      return;
+    }
+    var occurrences = (snapshot.occurrences || []).filter(function(occurrence) {
+      return occurrence && occurrence.source === 'annotate' && occurrence.ref;
+    });
+    var pairs = chipOccurrencePairs(chips, occurrences);
+    if (!pairs.length) {
+      teardownChipDock();
+      return;
+    }
+    var dock = ensureChipDock();
+    var seat = document.querySelector('[data-composer-seat]');
+    var seatRect = seat ? seat.getBoundingClientRect() : null;
+    var live = new Set();
+    for (var i = 0; i < pairs.length; i++) {
+      var chip = pairs[i].chip;
+      var rect = chip.getBoundingClientRect();
+      if (!rect || !rect.width || !rect.height) continue;
+      if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+      if (seatRect && (rect.bottom < seatRect.top - 4 || rect.top > seatRect.bottom + 4)) continue;
+      // A chip scrolled out of the composer's inner scroller still reports a
+      // rect; only paint the button when the chip really owns that point.
+      var atPoint = document.elementFromPoint(
+          rect.left + 1, rect.top + rect.height / 2);
+      if (!atPoint || (atPoint !== chip && !chip.contains(atPoint))) continue;
+      var key = chipDockKey(pairs[i].occurrence, pairs[i].index);
+      live.add(key);
+      chipDockButton(dock, key, pairs[i].occurrence.ref, rect, chip);
+    }
+    chipDockButtons.forEach(function(button, key) {
+      if (live.has(key)) return;
+      chipDockButtons.delete(key);
+      chipDockChips.delete(button);
+      if (button.parentNode) button.parentNode.removeChild(button);
+    });
+  }
+
+  function scheduleChipDock(delay) {
+    if (state.disposed || state.chipDockTimer) return;
+    state.chipDockTimer = later(function() {
+      state.chipDockTimer = 0;
+      refreshChipDock();
+    }, typeof delay === 'number' ? delay : 60);
   }
   // ---------- fork inheritance ----------
   function readForkCuts() {
@@ -1637,7 +2275,6 @@ function createApp(ctx) {
     var added = inheritFork(state.sessionId, cut);
     if (added > 0) {
       decorateAll();
-      syncComposer();
     }
   }
 
@@ -1673,6 +2310,9 @@ function createApp(ctx) {
     hideTip();
     hideReader();
     hideChooser();
+    teardownChipDock();
+    noteCodecCopies.clear();
+    state.commentBackfill = null;
     state.pendingInherit = null;
     state.forkTries = 0;
     if (sid && forkParentOf(sid)) {
@@ -1682,7 +2322,6 @@ function createApp(ctx) {
     }
     state.decorateEpoch += 1;
     decorateAll();
-    if (sid) syncComposer();
     if (state.pendingInherit) inheritPending();
   }
 
@@ -1709,6 +2348,9 @@ function createApp(ctx) {
     // User rows are cheap to re-check (a decorated row returns at once) and
     // must never be left as raw !N-M! text, so re-check them every tick.
     decorateUserRows();
+    scheduleChipDock(0);
+    // The composer can grow under a visible hint; keep it above the input box.
+    if (state.toast) positionToast();
   }
 
   function onMutations(mutations) {
@@ -1751,7 +2393,10 @@ function createApp(ctx) {
       }
       if (!allOurs) external = true;
     }
-    if (external) scheduleDecorate();
+    if (external) {
+      scheduleDecorate();
+      scheduleChipDock(120);
+    }
     if (sessionChanged) bindSession(true);
   }
 
@@ -1778,6 +2423,87 @@ function createApp(ctx) {
   function onScroll() {
     hideBar();
     hideTip();
+    if (state.toast) positionToast();
+    scheduleChipDock(30);
+  }
+
+  // Optional host keybinding opens the annotation tab. The shortcut service is
+  // injected dynamically, so hosts without it (and the synthetic fixture) skip
+  // this without breaking anything.
+  //
+  // The registry validates every declared profile default inside register() and
+  // throws for a reserved or conflicting binding, so the map must be valid in
+  // one shot (no second registration). Desktop and Web on macOS/Windows accept
+  // three modifiers; Web Linux accepts only Ctrl+/, Ctrl+Shift+, and
+  // Ctrl+Shift+. — and Ctrl+/ is already the host's shortcuts.open — so the
+  // period chord is used there. The user can rebind it in 设置 → 快捷键.
+  function historyShortcutDefaults() {
+    return {
+      'desktop:macos': {code: 'KeyA', modifiers: ['primary', 'alt', 'shift']},
+      'desktop:windows': {code: 'KeyA', modifiers: ['primary', 'alt', 'shift']},
+      'desktop:linux': {code: 'KeyA', modifiers: ['primary', 'alt', 'shift']},
+      'web:macos': {code: 'KeyA', modifiers: ['primary', 'alt', 'shift']},
+      'web:windows': {code: 'KeyA', modifiers: ['primary', 'alt', 'shift']},
+      'web:linux': {code: 'Period', modifiers: ['primary', 'shift']}
+    };
+  }
+
+  function historyShortcutCommand() {
+    return {
+      id: 'dsh-annotate.history',
+      label: function() {
+        return '打开批注历史';
+      },
+      aliases: ['annotations', '批注'],
+      defaults: historyShortcutDefaults(),
+      regions: ['page', 'editable', 'terminal'],
+      modals: [],
+      resolve: function(context) {
+        var panel = ctx.sidebarRight;
+        if (!panel || typeof panel.commandTarget !== 'function' ||
+            typeof panel.openTabFromTarget !== 'function')
+          return {status: 'blocked', reason: '当前会话不可用'};
+        var target = null;
+        try {
+          target = panel.commandTarget(context && context.target);
+        } catch (_) {
+          target = null;
+        }
+        if (!target) return {status: 'blocked', reason: '当前会话不可用'};
+        return {
+          status: 'handled',
+          run: function() {
+            try {
+              panel.openTabFromTarget(HISTORY_KIND, target);
+            } catch (_) {
+              toast('无法打开批注侧栏');
+            }
+          }
+        };
+      }
+    };
+  }
+
+  // One registration attempt: any rejection (reserved, conflicting, unsupported)
+  // is reported once and the plugin keeps working without the shortcut.
+  function registerHistoryShortcut() {
+    if (!ctx || typeof ctx.inject !== 'function') return;
+    try {
+      ctx.inject(['shortcuts'], function(scoped) {
+        var shortcuts = scoped && scoped.shortcuts;
+        if (!shortcuts || typeof shortcuts.register !== 'function') return;
+        try {
+          return shortcuts.register(historyShortcutCommand());
+        } catch (error) {
+          if (window.console && window.console.warn)
+            window.console.warn(
+                'dsh-annotate: history shortcut unavailable; rebind it in 设置 → 快捷键',
+                error);
+          return undefined;
+        }
+      });
+    } catch (_) {
+    }
   }
 
   function start() {
@@ -1786,6 +2512,7 @@ function createApp(ctx) {
     patchFork();
     document.documentElement.setAttribute('data-dsh-annotate-version', PLUGIN_VERSION);
     registerHistory();
+    registerHistoryShortcut();
     registerSelectionInteraction();
     registerAnnotationSource();
     bindSession(true);
@@ -1824,12 +2551,10 @@ function createApp(ctx) {
           jumpToReference(latest);
         else {
           var item = store.get(id);
-          if (item)
-            openEditor({
-              mode: isQuestion(item) && item.sentAt ? 'revise' : 'edit',
-              anno: item,
-              rect: marker.getBoundingClientRect()
-            });
+          if (item && isNote(item))
+            openEditor({mode: 'edit', anno: item, rect: marker.getBoundingClientRect()});
+          else if (item)
+            toast('在输入框输入 !' + id + '! 并附上追问内容', marker);
         }
         return;
       }
@@ -1843,22 +2568,22 @@ function createApp(ctx) {
       var mark = target.closest('.dshAnnoMark');
       if (!mark) return;
       if (target.closest('a')) return;
+      // The second press of a double click edits/deletes, it never arms the
+      // single-click editor/toast timer.
+      if (event.detail > 1 || markClickTimer) {
+        cancelMarkClick();
+        return;
+      }
       var selection = window.getSelection();
       if (selection && !selection.isCollapsed) return;
       var item = store.get(mark.getAttribute('data-dsh-anno-id'));
       if (!item) return;
-      if (markClickTimer) {
-        window.clearTimeout(markClickTimer);
-        markClickTimer = 0;
-        return;
-      }
       markClickTimer = later(function() {
         markClickTimer = 0;
-        openEditor({
-          mode: isQuestion(item) && item.sentAt ? 'revise' : 'edit',
-          anno: item,
-          rect: mark.getBoundingClientRect()
-        });
+        if (isNote(item))
+          openEditor({mode: 'edit', anno: item, rect: mark.getBoundingClientRect()});
+        else
+          toast('在输入框输入 !' + item.id + '! 并附上追问内容', mark);
       }, 260);
     };
     var cancelMarkClick = function() {
@@ -1866,6 +2591,60 @@ function createApp(ctx) {
         window.clearTimeout(markClickTimer);
         markClickTimer = 0;
       }
+    };
+    // Records the source underline can delete without opening the sidebar:
+    // a private note, or a question that has not been sent yet. Sent questions
+    // are history and stay untouched.
+    function removableMarkIds(mark) {
+      var ids = (mark.getAttribute('data-dsh-anno-tags') || mark.getAttribute('data-dsh-anno-id') ||
+                 '')
+                    .split(/\s+/)
+                    .filter(Boolean);
+      var removable = [], sent = [];
+      ids.forEach(function(id) {
+        var item = store.get(id);
+        if (!item) return;
+        if (isNote(item) || (isQuestion(item) && !item.sentAt))
+          removable.push(id);
+        else if (isQuestion(item) && item.sentAt)
+          sent.push(id);
+      });
+      return {removable: removable, sent: sent};
+    }
+
+    // Double clicking one of our underlines deletes that one record and lets the
+    // store renumber the remaining ids (and the draft tokens with them).
+    var dblclickMark = function(event) {
+      if (event.button !== 0) return;
+      cancelMarkClick();
+      var target = event.target;
+      if (!target || !target.closest) return;
+      if (isOurs(target)) return;
+      // The superscript marker and the reference tags keep their own actions.
+      if (target.closest('sup.dshAnnoTag') || target.closest('[data-dsh-anno-tag]')) return;
+      var mark = target.closest('.dshAnnoMark');
+      if (!mark) return;
+      if (target.closest('a')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      var candidates = removableMarkIds(mark);
+      var preferred = mark.getAttribute('data-dsh-anno-id');
+      var pick = candidates.removable.indexOf(preferred) >= 0 ?
+          preferred :
+          candidates.removable.length === 1 ? candidates.removable[0] : '';
+      if (!pick) {
+        if (candidates.removable.length > 1)
+          toast('该处有多个批注，请在侧栏删除', mark);
+        else if (candidates.sent.length)
+          toast('已发送追问不能双击删除', mark);
+        return;
+      }
+      // A slow double click may already have opened the single-click editor or
+      // hint; the delete must not leave either behind.
+      closeEditor();
+      hideTip();
+      hideToast();
+      deleteAnno(pick);
     };
     var contextMenu = function(event) {
       var target = event.target;
@@ -1941,9 +2720,14 @@ function createApp(ctx) {
     document.addEventListener('mouseout', mouseOut, true);
     document.addEventListener('keydown', keyDown, true);
     document.addEventListener('click', clickMark, true);
-    document.addEventListener('dblclick', cancelMarkClick, true);
+    document.addEventListener('dblclick', dblclickMark, true);
     document.addEventListener('contextmenu', contextMenu, true);
     document.addEventListener('scroll', scroll, true);
+    var resize = function() {
+      if (state.toast) positionToast();
+      scheduleChipDock(80);
+    };
+    window.addEventListener('resize', resize);
     var titleObserver = new MutationObserver(function(mutations) {
       for (var i = 0; i < mutations.length; i++) {
         var target = mutations[i].target;
@@ -1974,14 +2758,16 @@ function createApp(ctx) {
       document.removeEventListener('mouseout', mouseOut, true);
       document.removeEventListener('keydown', keyDown, true);
       document.removeEventListener('click', clickMark, true);
-      document.removeEventListener('dblclick', cancelMarkClick, true);
+      document.removeEventListener('dblclick', dblclickMark, true);
       document.removeEventListener('contextmenu', contextMenu, true);
       document.removeEventListener('scroll', scroll, true);
+      window.removeEventListener('resize', resize);
       observer.disconnect();
       titleObserver.disconnect();
       window.clearInterval(state.tickTimer);
     });
     scheduleDecorate();
+    scheduleChipDock(80);
   }
 
   function dispose() {
@@ -1994,6 +2780,7 @@ function createApp(ctx) {
     reader.dispose();
     hideChooser();
     hideTip();
+    teardownChipDock();
     if (chipScanTimer) window.clearTimeout(chipScanTimer);
     if (state.decorateTimer) window.clearTimeout(state.decorateTimer);
     if (state.toastTimer) window.clearTimeout(state.toastTimer);

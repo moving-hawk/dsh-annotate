@@ -165,14 +165,21 @@ function harness({markdown, rendererAvailable = true} = {}) {
   const sessions = [];
   const ctx = {uiConversation: {binding(sid) { sessions.push(sid); return {target(name) { assert.equal(name, 'chat'); return {getSnapshot: () => chat}; }}; }}};
   const reader = api.createAnnotationReader({ctx, React, require});
-  const trigger = new Element('span'); trigger.rect = {left: 100, top: 100, bottom: 120, width: 30, height: 20};
+  const trigger = new Element('span'); trigger.rect = {left: 100, top: 100, right: 130, bottom: 120, width: 30, height: 20};
   const anchor = {messageKey: 'source-1', sourceTurn: 1, quote: '开始', offset: 0};
   const show = (extra = {}) => reader.show(anchor, trigger, {sessionId: 'synthetic-A', posKey: 'doc:question:1-1', ...extra});
   const card = () => document.body.querySelector('[data-dsh-anno-reader]');
+  const seat = rect => {
+    const element = new Element('div');
+    element.setAttribute('data-composer-seat', '');
+    element.rect = {left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100, ...rect};
+    document.body.appendChild(element);
+    return element;
+  };
   function flushFrames() {
     const callbacks = [...frames.values()]; frames.clear(); callbacks.forEach(callback => callback());
   }
-  return {api, reader, show, card, trigger, anchor, ctx, chat, nodes, calls, roots, document, window, store, ranges, sourceText, sessions, observers, frames, flushFrames};
+  return {api, reader, show, card, seat, trigger, anchor, ctx, chat, nodes, calls, roots, document, window, store, ranges, sourceText, sessions, observers, frames, flushFrames};
 }
 
 test('official renderer receives exact raw Markdown blocks, never reasoning/tool chrome', () => {
@@ -270,16 +277,18 @@ test('closing during drag removes document handlers; right click and toggle clos
   h.reader.dispose();
 });
 
-test('drag positions separate sessions and call sites; resizing clamps above composer', () => {
+test('drag positions separate sessions and call sites; resizing stays clear of the composer', () => {
   const h = harness(); h.show();
+  // Auto placement puts the 640x200 card right of the marker at (138,100).
+  assert.equal(h.card().style.left, '138px'); assert.equal(h.card().style.top, '100px');
   h.card().querySelector('.dshAnnoReaderGrip').emit('mousedown', {clientX: 110, clientY: 138});
   h.document.emit('mousemove', {clientX: 250, clientY: 300}); h.document.emit('mouseup');
   const remembered = {...h.card().style};
+  assert.equal(remembered.left, '252px'); assert.equal(remembered.top, '262px');
   h.show({sessionId: 'synthetic-B'}); assert.notEqual(h.card().style.left, remembered.left);
   h.show({posKey: 'side:question:1-1'}); assert.notEqual(h.card().style.left, remembered.left);
   h.show(); assert.equal(h.card().style.left, remembered.left); assert.equal(h.card().style.top, remembered.top);
-  const seat = new Element('div'); seat.setAttribute('data-composer-seat', '');
-  seat.rect = {top: 260, height: 100}; h.document.body.appendChild(seat);
+  h.seat({top: 260, height: 100, bottom: 360});
   h.window.innerWidth = 320; h.window.innerHeight = 400; h.window.emit('resize');
   const rect = h.card().getBoundingClientRect();
   assert.ok(rect.left >= 8 && rect.right <= 312);
@@ -287,10 +296,99 @@ test('drag positions separate sessions and call sites; resizing clamps above com
   h.reader.dispose(); h.show(); assert.equal(h.card(), null);
 });
 
-test('reader defaults to 640px and half-screen height, constrained by sidebar and viewport', () => {
+test('prose preview tries anchor right, left, below, above and never covers the composer', () => {
+  const h = harness();
+  // Right of the anchor.
+  h.trigger.rect = {left: 100, top: 100, right: 130, bottom: 120, width: 30, height: 20};
+  h.show();
+  assert.equal(h.card().style.left, '138px'); assert.equal(h.card().style.top, '100px');
+  assert.equal(h.card().style.width, '640px'); assert.equal(h.card().style.maxHeight, '210px');
+  // Right would leave the viewport; the left side is next.
+  h.trigger.rect = {left: 700, top: 300, right: 730, bottom: 320, width: 30, height: 20};
+  h.show();
+  assert.equal(h.card().style.left, '52px'); assert.equal(h.card().style.top, '300px');
+  // Only the band under a centered anchor leaves the card fully visible.
+  h.trigger.rect = {left: 220, top: 400, right: 250, bottom: 420, width: 30, height: 20};
+  h.show();
+  assert.equal(h.card().style.left, '220px'); assert.equal(h.card().style.top, '428px');
+  // A composer in that band flips the card above the anchor.
+  const composer = h.seat({top: 500, height: 100, bottom: 600});
+  h.show();
+  assert.equal(h.card().style.left, '220px'); assert.equal(h.card().style.top, '192px');
+  // Nothing fits: the card is clamped above the composer instead of covering it.
+  h.trigger.rect = {left: 500, top: 300, right: 530, bottom: 320, width: 30, height: 20};
+  h.show();
+  const rect = h.card().getBoundingClientRect();
+  assert.equal(rect.left + rect.width, 892);
+  assert.ok(rect.bottom <= 500, rect);
+  assert.ok(rect.top >= 8, rect);
+  // When even that band is too short, shrink rather than overlap the input.
+  composer.rect = {left: 0, top: 150, right: 900, bottom: 350, width: 900, height: 200};
+  h.show();
+  assert.equal(h.card().style.maxHeight, '134px');
+  assert.equal(h.card().getBoundingClientRect().bottom, 142);
+  h.reader.dispose();
+});
+
+test('sidebar preview is centered, follows the row and ignores the composer', () => {
+  const h = harness();
+  const container = new Element('aside');
+  container.rect = {left: 500, top: 0, right: 780, bottom: 700, width: 280, height: 700};
+  h.trigger.rect = {left: 600, top: 200, right: 760, bottom: 230, width: 160, height: 30};
+  h.show({container});
+  assert.equal(h.card().style.width, '264px');
+  assert.equal(h.card().style.left, '508px');
+  assert.equal(h.card().style.top, '238px');
+  assert.equal(h.card().style.maxHeight, '210px');
+  // A tall composer in the viewport must not move or shrink the panel card.
+  h.seat({top: 300, height: 100, bottom: 400});
+  h.show({container});
+  assert.equal(h.card().style.left, '508px');
+  assert.equal(h.card().style.top, '238px');
+  assert.equal(h.card().style.maxHeight, '210px');
+  // Near the panel bottom the card flips above the row.
+  h.trigger.rect = {left: 600, top: 600, right: 760, bottom: 630, width: 160, height: 30};
+  h.show({container});
+  assert.equal(h.card().style.top, '392px');
+  // Too short to sit above the row: clamp inside the panel, height 30vh -> panel budget.
+  container.rect = {left: 500, top: 0, right: 780, bottom: 120, width: 280, height: 120};
+  h.trigger.rect = {left: 600, top: 60, right: 760, bottom: 90, width: 160, height: 30};
+  h.show({container});
+  assert.equal(h.card().style.maxHeight, '104px');
+  assert.equal(h.card().style.top, '8px');
+  // Narrow panel: still centered, width capped at panel-width - 16.
+  container.rect = {left: 500, top: 0, right: 700, bottom: 700, width: 200, height: 700};
+  h.trigger.rect = {left: 600, top: 200, right: 660, bottom: 230, width: 60, height: 30};
+  h.show({container});
+  assert.equal(h.card().style.width, '184px');
+  assert.equal(h.card().style.left, '508px');
+  assert.equal(h.card().style.top, '238px');
+  h.reader.dispose();
+});
+
+test('remembered sidebar positions reopen unchanged but are re-clamped into the panel', () => {
+  const h = harness();
+  const container = new Element('aside');
+  container.rect = {left: 0, top: 0, right: 900, bottom: 700, width: 900, height: 700};
+  h.trigger.rect = {left: 400, top: 200, right: 600, bottom: 230, width: 200, height: 30};
+  h.show({container});
+  assert.equal(h.card().style.left, '130px'); assert.equal(h.card().style.top, '238px');
+  h.card().querySelector('.dshAnnoReaderGrip').emit('mousedown', {clientX: 140, clientY: 250});
+  h.document.emit('mousemove', {clientX: 180, clientY: 300}); h.document.emit('mouseup');
+  assert.equal(h.card().style.left, '170px'); assert.equal(h.card().style.top, '288px');
+  h.show({container});
+  assert.equal(h.card().style.left, '170px'); assert.equal(h.card().style.top, '288px');
+  container.rect = {left: 0, top: 0, right: 700, bottom: 700, width: 700, height: 700};
+  h.window.emit('resize');
+  assert.equal(h.card().style.left, '52px');
+  assert.equal(h.card().style.top, '288px');
+  h.reader.dispose();
+});
+
+test('reader defaults to 640px wide and a 30vh height cap', () => {
   const h = harness(); h.show();
   assert.equal(h.card().style.width, '640px');
-  assert.equal(h.card().style.maxHeight, '350px');
+  assert.equal(h.card().style.maxHeight, '210px');
   const container = new Element('aside');
   container.rect = {left: 500, top: 0, bottom: 700, width: 280, height: 700};
   h.show({container}); assert.equal(h.card().style.width, '264px');

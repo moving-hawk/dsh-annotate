@@ -156,32 +156,248 @@ function codeLanguage(pre) {
   return token ? token[0] : '';
 }
 
-function selectionContent(map, start, end) {
-  var out = '', cursor = start;
-  var touched = map.pieces.filter(function(p) {
-    return p.end > start && p.start < end;
-  });
-  var codeGroups = new Map();
-  touched.forEach(function(p) {
-    var el = p.node.nodeType === 3 ? p.node.parentElement : p.node;
-    var pre = el.closest('pre');
-    if (pre) {
-      var group = codeGroups.get(pre);
-      if (!group) {
-        group = {start: p.start, end: p.end};
-        codeGroups.set(pre, group);
+// ---------------------- DOM -> Markdown projection ----------------------
+// The quote/copy projection is a small Markdown serializer. It only reads the
+// selection's DOM context; buildTextMap's canonical text and offsets stay
+// untouched, and anchor.exact keeps using the raw canonical slice.
+var INLINE_MARKERS = {
+  STRONG: '**',
+  B: '**',
+  EM: '*',
+  I: '*',
+  DEL: '~~',
+  S: '~~',
+  STRIKE: '~~'
+};
+
+function longestBacktickRun(text) {
+  var longest = 0, run = 0, value = String(text == null ? '' : text);
+  for (var i = 0; i < value.length; i++) {
+    if (value.charAt(i) === '`') {
+      run += 1;
+      if (run > longest) longest = run;
+    } else
+      run = 0;
+  }
+  return longest;
+}
+
+// Inline code needs one more backtick than the longest run inside it.
+function inlineCodeFence(text) {
+  return '`'.repeat(longestBacktickRun(text) + 1);
+}
+
+function inlineWraps(element, root) {
+  var wraps = [], literal = false;
+  for (var node = element; node && node !== root; node = node.parentElement) {
+    var tag = node.tagName;
+    if (tag === 'PRE') break;
+    if (tag === 'CODE') {
+      // Content inside inline code is literal: drop markers collected for
+      // descendants, then keep wrapping the code element itself.
+      if (!literal) {
+        var ticks = inlineCodeFence(node.textContent || '');
+        wraps = [{open: ticks, close: ticks}];
+        literal = true;
       }
-      group.end = p.end;
+      continue;
     }
+    if (tag === 'A') {
+      var href = node.getAttribute && node.getAttribute('href');
+      if (href) wraps.push({open: '[', close: '](' + href + ')'});
+      continue;
+    }
+    if (literal) continue;
+    var marker = INLINE_MARKERS[tag];
+    if (marker) wraps.push({open: marker, close: marker});
+  }
+  return wraps.reverse();
+}
+
+// Block prefixes are assembled outermost-first: blockquote depth, then the
+// nearest list item, then the nearest heading.
+function blockChain(element, root) {
+  var chain = [], listed = false, headed = false;
+  for (var node = element; node && node !== root; node = node.parentElement) {
+    var tag = node.tagName;
+    if (tag === 'BLOCKQUOTE')
+      chain.push({kind: 'quote'});
+    else if (tag === 'LI' && !listed) {
+      chain.push({
+        kind: 'li',
+        ordered: !!(node.parentElement && node.parentElement.tagName === 'OL')
+      });
+      listed = true;
+    } else if (/^H[1-6]$/.test(tag) && !headed) {
+      chain.push({kind: 'heading', level: Number(tag.charAt(1))});
+      headed = true;
+    }
+  }
+  return chain.reverse();
+}
+
+function blockPrefix(chain) {
+  var out = '';
+  for (var i = 0; i < chain.length; i++) {
+    var part = chain[i];
+    if (part.kind === 'quote')
+      out += '> ';
+    else if (part.kind === 'li')
+      out += part.ordered ? '1. ' : '- ';
+    else if (part.kind === 'heading')
+      out += '#'.repeat(part.level) + ' ';
+  }
+  return out;
+}
+
+function blockContext(element, root) {
+  var block = blockAncestor(element, root);
+  var chain = blockChain(block, root);
+  return {
+    element: block,
+    prefix: blockPrefix(chain),
+    isListItem: !!block && block.tagName === 'LI',
+    listParent: block && block.tagName === 'LI' ? block.parentElement : null
+  };
+}
+
+function wrapKey(wraps) {
+  var key = '';
+  for (var i = 0; i < wraps.length; i++)
+    key += wraps[i].open + '\u0000' + wraps[i].close + '\u0000';
+  return key;
+}
+
+// Adjacent text with the same wrappers is merged so a single <strong> does not
+// produce **a****b**; wrapping outside-in / closing inside-out keeps nesting.
+function renderSegments(segments) {
+  var runs = [];
+  for (var i = 0; i < segments.length; i++) {
+    var segment = segments[i];
+    if (!segment.text) continue;
+    var key = wrapKey(segment.wraps || []);
+    var last = runs[runs.length - 1];
+    if (last && last.key === key)
+      last.text += segment.text;
+    else
+      runs.push({key: key, wraps: segment.wraps || [], text: segment.text});
+  }
+  var out = '';
+  for (var j = 0; j < runs.length; j++) {
+    var run = runs[j], open = '', close = '';
+    for (var k = 0; k < run.wraps.length; k++) open += run.wraps[k].open;
+    for (var m = run.wraps.length - 1; m >= 0; m--) close += run.wraps[m].close;
+    out += open + run.text + close;
+  }
+  return out;
+}
+
+function blockSeparator(previous, next) {
+  // Tight list items stay on consecutive lines; everything else is a
+  // blank-line-separated Markdown block.
+  if (previous.isListItem && next.isListItem && previous.listParent === next.listParent)
+    return '\n';
+  return '\n\n';
+}
+
+function selectionContent(map, start, end) {
+  var root = map.root;
+  var pieces = map.pieces.filter(function(piece) {
+    return piece.end > start && piece.start < end;
   });
-  codeGroups.forEach(function(group, pre) {
-    if (group.start > cursor) out += map.raw.slice(cursor, Math.min(end, group.start));
-    var from = Math.max(start, group.start), to = Math.min(end, group.end);
-    if (out && !out.endsWith('\n')) out += '\n';
-    out += codeFence(map.raw.slice(from, to), codeLanguage(pre)) + '\n';
-    cursor = to;
-  });
-  out += map.raw.slice(cursor, end);
+  var blocks = [], current = null, lastText = null;
+
+  function ensureTextBlock(element) {
+    var context = blockContext(element, root);
+    if (current && current.kind === 'text' && current.element === context.element) return current;
+    current = {
+      kind: 'text',
+      element: context.element,
+      prefix: context.prefix,
+      isListItem: context.isListItem,
+      listParent: context.listParent,
+      segments: []
+    };
+    blocks.push(current);
+    return current;
+  }
+
+  for (var i = 0; i < pieces.length; i++) {
+    var piece = pieces[i];
+    var node = piece.node;
+    var element = node.nodeType === 3 ? node.parentElement : node;
+    if (!element) continue;
+    var pre = element.closest ? element.closest('pre') : null;
+    if (pre) {
+      // Code is copied verbatim (never through the inline projection) inside a
+      // fence whose length is safe for the authored backticks.
+      if (!current || current.kind !== 'code' || current.pre !== pre) {
+        var codeContext = blockContext(pre, root);
+        current = {
+          kind: 'code',
+          pre: pre,
+          prefix: codeContext.prefix,
+          from: Math.max(start, piece.start),
+          to: Math.min(end, piece.end),
+          language: codeLanguage(pre)
+        };
+        blocks.push(current);
+      } else {
+        current.from = Math.min(current.from, Math.max(start, piece.start));
+        current.to = Math.max(current.to, Math.min(end, piece.end));
+      }
+      lastText = null;
+      continue;
+    }
+    if (piece.atomic) {
+      var formula = map.raw.slice(piece.start, piece.end);
+      if (/^\$\$\n/.test(formula)) {
+        // A display formula is its own block; partial selection still copies
+        // the complete TeX atom.
+        var mathContext = blockContext(element, root);
+        blocks.push({
+          kind: 'text',
+          element: mathContext.element,
+          prefix: mathContext.prefix,
+          isListItem: mathContext.isListItem,
+          listParent: mathContext.listParent,
+          segments: [{wraps: [], text: formula}]
+        });
+        current = null;
+        lastText = null;
+        continue;
+      }
+      var inlineBlock = ensureTextBlock(element);
+      inlineBlock.segments.push({wraps: inlineWraps(element, root), text: formula});
+      lastText = null;
+      continue;
+    }
+    var block = ensureTextBlock(element);
+    if (lastText && lastText.block === block && lastText.piece.end < piece.start) {
+      // A <br> between two text nodes is a raw newline the pieces do not cover.
+      var gap = map.raw.slice(lastText.piece.end, piece.start);
+      if (gap.indexOf('\n') >= 0) block.segments.push({wraps: [], text: '\n'});
+    }
+    var from = Math.max(start, piece.start), to = Math.min(end, piece.end);
+    var value = map.raw.slice(from, to);
+    if (value) block.segments.push({wraps: inlineWraps(element, root), text: value});
+    lastText = {piece: piece, block: block};
+  }
+
+  var rendered = [];
+  for (var b = 0; b < blocks.length; b++) {
+    var item = blocks[b];
+    var body = item.kind === 'code' ?
+        codeFence(map.raw.slice(item.from, item.to), item.language) :
+        renderSegments(item.segments);
+    if (!body) continue;
+    rendered.push({block: item, content: item.prefix + body});
+  }
+  var out = '';
+  for (var r = 0; r < rendered.length; r++) {
+    if (r > 0) out += blockSeparator(rendered[r - 1].block, rendered[r].block);
+    out += rendered[r].content;
+  }
   return out.trim();
 }
 

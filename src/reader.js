@@ -73,25 +73,139 @@ function createAnnotationReader(options) {
     doc.head.appendChild(style);
   }
 
-  function bounds() {
-    var bottom = win.innerHeight - 8;
-    var seat = doc.querySelector("[data-composer-seat]");
-    if (seat) {
-      var rect = seat.getBoundingClientRect();
-      if (rect.height && rect.top > 32) bottom = Math.min(bottom, rect.top - 8);
-    }
-    return { left: 8, top: 8, right: Math.max(8, win.innerWidth - 8), bottom: Math.max(16, bottom) };
-  }
-
   function clamp(value, low, high) { return Math.max(low, Math.min(value, Math.max(low, high))); }
 
+  function viewportBox() {
+    return {left: 8, top: 8, right: Math.max(8, win.innerWidth - 8), bottom: Math.max(16, win.innerHeight - 8)};
+  }
+
+  // The sidebar owns its own column and the composer never extends into it, so
+  // the sidebar mode must not read [data-composer-seat]. The 8px insets match the
+  // 16px width/height budget: a full-width card is centered at container.left+8.
+  function panelBox(rect) {
+    return {
+      left: rect.left + 8,
+      top: rect.top + 8,
+      right: rect.left + Math.max(8, rect.width - 8),
+      bottom: rect.top + Math.max(16, rect.height - 8)
+    };
+  }
+
+  function composerSeat() {
+    var seat = doc.querySelector("[data-composer-seat]");
+    if (!seat) return null;
+    var rect = seat.getBoundingClientRect();
+    return rect && rect.height > 0 ? rect : null;
+  }
+
+  function intersects(rect, other) {
+    return rect.left < other.right && rect.right > other.left &&
+      rect.top < other.bottom && rect.bottom > other.top;
+  }
+
+  function applySize(current, width, maxHeight) {
+    current.card.style.width = Math.max(0, Math.round(width)) + "px";
+    current.card.style.maxHeight = Math.max(0, Math.round(maxHeight)) + "px";
+    return current.card.getBoundingClientRect();
+  }
+
+  function widthLimit(containerRect) {
+    var viewport = Math.max(0, win.innerWidth - 16);
+    if (!containerRect) return Math.min(640, viewport);
+    return Math.min(640, Math.max(0, containerRect.width - 16), viewport);
+  }
+
+  // Document mode: viewport-bounded, height capped at 30% of the viewport, and
+  // never intersecting the composer. When the requested spot would cover the
+  // input, the card is shrunk into the band directly above it instead.
+  function docLayout(current, left, top) {
+    var box = viewportBox();
+    var width = widthLimit(null);
+    var maxHeight = Math.min(win.innerHeight * 0.3, Math.max(0, box.bottom - box.top));
+    var seat = composerSeat();
+    var rect = applySize(current, width, maxHeight);
+    var height = Math.min(rect.height, Math.max(0, box.bottom - box.top));
+    var x = clamp(left, box.left, box.right - width);
+    var y = clamp(top, box.top, box.bottom - height);
+    if (seat && intersects({left: x, right: x + width, top: y, bottom: y + height}, seat)) {
+      var safeBottom = clamp(seat.top - 8, box.top, box.bottom);
+      var available = Math.max(0, safeBottom - box.top);
+      if (height > available) {
+        rect = applySize(current, width, available);
+        height = Math.min(rect.height, available);
+      }
+      x = clamp(left, box.left, box.right - width);
+      y = box.top + Math.max(0, available - height);
+    }
+    current.card.style.left = Math.round(x) + "px";
+    current.card.style.top = Math.round(y) + "px";
+  }
+
+  // Sidebar mode: bounds are the panel itself; horizontal centering, vertical
+  // following of the right-clicked row.
+  function sidebarLayout(current, containerRect, left, top) {
+    var box = panelBox(containerRect);
+    var width = widthLimit(containerRect);
+    var maxHeight = Math.min(win.innerHeight * 0.3, Math.max(0, containerRect.height - 16));
+    var rect = applySize(current, width, maxHeight);
+    var height = Math.min(rect.height, Math.max(0, box.bottom - box.top));
+    var centered = containerRect.left + (containerRect.width - width) / 2;
+    var x = clamp(left === undefined ? centered : left, box.left, box.right - width);
+    var y = clamp(top, box.top, box.bottom - height);
+    current.card.style.left = Math.round(x) + "px";
+    current.card.style.top = Math.round(y) + "px";
+  }
+
+  // Right -> left -> below -> above: the first candidate fully inside the
+  // viewport and clear of the composer wins. When nothing fits, the preferred
+  // spot is re-clamped by docLayout into the safe band above the input.
+  function chooseDocBox(height, trigger) {
+    var box = viewportBox();
+    var width = widthLimit(null);
+    var seat = composerSeat();
+    var candidates = [
+      {left: trigger.right + 8, top: trigger.top},
+      {left: trigger.left - 8 - width, top: trigger.top},
+      {left: trigger.left, top: trigger.bottom + 8},
+      {left: trigger.left, top: trigger.top - 8 - height}
+    ];
+    for (var index = 0; index < candidates.length; index++) {
+      var candidate = candidates[index];
+      var rect = {
+        left: candidate.left, top: candidate.top,
+        right: candidate.left + width, bottom: candidate.top + height
+      };
+      if (rect.left < box.left || rect.top < box.top ||
+          rect.right > box.right || rect.bottom > box.bottom) continue;
+      if (seat && intersects(rect, seat)) continue;
+      return candidate;
+    }
+    return {left: trigger.left, top: trigger.top};
+  }
+
+  function chooseSidebarTop(containerRect, height, trigger) {
+    var box = panelBox(containerRect);
+    var below = trigger.bottom + 8;
+    if (below + height <= box.bottom) return below;
+    var above = trigger.top - 8 - height;
+    if (above >= box.top) return above;
+    return clamp(below, box.top, box.bottom - height);
+  }
+
   function fit(current, left, top) {
-    var box = bounds();
-    current.card.style.width = Math.min(640, Math.max(0, box.right - box.left), current.width) + "px";
-    current.card.style.maxHeight = Math.min(win.innerHeight / 2, Math.max(0, box.bottom - box.top)) + "px";
-    var rect = current.card.getBoundingClientRect();
-    current.card.style.left = clamp(left, box.left, box.right - rect.width) + "px";
-    current.card.style.top = clamp(top, box.top, box.bottom - rect.height) + "px";
+    if (current.container) sidebarLayout(current, current.container.getBoundingClientRect(), left, top);
+    else docLayout(current, left, top);
+  }
+
+  // Runs after the real card height is known: the sidebar follows its row, the
+  // document preview picks the first free side around the anchor.
+  function autoPlace(current, height) {
+    if (current.container) {
+      fit(current, undefined, chooseSidebarTop(current.container.getBoundingClientRect(), height, current.trigger));
+    } else {
+      var chosen = chooseDocBox(height, current.trigger);
+      fit(current, chosen.left, chosen.top);
+    }
   }
 
   function savePosition(current) {
@@ -198,20 +312,28 @@ function createAnnotationReader(options) {
     body.className = "dshAnnoReaderBody";
     card.appendChild(grip);
     card.appendChild(body);
-    var current = { card: card, body: body, anchor: anchor, identity: identity, root: null, drag: null, width: 640 };
+    var current = {card: card, body: body, anchor: anchor, identity: identity, root: null, drag: null};
     active = current;
     doc.body.appendChild(card);
     var trigger = anchorEl.getBoundingClientRect();
-    var container = opts.container && opts.container.getBoundingClientRect();
-    if (container && container.width > 16) current.width = Math.min(640, container.width - 16);
+    var container = opts.container || null;
     var saved = positions[identity];
-    var remembered = saved && Number.isFinite(saved.left) && Number.isFinite(saved.top);
-    current.initialLeft = remembered ? saved.left : container ? container.left + 8 : trigger.left;
-    current.initialTop = remembered ? saved.top : trigger.bottom + 8;
-    fit(current, current.initialLeft, current.initialTop);
+    var remembered = !!saved && Number.isFinite(saved.left) && Number.isFinite(saved.top);
+    current.trigger = trigger;
+    current.container = container;
+    // A remembered (or dragged) card keeps its own left edge; an auto-placed
+    // sidebar card stays horizontally centered until the user drags it.
+    current.pinned = remembered;
+    if (remembered) fit(current, saved.left, saved.top);
+    else if (container) fit(current, undefined, trigger.bottom + 8);
+    else fit(current, trigger.left, trigger.bottom + 8);
 
     current.resize = function () {
-      fit(current, parseFloat(card.style.left), parseFloat(card.style.top));
+      if (active !== current) return;
+      var left = parseFloat(card.style.left);
+      var top = parseFloat(card.style.top);
+      if (container && !current.pinned) fit(current, undefined, top);
+      else fit(current, left, top);
     };
     current.keydown = function (event) {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); hide(); }
@@ -229,7 +351,7 @@ function createAnnotationReader(options) {
       var offsetX = event.clientX - start.left;
       var offsetY = event.clientY - start.top;
       var move = function (next) { fit(current, next.clientX - offsetX, next.clientY - offsetY); };
-      var up = function () { stopDrag(current); savePosition(current); };
+      var up = function () { stopDrag(current); current.pinned = true; savePosition(current); };
       current.drag = { move: move, up: up };
       doc.addEventListener("mousemove", move);
       doc.addEventListener("mouseup", up);
@@ -239,7 +361,8 @@ function createAnnotationReader(options) {
     function unavailable(message) {
       body.setAttribute("data-dsh-anno-reader-unavailable", "");
       body.textContent = message;
-      current.resize();
+      if (remembered) fit(current, saved.left, saved.top);
+      else autoPlace(current, card.getBoundingClientRect().height);
     }
     if (!content.length) {
       unavailable("正文尚未加载，暂时无法预览。");
@@ -253,13 +376,9 @@ function createAnnotationReader(options) {
       function ReaderContent() {
         React.useLayoutEffect(function () {
           if (active !== current) return;
-          var height = card.getBoundingClientRect().height;
-          var box = bounds();
-          var top = current.initialTop;
-          if (!remembered && trigger.bottom + height + 8 > box.bottom && trigger.top - height - 8 >= box.top) {
-            top = trigger.top - height - 8;
-          }
-          fit(current, current.initialLeft, top);
+          var rect = card.getBoundingClientRect();
+          if (remembered) fit(current, saved.left, saved.top);
+          else autoPlace(current, rect.height);
           locate(current);
         }, []);
         return React.createElement(React.Fragment, null, content.map(function (entry) {

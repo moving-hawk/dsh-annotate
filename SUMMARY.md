@@ -1,72 +1,78 @@
 # dsh-annotate 重构验收摘要
 
-- 版本：0.15.0；分支：`refactor-reading-annotations`。
-- 基线：原 8 项 Node 测试；当前构建加入核心/reader 契约回归。
-- 本次没有安装或切换全局插件，没有读取生产 profile/凭据，没有访问或写入真实会话，没有启动替代 DSH server。
-- 当前验收对象是**合成 fixture + 严格 fake ctx + 真实 Firefox/官方 renderer**，不是 `http://127.0.0.1:3080` 的端到端 GUI。
+- 版本：**0.16.3**；分支：`refactor-reading-annotations`。
+- 基线：最终 Node 测试 **46/46 通过**；`npm run build`、`npm run check`、`git diff --check` 全部通过。
+- 本次没有安装或切换全局插件，没有读取生产 profile/凭据，没有访问或写入真实会话，没有启动替代 DSH server，也没有运行旧 `test/gui_*.py`。
+- 当前验收对象是**合成 fixture + 严格 fake ctx + 真实 Firefox/官方 renderer**，不是 `http://127.0.0.1:3080` 的端到端 GUI。fake host 只承担环境准备和可观察适配，不是真实 Lexical。
 
 ## 已完成的独立检查
 
-1. 阅读原插件与官方公开 input/snapshot/Markdown 契约；与 core/reader 分工协调。
-2. 使用系统 Firefox 159.0、Selenium 4.47.0、系统 geckodriver；所有 HOME/profile/TMPDIR/cache/日志/截图位于工作区的被忽略目录。
-3. 白名单静态服务仅绑定 `127.0.0.1:38173`。原始官方 shell 在创建共享模块表时被预期 `FixtureStop` 截断，不进入 DSH 应用启动。原始 `MarkdownText`、React、KaTeX/CSS/字体在本地只读加载。
-4. 所有网络 API 拒绝并记录，CSP `connect-src 'none'`；仅允许本地静态资源及原主题的内嵌 data 字体。
-5. 严格 fake input 拒绝缺 span/过期 draftRev；TokenSpan 校验包括整数、边界、版本 CAS 与 chip 压缩坐标。fake host 只承担环境准备和可观察适配，不是实际 Lexical。
+1. 阅读最终 `src/`、`README`、`DESIGN`、`test/refactor-gui-*.py`、`test/fixtures/` 与公开 input/snapshot 契约，按 v0.16.1 的“追问静默创建、`!Nn-m!` 笔记索引复制、侧栏右键预览、升序历史、双击下划线删除”流程改写验收；v0.16.2 用同一代码重跑 app/copy/rich/reader fixtures，reader 增加 04b 侧栏几何探针（30vh 高度上限、避输入框、侧栏面板居中）；v0.16.3 在 app suite 增加 toast 几何断言（锚定 pending 单击/已发送双击提示、上方优先、不压输入框、视口内、滚动跟随）；renderer/DOM probe 本轮无新证据，沿用 v0.16.1 结果。
+2. 使用系统 Firefox 159.0、Selenium 4.47.0、系统 geckodriver；所有 HOME/profile/TMPDIR/cache/日志/截图都位于工作区被忽略目录，并在 Selenium 启动后断言 `moz:profile` 仍在工作区内。
+3. 白名单静态服务只绑定 `127.0.0.1:38173`；原始官方 shell 在创建共享模块表时被预期 `FixtureStop` 截断，不进入 DSH 应用启动。原始 `MarkdownText`、React、KaTeX/CSS/字体只从本机官方安装路径只读加载。
+4. 所有网络 API 拒绝并记录，CSP `connect-src 'none'`；测试结束断言没有 fetch/XHR/WebSocket/EventSource 尝试、没有 CSP violation，也没有页面错误/未处理 rejection。
+5. 合成宿主按 occurrence 替换 codec 文本，**保留 codec 末尾换行**，真实呈现 `!id! “原文”\ncomment` 的行结构；宿主补 `shell.insertText()`，覆盖“笔记正文紧跟 chip”的主路径，而不是只靠 setDraft 兜底。
+6. fake ctx 保留 `ctx.inject(deps, fn)`、`shortcuts.register(def)`、`sidebarRight.commandTarget(el)`、`sidebarRight.openTabFromTarget(kind, target)` 桩，并记录注册、默认键位与打开动作。
 
 ## 测试与证据
 
-最终 Node 检查 **30/30 通过**，生成 bundle 新鲜度/语法与 `git diff --check` 通过。以下为最终独立验收结果（状态数不是独立测试案例数）：
+最终有效结果（状态数不是独立测试案例数）：
 
 | 验收层 | 结果 | 内容与结构化证据 |
 |---|---|---|
-| Reader 真正官方渲染 | 12 状态通过 | 正文过滤、限定 source、移出不关/外部输入、Esc/拖动/右键、640px/半屏、缺源提示、异步 Shiki Range、3 roots 全部 unmount；[JSON](<.screenshots/refactor/evidence/reader.json>) |
-| 严格 fake input + fallback 工具条 | 39 状态通过 | 一键追问、两类同段、note codec/发送隔离、显式复制 note、已发送修订立即草稿、整条提问 hover、最近 reply 与旧版本/notes 跳转、bulk 仅 question、正常 composer 复制；[JSON](<.screenshots/refactor/evidence/app-fallback.json>) |
-| public registry + fake slot host | 39 状态通过 | 同样流程；真实插件 register/handler/slot/actions/dismiss，注册 1 次、打开/关闭各 2 次；[JSON](<.screenshots/refactor/evidence/app-native.json>) |
-| 真正复制 → 原生 Ctrl+V | 9 cases / 50 状态通过 | 局部行内式→整式 TeX、文式混选、局部独立式→整式 TeX、代码局部/整块/混选、reader 内公式与代码；另以真实点击工具条「复制」验证 Clipboard API 后原生粘贴完整 display TeX；[JSON](<.screenshots/refactor/evidence/copy.json>) |
-| Rich 引用与重新装饰 | 2 类 / 6 状态通过 | 局部 display→整式 anchor 与完整右上标签；局部代码→语言/缩进围栏；重挂后标记不重复、KaTeX/MathML 不破坏；[JSON](<.screenshots/refactor/evidence/rich.json>) |
+| Reader 真正官方渲染 | 13 状态通过 | 正文过滤、限定 source、移出不关/外部输入、Esc/拖动/右键、640px 宽 + 30vh 高度上限、正文避输入框自动选位、拖动后仍不遮输入框、侧栏面板内水平居中/跟随条目（04b 探针，忽略输入框）、缺源提示、异步 Shiki Range、3 roots 全部 unmount；[JSON](<.screenshots/refactor/evidence/reader.json>) |
+| 官方 renderer + 合成 snapshot | 1 份渲染证据通过 | 真实 `MarkdownText`/KaTeX/Shiki，官方 boot 被预期截断，资源仅本地；[JSON](<.screenshots/refactor/evidence/renderer.json>) |
+| 严格 fake input + fallback 工具条 | 44 状态通过 | 既有 41 状态 + v0.16.3 锚定 toast 几何（pending 单击、已发送双击、60px 滚动跟随）：静默追问、三 tab/折叠、右键 reader 预览、笔记索引复制、升序、双击删除、hover 仅 comment、chip ×、侧栏删除重排、旧编号 requote、快捷键、dispose；[JSON](<.screenshots/refactor/evidence/app-fallback.json>) |
+| public registry + fake slot host | 44 状态通过 | 同一流程；真实插件 `interactions.register`/slot/actions/dismiss 路径，注册 1 次、打开/关闭各 1 次；[JSON](<.screenshots/refactor/evidence/app-native.json>) |
+| 真正复制 → 原生 Ctrl+V | 18 cases / 91 状态通过 | 局部行内式→整式 TeX、文式混选、局部独立式→整式 TeX、代码局部/整块/混选；`**`/`*`/`~~`/`` ` ``/`[文字](url)`/`#`/`-`/`>` 与半句闭合，外加 reader 内 strong/公式/代码；1 个真实工具条 Clipboard API 点击；[JSON](<.screenshots/refactor/evidence/copy.json>) |
+| Rich 引用与重新装饰 | 2 类 / 6 状态通过 | 局部 display→整式 anchor、代码围栏语言；重挂后标记不重复、KaTeX/MathML 不破坏；确认创建追问不写草稿；[JSON](<.screenshots/refactor/evidence/rich.json>) |
+| 快捷键注册（fixture 桩） | app 两套各 1 次注册通过 | `dsh-annotate.history` 只 `ctx.inject(['shortcuts'])` 一次；断言 6 个默认档位与 `desktop/web mac/win=Cmd/Ctrl+Alt+Shift+A`、`web:linux=Ctrl+Shift+.`；`resolve({target})` 返回 handled 且 `run()` 经 `openTabFromTarget('dsh-annotate-history', target)` 打开批注 tab 并实时计数；[fallback JSON](<.screenshots/refactor/evidence/app-fallback.json>)、[native JSON](<.screenshots/refactor/evidence/app-native.json>) |
+| 官方代码 DOM 语言元数据 | 可选 probe 通过 | 记录 Shiki `data-code-block-banner` infostring；[code-dom.txt](<.screenshots/refactor/evidence/code-dom.txt>) |
 
-Clipboard 证据包含 8 个 trusted 原生 copy 事件路径及 1 个真实工具条 Clipboard API 点击路径，都通过实际原生粘贴值核对，**未 mock `writeText`**。最终涉及剪贴板的 suites 串行运行。局部代码的鼠标选区若包含前导换行，期望值依据实际选区保留，不通过 trim 掩盖。
+### v0.16.1–v0.16.3 流程覆盖点
 
-主要终态截图已实际打开核对；逐键焦点/选中等中间状态全部保存并做 DOM 检查，但不宣称对每张近似重复截图完成全面视觉设计审计。工具条「复制」最后另做了真实 Clipboard API 点击回归，不以快捷键通过代替该项；[实际粘贴截图](<.screenshots/refactor/evidence/copy-09-toolbar-native-paste.png>)。
-
-- [Reader 正文 / 真正 KaTeX 与代码块](<.screenshots/refactor/evidence/reader-01-prose.png>)
-- [Shiki 稳定后代码定位](<.screenshots/refactor/evidence/reader-09-code-stable.png>)
-- [Reader 逐态结构化证据](<.screenshots/refactor/evidence/reader.json>)
-
-源码测试入口：[reader](<test/refactor-gui-reader.py>)、[app / fallback 与 public registry fake host](<test/refactor-gui-app.py>)、[真实 copy/paste](<test/refactor-gui-copy.py>)、[公式代码引用重装饰](<test/refactor-gui-rich.py>)。服务入口：[静态白名单 server](<test/refactor-gui-server.py>)。
-
-## 验收中发现并推动修复
-
-- 真实官方 Shiki 异步重建代码 DOM 后，CSS Highlight 的 Range 变为空：reader 增加仅限 source 的局部观察与 rAF 去抖重定位，关闭时清理。
-- 最初 fake ctx 过宽松，掩盖一键追问漏必填 TokenSpan：该早期通过结论已撤回；实现改用公开 `insertReference(ref, span)`、检查 applied，fake 同时加严格拒绝守卫，重新验收。
-- 官方代码 DOM 没有 `language-*` 或 data language，只有独立 banner infostring：补充读取此真实结构，避免复制/引用丢语言。
-- 旧 question 历史切换与 note/question 共享区间的跳转装饰修复：严格两支行为回归通过。
-- Display 标签向上偏移 4px 被官方 `overflow-y:hidden` 裁切：改为 clip 内部，最终几何断言与实际截图同时通过。
+- 点「追问」：只建记录并打原文标记；draft 不变、无 occurrence、无 focus、无 insertReference，**没有任何 `.dshAnnoToast`**，body 不含「已创建追问」。
+- 侧栏右键：直接打开 `.dshAnnoReader` 预览该条原文；不出现 `.dshAnnoMenu`/`.dshAnnoMenuRow`，不触发 `.dshAnnoFlash` 跳原文；Esc 关闭，同一条目再次右键可 toggle 关闭。
+- `!Nn-m!` 笔记索引：手打到输入框后新建**当前提问轮**追问，token 改写为新编号 chip，笔记正文紧跟 chip 成为 comment；原笔记记录与正文不变。发送后从已发送消息回填 comment；`!N9-9!` 等无效索引保持纯文本，不建记录、不成 chip、不改 draft。
+- 侧栏升序：当前轮次 tab 中「本轮笔记」组在「待发送追问」组之前；questions/notes tab 组按 turn 升序；同一组内按 c 升序（用 4-1/4-2、N1-1/N1-2 等构造）。
+- 双击原文下划线：笔记删除并重排同来源轮笔记；未发送追问删除、剩余追问重排、草稿 `!id!` 一次重写并重建 chip；已发送追问不删除并 toast「已发送追问不能双击删除」；同一 span 上 note+pending 重叠时按 `data-dsh-anno-id` 优先删除 pending，note 保留。
+- 单击行为保留：笔记仍打开编辑浮层；未发送追问仍提示「在输入框输入 !id!」；双击不会先被单击计时器抢先执行。
+- v0.16.3 锚定 toast：pending 单击提示与 sent 双击拒绝提示都出现在触发 `.dshAnnoMark` 上方（实测 gap≈8.9px，<120px），不与 `[data-composer-seat]` 相交、完整在视口内；transcript 滚动 60px 后气泡与标记同步位移，上下 gap 差 ≤2px、标记位移 >20px。无锚点 toast 的底边避输入框逻辑存在，但本轮未构造真实无锚点布局（见局限）。
+- 已发送追问 hover：tip 精确为 `追问 id · comment`，不含「整条提问」「关联提问尚未加载」，`.dshAnnoTipContext` 数量为 0（本轮移除了整条消息重复展示）。
+- 回归：三 tab/折叠、chip ×、侧栏删除未发送追问的连续重排与 token 改写、发送 comment 回填、旧编号生成当前轮副本（`previousTags` + 同 anchor）、快捷键 defaults/resolve→run、dispose 清理全部保留。
+- 复制 Markdown（复制套件）：正文与 reader 共用投影；局部 strong 闭合、链接从标记前起选也闭合、公式/代码局部按整式/整围栏输出。
 
 ## 明确局限
 
-- 未做 `3080` 生产鉴权或真实会话测试；没有真实发送、模型响应或真实 RPC 验证。
-- public registry 分支使用真实插件 handler/slot 组件与合成 host；不证明真实 Chat 的 owner 优先级、多插件竞争菜单或真实布局不会冲突。
-- composer 是严格 fake facade，不证明真实 Lexical/IME/撤销/光标行为；早期宽松 fake 结果不作为最终验收。
-- Firefox headless Linux 的 Ctrl+C/Ctrl+V 能验证该环境的原生剪贴板路径；不等于 macOS Cmd+C 或其他浏览器跨平台验证。工具条的 Clipboard API 动作也不能由快捷键结果替代证明。
-- 真正超长会话的分页/折叠、虚拟卸载、多会话切换、fork、跨设备同步与生产存储迁移未端到端验证。
-- Reader 官方代码字体实际为 11px/19px，来自宿主默认 token；未另设偏好。暗色/窄屏、拖动中关闭的浏览器压力场景未全面覆盖；部分清理由独立生命周期单测覆盖。
-- Firefox Selenium 不支持通用 console-log API；页面错误事件/未处理 rejection/CSP 与可见状态单独记账，不宣称收集了全部浏览器 console。
-- 测试依赖本机官方安装路径与静态 asset hash；升级后应先重新核对。所有截图只来自合成数据，不代表生产界面已更新。
+- 未做 `3080` 生产鉴权或真实会话测试；没有真实发送、模型响应、RPC 或宿主 input adapter 验证。官方 Chat host、多插件竞争、真实布局冲突均不能由 fake ctx 证明。
+- 侧栏右键现在**预览原文而不是菜单**；此前的「引用 / 跳到输入框 / 阅读原文」菜单入口不在本版本 UI 中，测试不再覆盖这些已移除的入口。reader 在真实宿主的放置/布局、侧栏滚动和真实多会话快照未做端到端验证（fixture 只覆盖合成面板的几何探针）。
+- 笔记索引复制：fixture 的 `insertText()` 与 Lexical 真实坐标/事务仍不是同一实现；无 `insertText` 时的 setDraft 兜底只验证文本、occurrence 与编号，不证明真实光标/选区/撤销。若宿主在发送前未扫描 `.N` token，codec 的 note 复制路径虽在 fixture 的独立 probe 中可用，但本轮正式断言走的是 scan→chip 路径。
+- 升序只验证 React 渲染的 DOM 顺序；真实长列表虚拟卸载、分页加载、滚动吸顶/折叠动画、重排过程中侧栏焦点保持未验证。
+- 双击删除依赖浏览器 `dblclick` 与 260ms 单击计时器；未覆盖触屏、慢双击（两次点击跨计时器）、拖选后双击、多个可删除候选同时命中的交互；同处多候选冲突时实现会改提示侧栏删除，该分支未单独自动化。
+- 已发送追问 hover 只显示 comment；这是当前产品选择，不代表用户可以从 hover 找回整条历史消息（完整历史需侧栏/reader）。reader 中的原 Markdown 仍可能包含换行/公式/代码等非 comment 内容。
+- comment **只能在发送后回填**：宿主没有发送前拦截，pending 阶段无法编辑/预览 comment；回填依赖已发送用户消息的原始 snapshot 文本，终止于行尾双空格、下一个 `!n-m!` 或消息末尾；生产宿主对空白/Markdown 硬换行规范化未穷尽。
+- 快捷键只在 fixture 桩上验证“注册收到的 defaults + resolve→run 打开 tab”，没有验证真实设置页改绑、宿主注册表的保留键/冲突拒绝、跨平台真实按键事件。`web:linux` 的 `Ctrl+Shift+.` 与可选实验包 `dsh-experimental-inspector` 冲突：启用该包时本插件该平台没有可用默认键，需要用户改绑；本环境未安装该实验包验证。
+- 复制投影只覆盖 fixture 的官方 `MarkdownText` 代表性结构（strong/em/del/inline code/link/heading/list/blockquote/公式/代码），不是对任意 Markdown/HTML 的穷尽测试；公式与代码依赖官方 KaTeX/Shiki DOM，异步重建已完成后再断言，其他宿主版本可能变化。
+- Firefox headless Linux 原生 Ctrl+C/Ctrl+V 只证明该环境剪贴板路径；不等于 macOS Cmd+C、其他浏览器或真实工具栏 API 在所有权限策略下的行为。局部代码选区若包含前导换行，期望值按实际选区保留，不通过 trim 掩盖。
+- 静态白名单依赖本机官方安装路径与固定 asset hash；升级宿主后必须先核对。它不是 DSH server，也不验证分页/虚拟卸载、多会话切换、fork、生产存储迁移或跨设备同步。
+- v0.16.3 气泡定位只在合成 fixture 的固定布局验证：覆盖“上方优先 + pending 单击 / sent 双击 + 60px 滚动跟随”；没有构造下方兜底、上下均不 fit、无锚点（底边避输入框）、真实侧栏滚动/移动 composer/浏览器缩放/多显示器等布局，`pointer-events:none` 的视觉遮挡也未做全面审计。无锚点/翻转分支未构造真实布局，不能据此宣称所有宿主布局下都已验证。
+- 状态数是观测状态数，不是独立测试案例数；截图和 JSON 做了结构化核对，但不宣称对每张近似重复截图完成全面视觉设计审计。所有数据均来自合成 fixture。
 
 ## 进程与 managed jobs 收尾
 
-全部 jobs 已通过 `job_output` 收集，无运行中的测试 job。全部 Firefox 在 `finally` 中 quit，隔离 profile 清理仅限工作区。静态 server 全部主动 `job_kill` 后收集为 SIGTERM；最后 `127.0.0.1:38173` 的 `connect_ex=111`，确认端口释放。服务日志未发现 `3080`、API/RPC 或写请求。
-
-- Server（均 killed/SIGTERM）：`bash-1c96791f50db489c`、`bash-e7de4ab72d1d4bed`、`bash-4047556b13e64db9`、`bash-674e96329e97491e`、`bash-88556c7648044d0e`、`bash-7923d9c619b44405`。
-- 最终有效通过（均 collected/exit 0）：renderer `bash-3635a8a1f47c4fdd`；reader `bash-0290c68fe51c44e2`；fallback `bash-5598fa61acc84af8`；native `bash-e7ff985c488d40f8`；copy 八例 `bash-371848439a4e4d61` 及最终工具条扩展九例 `bash-7ba8c5c7aff74bf7`；rich `bash-d81ffe59a3cf40ea`；只读 DOM probe `bash-c9aa2d84922f4a34`；最终 Python 8 文件语法 / diff / Node 30 项检查 `bash-5c76ae27dd954473`。
-- 较早阶段失败（均 collected/exit 1，最终复跑取代）：`bash-946ae0bc13b14243`、`bash-417d3fbd74d84236`（fixture CSP）；`bash-1ab331285ddf4d03`（真实 reader Range bug）；`bash-0834a2edd5b94c48`（fixture data-font CSP）；`bash-bec67a8ce2b84133`、`bash-72b51760887646c9`（测试 pointer API）；`bash-56849f54bd2042d7`、`bash-ca777b4353bb40a7`（fixture locator/fake host）；`bash-ba177603969f428c`（代码语言丢失）；`bash-31cc577deef04e30`、`bash-903adb2301db49f2`、`bash-5e9edfa5ccdf43c0`、`bash-a66e10529e7b4540`（观测未等待 smooth scroll / stale element）；`bash-851aa306e64b4500`（前序 tooltip 遮住下一选择）。失败从未用 JS 修改选区或点击来强行绕过；修正准备/定位后重新开始受影响流程。
-- 中间阶段 exit 0 但不作为最终验收：`bash-580cc35440304611`、`bash-104bad3ceddb43b7`（宽松 fake，结论撤回）；`bash-2bfd9cce2b6f4361`、`bash-bc2638d03a8a4dff`（rich 几何初验，随后发现标签裁切，以最终 rich 替代）。
-
-调查用 shell 源码摘录与提取脚本已从 fixture 源目录删除；官方 bundle 未复制进仓库。截图/缓存/派生审计材料仅位于被忽略目录。
-
-推荐两张最终截图：[完整右上 display 标签](<.screenshots/refactor/evidence/rich-02-display-question.png>)、[reader 公式原生复制粘贴](<.screenshots/refactor/evidence/copy-07-reader-inline-native-paste.png>)。
+- 本轮（v0.16.3）静态 server jobs：`bash-34a58552db134eb2`（app native/reader/copy/rich）与 `bash-f6827c9670984351`（最终 app fallback）；两者均 `job_kill`，最终 `connect_ex=111`，确认端口释放。测试结束检查无遗留 `refactor-gui-server`/`geckodriver`/`firefox` 测试进程。
+- 本轮（v0.16.3）最终测试 jobs（均 completed / exit 0）：
+  - app fallback `bash-8dceebb5af274bc4`（44 状态，sent=5；toast 几何 38/39/40）
+  - app native `bash-ceb43e1f214a4f3e`（44 状态，sent=5）
+  - reader `bash-26a23359ee4c4c24`（13 状态；sidebar width=264、centeredError=0、topError=0、height=94）
+  - copy `bash-137d57832edd4d85`（18 cases / 91 状态）
+  - rich `bash-57fe4675fa504433`（6 状态）
+- renderer 与 DOM probe 本轮无新证据，沿用 v0.16.1 job：`bash-449d7f480d954de6`、`bash-0af1e6c3ff6d4f04`。
+- 改写期间的前台调试失败已修复后整套复跑；上述 v0.16.3 job 均为最终证据，不以中间失败结果作为验收结论。
+- 最终构建/检查为前台执行：`npm run build` exit 0、`npm run check` exit 0（Node 46/46）、`git diff --check` exit 0；8 个 `refactor-gui-*.py`/fixture 辅助文件的 Python 语法编译通过。
 
 ## 接管
 
-源码与构建说明见 [README](<README.md>)，模块/契约见 [DESIGN](<DESIGN.md>)。用户审查生成物后自行选择目标 profile 手动安装；本轮不代劳覆盖生产环境。
+源码与构建说明见 [README](<README.md>)，模块/契约见 [DESIGN](<DESIGN.md>)。本轮未安装、未切换全局插件，也未修改生产 profile；用户审查生成物后自行选择目标 profile 手动安装。
+
+源码测试入口：[reader](<test/refactor-gui-reader.py>)、[app / fallback 与 public registry fake host](<test/refactor-gui-app.py>)、[copy/paste](<test/refactor-gui-copy.py>)、[公式代码引用重装饰](<test/refactor-gui-rich.py>)、[官方 renderer](<test/refactor-gui-renderer.py>)、[只读 DOM probe](<test/refactor-gui-dom.py>)、[静态白名单 server](<test/refactor-gui-server.py>)。

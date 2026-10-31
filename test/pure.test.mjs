@@ -1,201 +1,506 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {readFileSync} from 'node:fs';
 
-// The bundle is a browser CJS factory registered through the DSH module loader.
-// Provide the loader shim, then import the file and grab the pure helpers.
-let factoryExports = null;
-globalThis.window = {
-  __ModuleLoader__: {
-    load(entry) {
-      factoryExports = entry.factory(() => ({}));
-    }
+// These tests load the pure modules directly (the same pattern reader.test.mjs
+// uses for selection.js) instead of importing the generated bundle. That keeps
+// the core/selection contract testable while app.js/client.js are edited in
+// parallel; bundle freshness and syntax are covered by `npm run build --check`
+// and `node --check lib/client.js`.
+const coreSource = readFileSync(new URL('../src/core.js', import.meta.url), 'utf8');
+const selectionSource = readFileSync(new URL('../src/selection.js', import.meta.url), 'utf8');
+const decorationsSource = readFileSync(new URL('../src/decorations.js', import.meta.url), 'utf8');
+
+const api = new Function([
+  coreSource,
+  selectionSource,
+  decorationsSource,
+  `return {
+    normalizeText, truncate, findAll, isNote, isQuestion, allocateTag, isValidItem,
+    annotationRowText, extractSentComment, parseSentComments, byCreation, whitespacePattern,
+    locationText, draftEndSpan, userQuestionEntries,
+    createStore,
+    buildTextMap, normIndexFromRaw, resolveInMap, formulaText, codeFence, codeLanguage,
+    selectionContent, longestBacktickRun, inlineCodeFence, inlineWraps, blockChain,
+    blockPrefix, blockContext, renderSegments, blockSeparator, anchorFromRange,
+    visibleAnnotations
+  };`
+].join('\n'))();
+
+// ---------------------- minimal synthetic DOM ----------------------
+class TextNode {
+  nodeType = 3;
+  constructor(value) { this.nodeValue = String(value); this.parentElement = null; }
+  get length() { return this.nodeValue.length; }
+  get textContent() { return this.nodeValue; }
+  get nextSibling() {
+    const siblings = this.parentElement?.children || [];
+    return siblings[siblings.indexOf(this) + 1] || null;
   }
-};
-await import("../lib/client.js");
-const api = factoryExports.__internals;
-
-test("normalizeText collapses whitespace", () => {
-  assert.equal(api.normalizeText("  a\n\n b\t c  "), "a b c");
-  assert.equal(api.normalizeText(null), "");
-});
-
-test("allocateTag increments within one turn and never reuses deleted numbers", () => {
-  const items = [
-    { id: "t4c1", turn: 4, c: 1 },
-    { id: "t4c2", turn: 4, c: 2 },
-    { id: "t3c1", turn: 3, c: 1 }
-  ];
-  assert.deepEqual(api.allocateTag(items, 4), { turn: 4, c: 3, id: "4-3" });
-  assert.deepEqual(api.allocateTag(items, 5), { turn: 5, c: 1, id: "5-1" });
-  assert.deepEqual(api.allocateTag([], 1), { turn: 1, c: 1, id: "1-1" });
-});
-
-test("buildBlock carries tag, location, quote and note", () => {
-  const block = api.buildBlock([
-    {
-      id: "t4c1",
-      turn: 4,
-      c: 1,
-      note: "这里的重渲染指什么？",
-      anchor: {
-        quote: "装饰器要在重渲染后重新应用。",
-        prefix: "",
-        suffix: "",
-        sourceTurn: 3,
-        role: "assistant",
-        heading: "实现细节",
-        blockIndex: 2
+}
+class Element {
+  nodeType = 1;
+  children = [];
+  parentElement = null;
+  attributes = new Map();
+  className = '';
+  constructor(tag, props = {}, children = []) {
+    this.tagName = tag.toUpperCase();
+    for (const [key, value] of Object.entries(props)) {
+      if (key === 'className') this.className = value;
+      else this.setAttribute(key, value);
+    }
+    for (const child of children) this.appendChild(child);
+  }
+  appendChild(child) {
+    const node = typeof child === 'string' ? new TextNode(child) : child;
+    this.children.push(node);
+    node.parentElement = this;
+    return node;
+  }
+  setAttribute(key, value) { this.attributes.set(key, String(value)); }
+  getAttribute(key) { return this.attributes.has(key) ? this.attributes.get(key) : null; }
+  hasAttribute(key) { return this.attributes.has(key); }
+  get firstChild() { return this.children[0] || null; }
+  get nextSibling() {
+    const siblings = this.parentElement?.children || [];
+    return siblings[siblings.indexOf(this) + 1] || null;
+  }
+  get textContent() { return this.children.map(child => child.textContent).join(''); }
+  set textContent(value) {
+    this.children = [];
+    if (value !== '') this.appendChild(new TextNode(value));
+  }
+  matches(selector) {
+    return selector.split(',').some(part => this.matchesPart(part.trim()));
+  }
+  matchesPart(part) {
+    if (!part) return false;
+    let rest = part;
+    const tag = /^([a-zA-Z][\w-]*)/.exec(rest);
+    if (tag) {
+      if (this.tagName.toLowerCase() !== tag[1].toLowerCase()) return false;
+      rest = rest.slice(tag[0].length);
+    }
+    while (rest.length) {
+      if (rest[0] === '.') {
+        const hit = /^\.([\w-]+)/.exec(rest);
+        if (!hit || !this.className.split(/\s+/).includes(hit[1])) return false;
+        rest = rest.slice(hit[0].length);
+      } else if (rest[0] === '[') {
+        const hit = /^\[([\w-]+)(?:="([^"]*)")?\]/.exec(rest);
+        if (!hit || !this.hasAttribute(hit[1])) return false;
+        if (hit[2] !== undefined && this.getAttribute(hit[1]) !== hit[2]) return false;
+        rest = rest.slice(hit[0].length);
+      } else {
+        return false;
       }
     }
-  ]);
-  assert.match(block, /^【批注】/);
-  assert.match(block, /- t4c1｜位置：第3轮 · 助手 · 「实现细节」 · 第2个正文块/);
-  assert.match(block, /原文：“装饰器要在重渲染后重新应用。”/);
-  assert.match(block, /注释：这里的重渲染指什么？/);
-  assert.match(block, /（回答时请用 t4c1 这样的编号指代对应批注。）$/);
-});
-
-test("buildBlock marks an empty note explicitly", () => {
-  const block = api.buildBlock([
-    { id: "t2c1", turn: 2, c: 1, note: "", anchor: { quote: "x", sourceTurn: 1, role: "assistant" } }
-  ]);
-  assert.match(block, /注释：（仅标记原文，无补充说明）/);
-});
-
-test("stripExistingBlock removes the exact block and keeps the question", () => {
-  const block = api.buildBlock([
-    { id: "t4c1", turn: 4, c: 1, note: "n", anchor: { quote: "q", sourceTurn: 3, role: "assistant" } }
-  ]);
-  const draft = block + "\n\n我的问题";
-  assert.equal(api.stripExistingBlock(draft, block), "我的问题");
-});
-
-test("stripExistingBlock recovers a block the user edited", () => {
-  const draft = "【批注】以下是我对前文做的批注，请结合引用的原文与位置理解。\n\n- t4c1｜位置：第3轮 · 助手\n  原文：“q”\n  注释：改过的\n\n（回答时请用 t4c1 这样的编号指代对应批注。）\n\n问题 B";
-  assert.equal(api.stripExistingBlock(draft, ""), "问题 B");
-});
-
-test("stripExistingBlock leaves an ordinary draft alone", () => {
-  assert.equal(api.stripExistingBlock("只是一个普通问题", ""), "只是一个普通问题");
-  assert.equal(api.stripExistingBlock("", ""), "");
-});
-
-function record(id, type, quote = 'source') {
-  const [turn, c] = id.replace(/^N/, '').split('-').map(Number);
-  return { id, type, turn, c, anchor: { quote, sourceTurn: 2 }, note: 'private text', sentAt: null };
+    return true;
+  }
+  closest(selector) {
+    for (let node = this; node; node = node.parentElement)
+      if (node.nodeType === 1 && node.matches(selector)) return node;
+    return null;
+  }
+  contains(other) {
+    for (let node = other; node; node = node.parentElement)
+      if (node === this) return true;
+    return false;
+  }
+  querySelectorAll(selector) {
+    const hits = [];
+    const walk = node => {
+      for (const child of node.children) {
+        if (child.nodeType !== 1) continue;
+        if (child.matches(selector)) hits.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return hits;
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
 }
+const el = (tag, props = {}, children = []) => new Element(tag, props, children);
+const text = value => new TextNode(value);
+
+function markdownOf(row) {
+  const map = api.buildTextMap(row);
+  return api.selectionContent(map, 0, map.raw.length);
+}
+
+// ---------------------- storage / record helpers ----------------------
 function memoryStorage() {
-  const data = new Map();
-  return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+  const store = new Map();
+  return {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: key => store.delete(key)
+  };
 }
 
-test('notes never enter pending, legacy blocks, serialization or sent receipts', () => {
+let clock = 1000;
+function record(id, type, quote = 'source', extra = {}) {
+  const [turn, c] = id.replace(/^N/, '').split('-').map(Number);
+  clock += 10;
+  return {
+    id,
+    type,
+    turn,
+    c,
+    createdAt: clock,
+    updatedAt: clock,
+    sentAt: null,
+    note: '',
+    previousTags: [],
+    anchor: {quote, sourceTurn: 2},
+    ...extra
+  };
+}
+function freshStore(sessionId) {
   globalThis.localStorage = memoryStorage();
-  const store = api.createStore(); store.load('synthetic');
-  const note = record('N2-1', 'note');
-  const question = record('5-1', 'question');
-  store.add(note); store.add(question);
-  assert.deepEqual(store.pending().map(item => item.id), ['5-1']);
-  assert.equal(api.annotationRowText(note), '');
-  assert.equal(api.buildBlock([note]), '');
-  assert.doesNotMatch(api.buildBlock([note, { ...question, note: 'ask' }]), /N2-1/);
-  store.markSent(['N2-1', '5-1']);
-  assert.equal(note.sentAt, null);
-  assert.equal(typeof question.sentAt, 'number');
+  const store = api.createStore();
+  store.load(sessionId);
+  return store;
+}
+const ids = store => store.list().map(item => item.id);
+
+// ============================ annotation row ============================
+test('annotationRowText emits the single-line quote block with its own newline', () => {
+  const item = record('3-1', 'question', '装饰器要在重渲染后重新应用。');
+  assert.equal(api.annotationRowText(item), '!3-1! “装饰器要在重渲染后重新应用。”\n');
+  item.previousTags = ['2-1', '1-3'];
+  assert.equal(
+      api.annotationRowText(item),
+      '!3-1! “装饰器要在重渲染后重新应用。”（历史批注：!2-1!、!1-3!）\n');
 });
 
-test('N-prefixed damaged legacy notes fail closed even without type', () => {
-  const note = record('N2-1', undefined);
-  assert.equal(api.isNote(note), true);
-  assert.equal(api.isQuestion(note), false);
-  assert.equal(api.annotationRowText(note), '');
-  assert.equal(api.buildBlock([note]), '');
+test('annotationRowText puts history on the id line for multi-line quotes', () => {
+  const quote = '$$\na^2+b^2=c^2\n$$';
+  const item = record('3-1', 'question', quote);
+  assert.equal(api.annotationRowText(item), '!3-1!\n\n' + quote + '\n\n');
+  item.previousTags = ['2-1'];
+  assert.equal(api.annotationRowText(item), '!3-1! （历史批注：!2-1!）\n\n' + quote + '\n\n');
 });
 
-test('note high-water survives deletion, reload and legacy migration', () => {
+test('annotationRowText is question-only', () => {
+  assert.equal(api.annotationRowText(record('N2-1', 'note', 'q')), '');
+  assert.equal(api.annotationRowText(null), '');
+});
+
+// ============================ comment extraction ============================
+test('extractSentComment reads the text right after the row', () => {
+  const item = record('3-1', 'question', '原文引用');
+  assert.equal(api.extractSentComment('!3-1! “原文引用”\n为什么？', item), '为什么？');
+  assert.equal(api.extractSentComment('!3-1! “原文引用”\n  为什么？  ', item), '为什么？');
+  assert.equal(api.extractSentComment(api.annotationRowText(item) + '直接追问', item), '直接追问');
+  assert.equal(api.extractSentComment(api.annotationRowText(item), item), '');
+});
+
+test('extractSentComment stops at a Markdown hard break, not including its spaces', () => {
+  const item = record('3-1', 'question', '原文');
+  assert.equal(api.extractSentComment('!3-1! “原文”\n第一行  \n第二行', item), '第一行');
+  assert.equal(api.extractSentComment('!3-1! “原文”\n问题  ', item), '问题');
+});
+
+test('extractSentComment stops before the next reference and works for multi-line quotes', () => {
+  const quote = '```python\nx = 1\n```';
+  const item = record('3-1', 'question', quote);
+  assert.equal(api.extractSentComment(api.annotationRowText(item) + '这段代码为什么？', item),
+               '这段代码为什么？');
+  const first = record('3-1', 'question', '甲');
+  const second = record('3-2', 'question', '乙');
+  const message = api.annotationRowText(first) + '第一个问题' +
+      api.annotationRowText(second) + '第二个问题';
+  assert.equal(api.extractSentComment(message, first), '第一个问题');
+  assert.equal(api.extractSentComment(message, second), '第二个问题');
+});
+
+test('extractSentComment fails closed for notes and unknown rows', () => {
+  const note = record('N2-1', 'note', '原文');
+  assert.equal(api.extractSentComment('!N2-1! “原文”\n内容', note), '');
+  assert.equal(api.extractSentComment('完全无关的消息', record('3-1', 'question', '原文')), '');
+});
+
+test('extractSentComment has a whitespace-tolerant fallback', () => {
+  const item = record('3-1', 'question', '第一行\n第二行');
+  const message = '!3-1!\n\n第一行 第二行\n\n用户追问';
+  assert.equal(api.extractSentComment(message, item), '用户追问');
+});
+
+test('parseSentComments maps every located, non-empty question comment', () => {
+  const first = record('3-1', 'question', '甲');
+  const second = record('3-2', 'question', '乙');
+  const silent = record('3-3', 'question', '丙');
+  const message = api.annotationRowText(first) + '有追问' +
+      api.annotationRowText(second) + api.annotationRowText(silent);
+  assert.deepEqual(api.parseSentComments(message, [first, second, silent, record('N2-1', 'note', '丁')]),
+                   {'3-1': '有追问'});
+});
+
+// ============================ numbering / store ============================
+test('isValidItem only accepts canonical ids and no longer migrates tNcM', () => {
+  assert.equal(api.isValidItem({id: '4-2', turn: 4, c: 2, anchor: {quote: 'x'}}), true);
+  assert.equal(
+      api.isValidItem({id: 'N2-1', type: 'note', turn: 2, c: 1, anchor: {quote: 'x'}}), true);
+  assert.equal(api.isValidItem({id: 't4c1', turn: 4, c: 1, anchor: {quote: 'x'}}), false);
+  assert.equal(api.isValidItem({id: '4-2', turn: 4, c: 2, anchor: {}}), false);
+});
+
+test('load drops legacy ids instead of migrating them', () => {
   globalThis.localStorage = memoryStorage();
-  localStorage.setItem('dsh-annotate/v1/synthetic', JSON.stringify({items:[record('N2-7', undefined),record('5-1',undefined)]}));
-  let store=api.createStore(); store.load('synthetic');
-  assert.equal(store.get('5-1').type,'question');
-  assert.equal(store.get('N2-7').type,'note');
-  store.remove('N2-7');
-  store=api.createStore(); store.load('synthetic');
-  assert.deepEqual(store.nextTag(2,'note'),{turn:2,c:8,id:'N2-8'});
-  assert.deepEqual(store.nextTag(2,'question'),{turn:2,c:1,id:'2-1'});
+  globalThis.localStorage.setItem('dsh-annotate/v1/legacy', JSON.stringify({
+    items: [
+      {id: 't4c1', turn: 4, c: 1, anchor: {quote: 'legacy'}},
+      {id: '4-2', turn: 4, c: 2, anchor: {quote: 'kept'}},
+      {id: 'N4-1', turn: 4, c: 1, anchor: {quote: 'note'}}
+    ]
+  }));
+  const store = api.createStore();
+  store.load('legacy');
+  assert.deepEqual(ids(store), ['4-2', 'N4-1']);
+  assert.equal(store.get('4-2').type, 'question');
+  assert.equal(store.get('N4-1').type, 'note');
 });
 
-test('question renumber returns draft remapping; sent questions and notes stay fixed', () => {
-  globalThis.localStorage = memoryStorage();
-  const store=api.createStore(); store.load('synthetic');
-  store.add(record('N2-1','note'));
-  store.add({...record('5-1','question'),sentAt:123});
-  store.add(record('5-2','question'));
-  const changes=store.renumber(6);
-  assert.deepEqual(changes,{'5-2':'6-1'});
-  assert.deepEqual(store.list().map(item=>item.id),['N2-1','5-1','6-1']);
-  assert.equal(store.renumber(6),false);
-  assert.equal(store.nextTag(6,'question').id,'6-2');
+test('allocateTag keeps per-turn/per-type order', () => {
+  const items = [
+    {id: '4-1', type: 'question', turn: 4, c: 1},
+    {id: 'N4-2', type: 'note', turn: 4, c: 2}
+  ];
+  assert.deepEqual(api.allocateTag(items, 4, 'question', {}), {turn: 4, c: 2, id: '4-2'});
+  assert.deepEqual(api.allocateTag(items, 4, 'note', {}), {turn: 4, c: 3, id: 'N4-3'});
 });
 
-test('question expansion preserves multiline TeX/code and revision tags', () => {
-  const quote='$$\na^2+b^2=c^2\n$$\n\n```python\n  x = 1\n```';
-  const item={...record('5-1','question',quote),previousTags:['4-2']};
-  const text=api.annotationRowText(item);
-  assert.ok(text.startsWith('!5-1!'));
-  assert.ok(text.includes(quote));
-  assert.ok(text.includes('!4-2!'));
+test('deleting a note renumbers that source turn and keeps allocation consecutive', () => {
+  const store = freshStore('notes');
+  store.add(record('N2-1', 'note', 'a'));
+  store.add(record('N2-2', 'note', 'b'));
+  store.add(record('N2-3', 'note', 'c'));
+  const changes = store.remove('N2-2');
+  assert.deepEqual(changes, {'N2-3': 'N2-2'});
+  assert.deepEqual(ids(store), ['N2-1', 'N2-2']);
+  assert.equal(store.get('N2-2').c, 2);
+  assert.deepEqual(store.nextTag(2, 'note'), {turn: 2, c: 3, id: 'N2-3'});
+  assert.equal(store.remove('missing'), false);
+});
+
+test('deleting an unsent question renumbers only that turn; sent numbers stay fixed', () => {
+  const store = freshStore('questions');
+  store.add(record('5-1', 'question', 'sent', {sentAt: 11}));
+  store.add(record('5-2', 'question', 'middle'));
+  store.add(record('5-3', 'question', 'last'));
+  const changes = store.remove('5-2');
+  assert.deepEqual(changes, {'5-3': '5-2'});
+  assert.deepEqual(ids(store), ['5-1', '5-2']);
+  assert.equal(store.get('5-1').sentAt, 11);
+  assert.equal(store.get('5-1').c, 1);
+  assert.equal(store.nextTag(5, 'question').id, '5-3');
+  // Deleting a sent question never renumbers and never releases its number.
+  assert.deepEqual(store.remove('5-1'), {});
+  assert.deepEqual(store.nextTag(5, 'question').id, '5-3');
+});
+
+test('renumberTurn closes gaps per type and reports changes once', () => {
+  const store = freshStore('renumber');
+  store.add(record('6-1', 'question', 'sent', {sentAt: 3}));
+  store.add(record('6-3', 'question', 'y'));
+  store.add(record('6-4', 'question', 'z'));
+  assert.deepEqual(store.renumberTurn(6, 'question'), {'6-3': '6-2', '6-4': '6-3'});
+  assert.equal(store.renumberTurn(6, 'question'), false);
+  assert.equal(store.get('6-1').sentAt, 3);
+  store.add(record('N2-1', 'note', 'a'));
+  store.add(record('N2-3', 'note', 'b'));
+  assert.deepEqual(store.renumberTurn(2, 'note'), {'N2-3': 'N2-2'});
+});
+
+test('movePendingTo migrates unsent questions after sent ones and is idempotent', () => {
+  const store = freshStore('move');
+  store.add(record('5-1', 'question', 'pending one'));
+  store.add(record('5-2', 'question', 'pending two'));
+  store.add(record('4-1', 'question', 'sent', {sentAt: 7}));
+  const changes = store.movePendingTo(6);
+  assert.deepEqual(changes, {'5-1': '6-1', '5-2': '6-2'});
+  assert.deepEqual(ids(store), ['6-1', '6-2', '4-1']);
+  assert.equal(store.movePendingTo(6), false);
+
+  // A target turn that already contains a sent question starts numbering after it.
+  const target = freshStore('move-sent');
+  target.add(record('6-1', 'question', 'already sent', {sentAt: 9}));
+  target.add(record('5-1', 'question', 'move me'));
+  assert.deepEqual(target.movePendingTo(6), {'5-1': '6-2'});
+  assert.deepEqual(ids(target), ['6-1', '6-2']);
+});
+
+test('question renumber keeps notes, pending(), sentAt and counters coherent', () => {
+  const store = freshStore('coherent');
+  store.add(record('N2-1', 'note', 'a'));
+  store.add(record('5-1', 'question', 'sent', {sentAt: 1}));
+  store.add(record('5-2', 'question', 'pending'));
+  assert.deepEqual(store.pending().map(item => item.id), ['5-2']);
+  store.markSent(['N2-1', '5-2']);
+  assert.equal(store.get('N2-1').sentAt, null);
+  assert.equal(typeof store.get('5-2').sentAt, 'number');
+  assert.equal(typeof store.get('5-1').sentAt, 'number');
+  assert.deepEqual(store.renumberTurn(5, 'question'), false);
+});
+
+test('draftEndSpan and userQuestionEntries keep their contracts', () => {
+  assert.deepEqual(api.draftEndSpan({draft: '', draftRev: 3}), {start: 0, end: 0, draftRev: 3});
+  assert.deepEqual(api.draftEndSpan({
+    draft: '!5-1! and !5-2! ',
+    draftRev: 8,
+    occurrences: [{offset: 0, length: 5}, {offset: 10, length: 5}]
+  }), {start: 8, end: 8, draftRev: 8});
+  const nodes = new Map([
+    ['q', {
+      kind: 'user',
+      data: {content: [{type: 'text', text: '!5-1! !5-2! actual whole question'}]},
+      location: {turn: 5}
+    }],
+    ['a', {kind: 'assistant', data: {content: [{type: 'text', text: '!5-1! assistant reply'}]}}],
+    ['other', {kind: 'user', data: {content: [{type: 'text', text: '!5-10! other'}]}}]
+  ]);
+  assert.deepEqual(api.userQuestionEntries({order: [...nodes.keys()], nodes}, '5-1'), [
+    {key: 'q', turn: 5, text: '!5-1! !5-2! actual whole question'}
+  ]);
+});
+
+// ============================ canonical map ============================
+test('buildTextMap keeps its canonical text/offsets (whitespace collapse)', () => {
+  const row = el('div', {}, [el('p', {}, ['a  b\n c'])]);
+  const map = api.buildTextMap(row);
+  assert.equal(map.raw, 'a  b\n c');
+  assert.equal(map.text, 'a b c');
+  assert.deepEqual(map.map, [0, 1, 3, 4, 6]);
+  assert.equal(api.normIndexFromRaw(map, 5), 4);
 });
 
 test('canonical boundary uses exclusive EOF and repeat anchors fail ambiguous', () => {
-  const map={text:'abc',map:[0,1,2]};
-  assert.equal(api.normIndexFromRaw(map,3),3);
-  assert.equal(api.normIndexFromRaw(map,2),2);
-  assert.deepEqual(api.resolveInMap(map,{quote:'abc'}),{start:0,end:3});
-  assert.equal(api.resolveInMap({text:'same same'},{quote:'same'}),null);
-  assert.deepEqual(api.resolveInMap({text:'same same'},{quote:'same',offset:5}),{start:5,end:9});
+  const map = {text: 'abc', map: [0, 1, 2]};
+  assert.equal(api.normIndexFromRaw(map, 3), 3);
+  assert.deepEqual(api.resolveInMap(map, {quote: 'abc'}), {start: 0, end: 3});
+  assert.equal(api.resolveInMap({text: 'same same'}, {quote: 'same'}), null);
+  assert.deepEqual(
+      api.resolveInMap({text: 'same same'}, {quote: 'same', offset: 5}), {start: 5, end: 9});
 });
 
 test('code fences retain indentation/newlines and safely exceed authored backticks', () => {
-  assert.equal(api.codeFence('  x\n','python'),'```python\n  x\n```');
-  assert.equal(api.codeFence('```\n','text'),'````text\n```\n````');
+  assert.equal(api.codeFence('  x\n', 'python'), '```python\n  x\n```');
+  assert.equal(api.codeFence('```\n', 'text'), '````text\n```\n````');
 });
 
-test('append span uses current revision and detect coordinates, preserving existing chips', () => {
-  assert.deepEqual(api.draftEndSpan({draft:'', draftRev:3}), {start:0,end:0,draftRev:3});
-  assert.deepEqual(api.draftEndSpan({draft:'!5-1! and !5-2! ',draftRev:8,
-    occurrences:[{offset:0,length:5},{offset:10,length:5}]}), {start:8,end:8,draftRev:8});
+test('inline code uses one more backtick than its longest run', () => {
+  assert.equal(api.longestBacktickRun('a``b`c'), 2);
+  assert.equal(api.inlineCodeFence('a``b`c'), '```');
+  assert.equal(api.inlineCodeFence('plain'), '`');
 });
 
-test('official Shiki banner retains language even when pre/code have no language class', () => {
-  const pre = {
-    querySelector: () => ({className:''}),
-    getAttribute: () => null,
-    closest: () => ({querySelector: selector => {
-      assert.equal(selector,'[data-code-block-banner] > [data-text-interaction-exclude]');
-      return {textContent:'javascript'};
-    }})
+test('block prefixes compose blockquote, list and heading markers outer-first', () => {
+  assert.equal(api.blockPrefix([{kind: 'quote'}, {kind: 'li', ordered: false}]), '> - ');
+  assert.equal(api.blockPrefix([{kind: 'heading', level: 3}]), '### ');
+  assert.equal(api.blockPrefix([{kind: 'li', ordered: true}]), '1. ');
+});
+
+// ============================ DOM -> Markdown ============================
+test('inline elements serialize to Markdown and adjacent runs merge', () => {
+  const row = el('div', {}, [el('p', {}, [
+    el('strong', {}, ['粗体']),
+    ' 与 ',
+    el('em', {}, ['斜体']),
+    ' 与 ',
+    el('del', {}, ['删除'])
+  ])]);
+  assert.equal(markdownOf(row), '**粗体** 与 *斜体* 与 ~~删除~~');
+});
+
+test('a partially selected inline element still closes its markers', () => {
+  const strongText = text('半句粗体');
+  const row = el('div', {}, [el('p', {}, [el('strong', {}, [strongText])])]);
+  const map = api.buildTextMap(row);
+  assert.equal(api.selectionContent(map, 0, 2), '**半句**');
+});
+
+test('anchorFromRange keeps exact as plain canonical text while quote is Markdown', () => {
+  const strongText = text('半句粗体');
+  const row = el('div', {'data-chat-node-key': 'source-1', 'data-chat-turn': '4'},
+                 [el('p', {}, [el('strong', {}, [strongText])])]);
+  const range = {
+    startContainer: strongText,
+    startOffset: 0,
+    endContainer: strongText,
+    endOffset: 2,
+    intersectsNode: () => false
   };
-  assert.equal(api.codeLanguage(pre),'javascript');
+  const anchor = api.anchorFromRange(row, range);
+  assert.equal(anchor.quote, '**半句**');
+  assert.equal(anchor.exact, '半句');
+  assert.equal(anchor.kind, 'text');
+  assert.equal(anchor.messageKey, 'source-1');
+  assert.equal(anchor.sourceTurn, 4);
+});
+
+test('links and inline code serialize to their Markdown forms', () => {
+  const row = el('div', {}, [el('p', {}, [
+    el('a', {href: '/docs'}, ['链接']),
+    ' ',
+    el('code', {}, ['a`b'])
+  ])]);
+  assert.equal(markdownOf(row), '[链接](/docs) ``a`b``');
+});
+
+test('headings, paragraphs, lists and nested blockquotes get block prefixes', () => {
+  const row = el('div', {}, [
+    el('h2', {}, ['标题']),
+    el('p', {}, ['第一段']),
+    el('p', {}, ['第二段']),
+    el('ul', {}, [el('li', {}, ['一']), el('li', {}, ['二'])]),
+    el('ol', {}, [el('li', {}, ['甲'])]),
+    el('blockquote', {}, [el('p', {}, ['引用'])]),
+    el('blockquote', {}, [el('blockquote', {}, [el('p', {}, ['深'])])])
+  ]);
+  assert.equal(
+      markdownOf(row),
+      '## 标题\n\n第一段\n\n第二段\n\n- 一\n- 二\n\n1. 甲\n\n> 引用\n\n> > 深');
+});
+
+test('blockquote list items compose quote and list prefixes', () => {
+  const row = el('div', {}, [el('blockquote', {}, [el('ul', {}, [el('li', {}, ['项'])])])]);
+  assert.equal(markdownOf(row), '> - 项');
+});
+
+test('code blocks keep verbatim text, language and a safe fence', () => {
+  const row = el('div', {}, [el('pre', {'data-language': 'js'},
+                                  [el('code', {}, ['const a = 1;\nconst b = 2;'])])]);
+  assert.equal(markdownOf(row), '```js\nconst a = 1;\nconst b = 2;\n```');
+  const map = api.buildTextMap(row);
+  assert.equal(api.selectionContent(map, 13, 25), '```js\nconst b = 2;\n```');
+  assert.equal(api.codeLanguage(row.firstChild), 'js');
+});
+
+test('display formulas become their own block, inline formulas stay inline', () => {
+  const display = el('div', {}, [
+    el('p', {}, ['前文']),
+    el('div', {className: 'katex-display'},
+       [el('annotation', {encoding: 'application/x-tex'}, ['x^2'])])
+  ]);
+  assert.equal(markdownOf(display), '前文\n\n$$\nx^2\n$$');
+  const inline = el('div', {}, [el('p', {}, [
+    '前 ',
+    el('span', {className: 'katex'},
+       [el('annotation', {encoding: 'application/x-tex'}, ['x^2'])]),
+    ' 后'
+  ])]);
+  assert.equal(markdownOf(inline), '前 $x^2$ 后');
 });
 
 test('same passage keeps both note and question visible within separate clusters', () => {
-  const entries=[{anno:record('N2-1','note'),start:0,end:5},{anno:record('5-1','question'),start:0,end:5}];
-  assert.deepEqual(api.visibleAnnotations(entries,'source').map(entry=>entry.anno.id).sort(),['5-1','N2-1']);
-});
-
-test('whole question association uses only user nodes and exact requested tag', () => {
-  const nodes=new Map([
-    ['q',{kind:'user',data:{content:[{type:'text',text:'!5-1! !5-2! actual whole question'}]},location:{turn:5}}],
-    ['a',{kind:'assistant',data:{content:[{type:'text',text:'!5-1! assistant reply'}]}}],
-    ['other',{kind:'user',data:{content:[{type:'text',text:'!5-10! other question'}]}}]
-  ]);
-  assert.deepEqual(api.userQuestionEntries({order:[...nodes.keys()],nodes},'5-1'),[
-    {key:'q',turn:5,text:'!5-1! !5-2! actual whole question'}
-  ]);
-});
-
-test("isValidItem rejects records without an anchor quote", () => {
-  assert.equal(api.isValidItem({ id: "t1c1", turn: 1, c: 1, anchor: { quote: "x" } }), true);
-  assert.equal(api.isValidItem({ id: "bad", turn: 1, c: 1, anchor: { quote: "x" } }), false);
-  assert.equal(api.isValidItem({ id: "t1c1", turn: 1, c: 1, anchor: {} }), false);
+  const entries = [
+    {anno: record('N2-1', 'note'), start: 0, end: 5},
+    {anno: record('5-1', 'question'), start: 0, end: 5}
+  ];
+  assert.deepEqual(
+      api.visibleAnnotations(entries, 'source').map(entry => entry.anno.id).sort(),
+      ['5-1', 'N2-1']);
 });

@@ -47,7 +47,11 @@ with firefox('rich') as driver:
         rebuilt=observe('07-remounted')
         assert rebuilt['katex']==2 and rebuilt['mathml']==2 and rebuilt['nestedMarkers']==0,rebuilt
         assert rebuilt['state']['store']['items']==before and len(set(m['id'] for m in rebuilt['markers']))==2,rebuilt
-        assert all('!2-'+str(n)+'!' in rebuilt['state']['draft'] for n in (1,2)),rebuilt
+        # v0.16: creating a question never touches the composer; there is no
+        # automatic chip and no insertion/contract rejection beyond the two
+        # deliberate fixture guard probes.
+        assert rebuilt['state']['draft']=='' and rebuilt['state']['occurrences']==[],rebuilt
+        assert rebuilt['fixture']['insertions']==[],rebuilt
         assert len(rebuilt['fixture']['contractRejected'])==2 and not rebuilt['fixture']['errors'],rebuilt
         print(json.dumps({'result':'PASS','richQuestions':2,'redecorated':True,'states':len(observations)}))
     except Exception:

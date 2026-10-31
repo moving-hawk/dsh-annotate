@@ -1,157 +1,652 @@
 #!/usr/bin/env python3
-"""Plugin black-box actions in a synthetic host; no real DSH sessions or credentials."""
+"""v0.16.3 plugin black-box actions in a synthetic host; no real DSH sessions.
+
+The interaction contract plus reader and anchored-toast geometry: creating a
+question is silent, sidebar right-click previews the source instead of opening a
+context menu, a hand-typed `!Nn-m!` note index is copied into the current question
+turn (note body as the comment), history is ascending, double-clicking a source
+underline deletes notes/unsent questions but never a sent one, and a sent
+question's hover shows only its comment.
+"""
 from fixtures.firefox_support import firefox, ROOT
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.support.ui import WebDriverWait
+from selenium.common.exceptions import TimeoutException
 import json
 import sys
-mode='native' if '--native' in sys.argv else 'fallback'
-observations=[]
-with firefox('app-'+mode) as driver:
-    wait=WebDriverWait(driver,15)
+import time
+
+mode = 'native' if '--native' in sys.argv else 'fallback'
+observations = []
+
+with firefox('app-' + mode) as driver:
+    wait = WebDriverWait(driver, 20)
+
+    def save_observations():
+        (ROOT / 'evidence' / ('app-' + mode + '.json')).write_text(
+            json.dumps(observations, ensure_ascii=False, indent=2))
+
     def observe(name):
-        data=driver.execute_script('return {state:window.fixtureState?.(),fixture:window.fixtureEvidence,selection:window.getSelection()?.toString(),bar:[...document.querySelectorAll(".dshAnnoBar button")].map(x=>x.textContent),editor:!!document.querySelector(".dshAnnoEditor"),reader:!!document.querySelector(".dshAnnoReader"),body:document.body.innerText,pasted:document.getElementById("clipboard").value};')
-        data['name']=name;data['screenshot']=str(ROOT/'evidence'/('app-'+mode+'-'+name+'.png'))
-        driver.save_screenshot(data['screenshot']);observations.append(data)
-        (ROOT/'evidence'/('app-'+mode+'.json')).write_text(json.dumps(observations,ensure_ascii=False,indent=2))
+        data = driver.execute_script(
+            'return {state:window.fixtureState?.(),fixture:window.fixtureEvidence,'
+            'version:document.documentElement.dataset.dshAnnotateVersion,'
+            'tabs:[...document.querySelectorAll("[data-dsh-anno-tab]")].map(x=>x.getAttribute("data-dsh-anno-tab")),'
+            'activeTab:document.querySelector(".dshAnnoSbTab.is-active")?.getAttribute("data-dsh-anno-tab")||"",'
+            'rows:[...document.querySelectorAll("[data-dsh-anno-row]")].map(x=>({id:x.getAttribute("data-dsh-anno-row"),'
+            'type:x.getAttribute("data-dsh-anno-type"),state:x.getAttribute("data-dsh-anno-state"),'
+            'text:x.innerText})),'
+            'groups:[...document.querySelectorAll("[data-dsh-anno-group]")].map(x=>({key:x.getAttribute("data-dsh-anno-group"),'
+            'text:x.textContent,collapsed:x.classList.contains("is-collapsed")})),'
+            'menu:document.querySelectorAll(".dshAnnoMenu").length,'
+            'reader:document.querySelectorAll(".dshAnnoReader").length,'
+            'flash:document.querySelectorAll("#source-1 .dshAnnoFlash").length,'
+            'tip:document.querySelector(".dshAnnoTip")?.innerText||"",'
+            'tipParts:document.querySelectorAll(".dshAnnoTipContext").length,'
+            'toast:document.querySelector(".dshAnnoToast")?.textContent||"",'
+            'toasts:[...document.querySelectorAll(".dshAnnoToast")].map(x=>x.textContent),'
+            'editor:document.querySelectorAll(".dshAnnoEditor").length,'
+            'chips:[...document.querySelectorAll(\'[data-composer-chip="annotate"]\')].map(x=>({'
+            'ref:x.getAttribute("data-dsh-anno-tag")||"",text:x.textContent})),'
+            'dock:[...document.querySelectorAll(".dshAnnoChipDel")].map(x=>x.getAttribute("data-dsh-anno-chip-del")),'
+            'marks:[...document.querySelectorAll("#source-1 .dshAnnoMark")].map(x=>({'
+            'id:x.getAttribute("data-dsh-anno-id"),tags:x.getAttribute("data-dsh-anno-tags")})),'
+            'markers:[...document.querySelectorAll("#source-1 [data-dsh-anno-marker]")].map(x=>({'
+            'id:x.getAttribute("data-dsh-anno-tag"),type:x.getAttribute("data-dsh-anno-type")})),'
+            'body:document.body.innerText};')
+        data['name'] = name
+        data['screenshot'] = str(ROOT / 'evidence' / ('app-' + mode + '-' + name + '.png'))
+        driver.save_screenshot(data['screenshot'])
+        observations.append(data)
+        save_observations()
         return data
-    def geometry(element,start,end):
-        return driver.execute_script('''const el=arguments[0],start=arguments[1],end=arguments[2];const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('.dshAnnoTag')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});const nodes=[];let n;while(n=walker.nextNode())nodes.push(n);function point(index){let offset=index;for(const node of nodes){if(offset<=node.length){const r=document.createRange();r.setStart(node,Math.min(offset,node.length));r.setEnd(node,Math.min(offset+1,node.length));const b=r.getBoundingClientRect();return{x:b.x,y:b.y+b.height/2};}offset-=node.length;}throw new Error('geometry offset out of bounds');}return{start:point(start),end:point(end)};''',element,start,end)
-    def select(element,start,end):
-        g=geometry(element,start,end)
-        actions=ActionChains(driver)
-        actions.w3c_actions.pointer_action.move_to_location(round(g['start']['x']),round(g['start']['y']))
+
+    def toast_geometry(mark):
+        return driver.execute_script(
+            '''const t=document.querySelector('.dshAnnoToast');
+if(!t) return {toast:false};
+const tr=t.getBoundingClientRect(), mr=arguments[0].getBoundingClientRect();
+const seat=document.querySelector('[data-composer-seat]');
+const cr=seat?seat.getBoundingClientRect():null;
+const above=tr.bottom<=mr.top+0.5, below=tr.top>=mr.bottom-0.5;
+const gap=above?mr.top-tr.bottom:(below?tr.top-mr.bottom:Math.max(tr.top-mr.bottom,mr.top-tr.bottom));
+return {toast:true,text:t.textContent,
+ toastRect:{left:tr.left,top:tr.top,right:tr.right,bottom:tr.bottom,width:tr.width,height:tr.height},
+ markRect:{left:mr.left,top:mr.top,right:mr.right,bottom:mr.bottom,width:mr.width,height:mr.height},
+ composerRect:cr?{left:cr.left,top:cr.top,right:cr.right,bottom:cr.bottom,width:cr.width,height:cr.height}:null,
+ viewport:{width:innerWidth,height:innerHeight},
+ above:above,below:below,gap:gap,
+ intersectsComposer:!!(cr&&tr.left<cr.right&&tr.right>cr.left&&tr.top<cr.bottom&&tr.bottom>cr.top),
+ inViewport:tr.left>=-0.5&&tr.top>=-0.5&&tr.right<=innerWidth+0.5&&tr.bottom<=innerHeight+0.5};''',
+            mark)
+
+    def record_toast_geometry(name, mark):
+        data = observe(name)
+        data['toastGeometry'] = toast_geometry(mark)
+        save_observations()
+        return data
+
+    def assert_toast_geometry(geom, label):
+        assert geom['toast'], (label, geom)
+        assert geom['inViewport'], (label, geom)
+        assert not geom['intersectsComposer'], (label, geom)
+        assert geom['above'], (label, geom)
+        assert 0 <= geom['gap'] < 120, (label, geom)
+
+    def items():
+        return driver.execute_script('return window.fixtureState().store.items')
+
+    def occurrences():
+        return driver.execute_script('return window.fixtureState().occurrences')
+
+    def item(anno_id):
+        for row in items():
+            if row.get('id') == anno_id:
+                return row
+        return None
+
+    def item_by_created(created):
+        for row in items():
+            if row.get('createdAt') == created:
+                return row
+        return None
+
+    def pending():
+        return [i for i in items() if i.get('type') == 'question' and not i.get('sentAt')]
+
+    def set_draft(text):
+        driver.execute_script(
+            'const box=document.getElementById("draft");box.value=arguments[0];'
+            'box.dispatchEvent(new Event("input",{bubbles:true}));', text)
+
+    def geometry(element, start, end):
+        return driver.execute_script(
+            '''const el=arguments[0],start=arguments[1],end=arguments[2];
+const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,{acceptNode:n=>
+  n.parentElement.closest('.dshAnnoTag')||n.parentElement.closest('.dshAnnoUserTag')?
+  NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+const nodes=[];let n;while(n=walker.nextNode())nodes.push(n);
+function point(index){let offset=index;for(const node of nodes){
+  if(offset<=node.length){const r=document.createRange();
+    r.setStart(node,Math.min(offset,node.length));r.setEnd(node,Math.min(offset+1,node.length));
+    const b=r.getBoundingClientRect();return{x:b.x,y:b.y+b.height/2};}
+  offset-=node.length;}throw new Error('geometry offset out of bounds');}
+return{start:point(start),end:point(end)};''', element, start, end)
+
+    def select(element, start, end):
+        driver.execute_script(
+            'arguments[0].scrollIntoView({block:"center"});', element)
+        time.sleep(0.15)
+        g = geometry(element, start, end)
+        actions = ActionChains(driver)
+        actions.w3c_actions.pointer_action.move_to_location(
+            round(g['start']['x']), round(g['start']['y']))
         actions.click_and_hold()
-        actions.w3c_actions.pointer_action.move_to_location(round(g['end']['x']),round(g['end']['y']))
+        actions.w3c_actions.pointer_action.move_to_location(
+            round(g['end']['x']), round(g['end']['y']))
         actions.release().perform()
-    def copy_and_paste(name,expected):
-        ActionChains(driver).key_down(Keys.CONTROL).send_keys('c').key_up(Keys.CONTROL).perform()
-        observe(name+'-copy')
-        box=driver.find_element(By.ID,'clipboard');box.click();observe(name+'-paste-focus')
-        box.send_keys(Keys.CONTROL,'a');observe(name+'-paste-select')
-        box.send_keys(Keys.CONTROL,'v')
-        pasted=observe(name+'-pasted')
-        assert pasted['pasted']==expected,(name,pasted['pasted'],expected)
-        return pasted
+
+    def select_for_toolbar(selector, start, end):
+        for attempt in range(4):
+            ActionChains(driver).move_to_element(
+                driver.find_element(By.TAG_NAME, 'h1')).click().perform()
+            time.sleep(0.15)
+            select(driver.find_element(By.CSS_SELECTOR, selector), start, end)
+            try:
+                WebDriverWait(driver, 3).until(lambda d: len(d.find_elements(
+                    By.CSS_SELECTOR, '[data-dsh-anno-action="question"]')) == 1)
+                return
+            except TimeoutException:
+                continue
+        raise AssertionError('toolbar never opened for %s %s-%s' % (selector, start, end))
+
+    def create_question(start=0, end=5, name=None, selector='#source-1 p'):
+        before = {i['id'] for i in items()}
+        select_for_toolbar(selector, start, end)
+        driver.find_element(By.CSS_SELECTOR, '[data-dsh-anno-action="question"]').click()
+        wait.until(lambda d: len(items()) == len(before) + 1)
+        fresh = [i for i in items() if i['id'] not in before]
+        assert len(fresh) == 1, fresh
+        if name:
+            observe(name)
+        return fresh[0]
+
+    def create_note(selector, start, end, body, name=None):
+        before = len(items())
+        select_for_toolbar(selector, start, end)
+        driver.find_element(By.CSS_SELECTOR, '[data-dsh-anno-action="note"]').click()
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '.dshAnnoEditor textarea')) == 1)
+        area = driver.find_element(By.CSS_SELECTOR, '.dshAnnoEditor textarea')
+        area.send_keys(body)
+        area.send_keys(Keys.CONTROL, Keys.ENTER)
+        wait.until(lambda d: len(items()) == before + 1)
+        note = [i for i in items() if i['type'] == 'note'][-1]
+        if name:
+            observe(name)
+        return note
+
+    def open_sidebar():
+        driver.find_element(By.ID, 'open-sidebar').click()
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoSbTab')) == 3)
+
+    def tab(name):
+        driver.find_element(By.CSS_SELECTOR, '[data-dsh-anno-tab="' + name + '"]').click()
+        wait.until(lambda d: 'is-active' in (d.find_element(
+            By.CSS_SELECTOR, '[data-dsh-anno-tab="' + name + '"]').get_attribute('class') or ''))
+
+    def mark_for(anno_id):
+        selector = '#source-1 .dshAnnoMark[data-dsh-anno-tags~="' + anno_id + '"]'
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, selector)) == 1)
+        element = driver.find_element(By.CSS_SELECTOR, selector)
+        driver.execute_script('arguments[0].scrollIntoView({block:"center"});', element)
+        time.sleep(0.12)
+        return driver.find_element(By.CSS_SELECTOR, selector)
+
+    def hover(element):
+        rect = driver.execute_script(
+            'return arguments[0].getBoundingClientRect().toJSON();', element)
+        actions = ActionChains(driver)
+        actions.w3c_actions.pointer_action.move_to_location(
+            round(rect['left'] + rect['width'] / 2),
+            round(rect['top'] + rect['height'] / 2))
+        actions.perform()
+
+    def move_away():
+        ActionChains(driver).move_to_element(
+            driver.find_element(By.TAG_NAME, 'h1')).perform()
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoTip')) == 0)
+
+    def double_click(element):
+        ActionChains(driver).double_click(element).perform()
+
+    def context_click(element):
+        driver.execute_script(
+            'arguments[0].scrollIntoView({block:"center"});', element)
+        time.sleep(0.15)
+        ActionChains(driver).context_click(element).perform()
+
+    def close_reader():
+        if driver.find_elements(By.CSS_SELECTOR, '.dshAnnoReader'):
+            ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 0)
+
+    def wait_no_toast():
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoToast')) == 0)
+
     try:
-        driver.get('http://127.0.0.1:38173/fixture/app.html'+('?native=1' if mode=='native' else ''))
-        wait.until(lambda d:d.find_element(By.ID,'status').text.startswith(('READY','FAILED')))
-        ready=observe('00-ready');assert 'READY' in ready['body'],ready
-        wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'#source-1 .katex'))==2)
-        print('Environment preparation is complete; formal testing is beginning. mode='+mode,flush=True)
-        prose=driver.find_element(By.CSS_SELECTOR,'#source-1 p')
-        select(prose,0,5)
-        toolbar=observe('01-toolbar');assert toolbar['bar']==['追问','笔记','复制'],toolbar
-        driver.find_element(By.CSS_SELECTOR,'[data-dsh-anno-action="question"]').click()
-        wait.until(lambda d:len((d.execute_script('return window.fixtureState().store.items')))==1)
-        question=observe('02-question')
-        assert question['state']['store']['items'][0]['id']=='2-1' and '!2-1!' in question['state']['draft'],question
-        if mode=='native':assert question['fixture']['native']['opened']==1 and question['fixture']['native']['dismissed']==1,question
-        prose=driver.find_element(By.CSS_SELECTOR,'#source-1 p')
-        select(prose,0,5);observe('03-note-toolbar')
-        driver.find_element(By.CSS_SELECTOR,'[data-dsh-anno-action="note"]').click();observe('04-note-editor')
-        driver.find_element(By.CSS_SELECTOR,'.dshAnnoEditor textarea').send_keys('PRIVATE_LOCAL_NOTE')
-        observe('05-note-typed')
-        driver.find_element(By.CSS_SELECTOR,'.dshAnnoEditor textarea').send_keys(Keys.CONTROL,Keys.ENTER)
-        wait.until(lambda d:len((d.execute_script('return window.fixtureState().store.items')))==2)
-        notes=observe('06-two-types')
-        items=notes['state']['store']['items'];note=next(i for i in items if i['type']=='note')
-        assert note['id']=='N1-1' and note['turn']==1 and 'N1-1' not in notes['state']['draft'],notes
-        assert len(driver.find_elements(By.CSS_SELECTOR,'[data-dsh-anno-marker][data-dsh-anno-type="question"]'))==1,notes
-        assert len(driver.find_elements(By.CSS_SELECTOR,'[data-dsh-anno-marker][data-dsh-anno-type="note"]'))==1,notes
-        driver.find_element(By.ID,'probe-note-codec').click();wait.until(lambda d:d.execute_script('return window.fixtureEvidence.noteCodec') is not None)
-        codec=observe('07-note-codec');assert codec['fixture']['noteCodec']=='' and codec['fixture']['noteClipboard']=='',codec
-        driver.find_element(By.ID,'draft').send_keys(' WHOLE_SENT_QUESTION')
-        observe('07b-whole-question')
-        driver.find_element(By.ID,'send').click()
-        wait.until(lambda d:len(d.execute_script('return window.fixtureEvidence.sent'))==1)
-        sent=observe('08-send-synthetic')
-        assert '!2-1!' in sent['fixture']['sent'][0] and 'PRIVATE_LOCAL_NOTE' not in sent['fixture']['sent'][0],sent
-        wait.until(lambda d:bool(d.execute_script('return window.fixtureState().store.items.find(i=>i.id==="2-1").sentAt')))
-        driver.find_element(By.ID,'draft').send_keys('!2-1!');observe('08b-draft-ref')
-        driver.find_element(By.ID,'synthetic-reply').click()
-        wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'#reply-2 [data-dsh-anno-reply="2-1"]'))==1)
-        observe('08c-reply-ref')
-        marker=driver.find_element(By.CSS_SELECTOR,'#source-1 [data-dsh-anno-marker][data-dsh-anno-tag="2-1"]')
-        marker.click()
-        latest=observe('08d-latest-reference')
-        assert driver.find_element(By.CSS_SELECTOR,'#reply-2 [data-dsh-anno-reply="2-1"]').get_attribute('class').find('dshAnnoFlash')>=0,latest
-        # Wait on observable transcript scroll stability; smooth jump scroll hides hover cards.
-        import time
-        stable_scroll={'position':None,'since':time.monotonic()}
-        def scroll_stable(d):
-            position=d.execute_script('return [scrollY,document.getElementById("transcript").scrollTop]')
-            if position!=stable_scroll['position']:
-                stable_scroll.update(position=position,since=time.monotonic())
-            return time.monotonic()-stable_scroll['since']>0.4
-        wait.until(scroll_stable)
-        ActionChains(driver).move_to_element(driver.find_element(By.TAG_NAME,'h1')).perform();observe('08d-hover-reset')
-        hover=geometry(driver.find_element(By.CSS_SELECTOR,'#source-1 .dshAnnoMark[data-dsh-anno-id="2-1"]'),1,2)['start']
-        actions=ActionChains(driver);actions.w3c_actions.pointer_action.move_to_location(round(hover['x']),round(hover['y']));actions.perform()
-        wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'.dshAnnoTip'))>0)
-        history=observe('08e-hover-history');assert 'WHOLE_SENT_QUESTION' in driver.find_element(By.CSS_SELECTOR,'.dshAnnoTip').text,history
-        replytag=driver.find_element(By.CSS_SELECTOR,'#reply-2 [data-dsh-anno-reply="2-1"]')
-        replytag.click();observe('08f-quote-left-original')
-        assert len(driver.find_elements(By.CSS_SELECTOR,'#source-1 .dshAnnoFlash'))>0
-        stable_scroll['since']=time.monotonic();wait.until(scroll_stable)
-        replytag=driver.find_element(By.CSS_SELECTOR,'#reply-2 [data-dsh-anno-reply="2-1"]')
-        ActionChains(driver).context_click(replytag).perform()
-        wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'.dshAnnoReader .katex'))==2)
-        observe('08g-quote-right-reader')
-        ActionChains(driver).send_keys(Keys.ESCAPE).perform();observe('08h-reader-escape')
-        marker=driver.find_element(By.CSS_SELECTOR,'#source-1 [data-dsh-anno-marker][data-dsh-anno-tag="2-1"]')
-        ActionChains(driver).context_click(marker).perform();chooser=observe('08i-original-history')
-        assert len(driver.find_elements(By.CSS_SELECTOR,'.dshAnnoChooser'))>0,chooser
-        ActionChains(driver).send_keys(Keys.ESCAPE).perform();observe('08j-history-close')
-        driver.find_element(By.ID,'open-sidebar').click();observe('09-sidebar')
-        # Source-turn notes are in a history group; expand that group using its observed header.
-        target=driver.find_elements(By.CSS_SELECTOR,'[data-dsh-anno-note-ask="N1-1"]')
-        if not target:
-            for button in driver.find_elements(By.CSS_SELECTOR,'.dshAnnoSbGroupHead'):
-                if '第 1 轮' in button.text:
-                    button.click();observe('10-expand-note-turn');break
-        wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'[data-dsh-anno-note-ask="N1-1"]'))==1)
-        driver.find_element(By.CSS_SELECTOR,'[data-dsh-anno-note-ask="N1-1"]').click()
-        converted=observe('11-note-explicit-copy')
-        assert any(i['id']=='N1-1' for i in converted['state']['store']['items']),converted
-        newq=next(i for i in converted['state']['store']['items'] if i['type']=='question' and i['note']=='PRIVATE_LOCAL_NOTE')
-        assert newq['id']=='3-1' and '!3-1!' in converted['state']['draft'],converted
-        # Revising a sent question makes a current-turn copy and immediately inserts it.
-        if not driver.find_elements(By.CSS_SELECTOR,'[data-dsh-anno-sb-edit="2-1"]'):
-            for button in driver.find_elements(By.CSS_SELECTOR,'.dshAnnoSbGroupHead'):
-                if '第 2 轮' in button.text:
-                    button.click();observe('11b-expand-question-turn');break
-        old=next(i for i in converted['state']['store']['items'] if i['id']=='2-1')
-        driver.find_element(By.CSS_SELECTOR,'[data-dsh-anno-sb-edit="2-1"]').click();observe('11c-revise-editor')
-        driver.find_element(By.CSS_SELECTOR,'.dshAnnoSbEdit').send_keys('REVISED_CURRENT_QUESTION');observe('11d-revise-typed')
-        driver.find_element(By.CSS_SELECTOR,'[data-dsh-anno-sb-save]').click()
-        revised=observe('11e-revised-copy')
-        old_after=next(i for i in revised['state']['store']['items'] if i['id']=='2-1')
-        revision=next(i for i in revised['state']['store']['items'] if i['note']=='REVISED_CURRENT_QUESTION')
-        assert old_after==old and revision['id']=='3-2' and revision['previousTags']==['2-1'],revised
-        assert '!3-2!' in revised['state']['draft'],revised
-        assert revised['fixture']['guardSelfCheck'] and len(revised['fixture']['contractRejected'])==2,revised
-        assert all(i['applied'] and isinstance(i['span']['draftRev'],int) for i in revised['fixture']['insertions']),revised
-        # Same-segment note jump must flash its shared underline, and an old question ref must switch visible history.
-        driver.find_element(By.CSS_SELECTOR,'[data-dsh-anno-sb-tag="N1-1"]').click();notejump=observe('11f-note-jump')
-        assert len(driver.find_elements(By.CSS_SELECTOR,'#source-1 .dshAnnoFlash[data-dsh-anno-tags~="N1-1"]'))>0,notejump
-        driver.find_element(By.CSS_SELECTOR,'#reply-2 [data-dsh-anno-reply="2-1"]').click();oldjump=observe('11g-old-question-jump')
-        assert len(driver.find_elements(By.CSS_SELECTOR,'#source-1 [data-dsh-anno-marker][data-dsh-anno-tag="2-1"]'))==1,oldjump
-        box=driver.find_element(By.ID,'draft');box.click();observe('11h-bulk-focus');box.send_keys(Keys.CONTROL,'a');observe('11i-bulk-select')
-        box.send_keys('!all!')
-        wait.until(lambda d:len(d.execute_script('return window.fixtureState().occurrences'))==2)
-        bulk=observe('11j-bulk-questions-only')
-        assert set(o['ref'] for o in bulk['state']['occurrences'])=={'3-1','3-2'} and 'N1-1' not in bulk['state']['draft'],bulk
-        assert bulk['fixture']['bails'] and len(bulk['fixture']['contractRejected'])==2,bulk
-        composer_expected=bulk['state']['draft']
-        # Ordinary composer copy must remain native and must not be replaced by source annotation text.
-        box=driver.find_element(By.ID,'draft');box.click();observe('12-composer-focus');box.send_keys(Keys.CONTROL,'a');observe('13-composer-selected')
-        copy_and_paste('14-composer',composer_expected)
-        driver.find_element(By.ID,'dispose').click();disposed=observe('15-disposed')
-        assert disposed['fixture']['disposed'] and not disposed['fixture']['networkAttempts'] and not disposed['fixture']['errors'],disposed
-        print(json.dumps({'result':'PASS','mode':mode,'states':len(observations),'native':disposed['fixture']['native']},ensure_ascii=False))
+        driver.get('http://127.0.0.1:38173/fixture/app.html' +
+                   ('?native=1' if mode == 'native' else ''))
+        wait.until(lambda d: d.find_element(By.ID, 'status').text.startswith(
+            ('READY', 'FAILED')))
+        ready = observe('00-ready')
+        assert 'READY' in ready['body'], ready['body']
+        assert ready['version'] == '0.16.3', ready['version']
+        assert ready['fixture']['errors'] == [], ready['fixture']['errors']
+        assert ready['fixture']['shortcut']['registered'] == 1, ready['fixture']['shortcut']
+        assert ready['fixture']['shortcut']['deps'] == [['shortcuts']], ready['fixture']['shortcut']
+        expected_defaults = {
+            'desktop:macos': {'code': 'KeyA', 'modifiers': ['primary', 'alt', 'shift']},
+            'desktop:windows': {'code': 'KeyA', 'modifiers': ['primary', 'alt', 'shift']},
+            'desktop:linux': {'code': 'KeyA', 'modifiers': ['primary', 'alt', 'shift']},
+            'web:macos': {'code': 'KeyA', 'modifiers': ['primary', 'alt', 'shift']},
+            'web:windows': {'code': 'KeyA', 'modifiers': ['primary', 'alt', 'shift']},
+            'web:linux': {'code': 'Period', 'modifiers': ['primary', 'shift']},
+        }
+        assert ready['fixture']['shortcut']['defaults'] == expected_defaults, \
+            ready['fixture']['shortcut']['defaults']
+        resolved = driver.execute_script(
+            'return window.fixtureRunShortcut({target:"synthetic-app"})')
+        assert resolved == {'status': 'handled', 'reason': ''}, resolved
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoSbTab')) == 3)
+        shortcut = observe('00b-shortcut-open')
+        assert shortcut['fixture']['shortcut']['opens'] == 1, shortcut['fixture']['shortcut']
+        assert shortcut['fixture']['shortcut']['kind'] == 'dsh-annotate-history'
+        assert shortcut['fixture']['shortcut']['target']
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '#source-1 .katex')) == 2)
+        print('Environment preparation is complete; formal testing is beginning. mode=' + mode,
+              flush=True)
+
+        # --- A. Creating a question is silent and never edits the composer. ---
+        select_for_toolbar('#source-1 p', 0, 5)
+        driver.find_element(By.CSS_SELECTOR, '[data-dsh-anno-action="question"]').click()
+        wait.until(lambda d: len(items()) == 1)
+        first = items()[0]
+        quiet = observe('01-question-no-toast')
+        assert first['id'] == '2-1' and first['type'] == 'question', first
+        assert first['sentAt'] is None and first['note'] == '', first
+        assert quiet['state']['draft'] == '', quiet['state']['draft']
+        assert quiet['state']['occurrences'] == [], quiet['state']['occurrences']
+        assert quiet['fixture'].get('focuses', 0) == 0, quiet['fixture']
+        assert quiet['fixture']['insertions'] == [], quiet['fixture']['insertions']
+        assert quiet['toasts'] == [], quiet['toasts']
+        assert '已创建追问' not in quiet['body'], quiet['body']
+        assert quiet['chips'] == [] and quiet['dock'] == [] and quiet['editor'] == 0, quiet
+        if mode == 'native':
+            assert quiet['fixture']['native']['opened'] == 1, quiet['fixture']['native']
+            assert quiet['fixture']['native']['dismissed'] == 1, quiet['fixture']['native']
+
+        # --- B. Notes, current-tab order (notes first), collapse, preview, chip x. ---
+        note_a = create_note('#source-1 p', 6, 10, 'NOTE_ONE', '02-note-one')
+        note_b = create_note('#source-1 p', 11, 16, 'NOTE_TWO', '03-note-two')
+        assert note_a['id'] == 'N1-1' and note_a['turn'] == 1, note_a
+        assert note_b['id'] == 'N1-2' and note_b['turn'] == 1, note_b
+        assert note_a['id'] not in quiet['state']['draft'], note_a
+        open_sidebar()
+        current = observe('04-current-order')
+        assert [g['key'] for g in current['groups']] == ['current:n:1', 'current:q'], \
+            current['groups']
+        assert [r['id'] for r in current['rows']] == ['N1-1', 'N1-2', '2-1'], current['rows']
+        assert current['rows'][0]['type'] == 'note' and current['rows'][-1]['state'] == 'pending'
+        note_head = [b for b in driver.find_elements(By.CSS_SELECTOR, '.dshAnnoSbGroupHead')
+                     if b.get_attribute('data-dsh-anno-group') == 'current:n:1'][0]
+        note_head.click()
+        wait.until(lambda d: 'N1-1' not in [x.get_attribute('data-dsh-anno-row')
+                                            for x in d.find_elements(By.CSS_SELECTOR,
+                                                                     '[data-dsh-anno-row]')])
+        note_head = driver.find_element(By.CSS_SELECTOR,
+                                        '[data-dsh-anno-group="current:n:1"]')
+        note_head.click()
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="N1-1"]')) == 1)
+
+        # Right-click a sidebar row: reader preview, no menu, no source jump.
+        row = driver.find_element(By.CSS_SELECTOR, '[data-dsh-anno-row="N1-1"]')
+        context_click(row)
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 1)
+        preview = observe('05-note-right-click-preview')
+        assert preview['menu'] == 0, preview['menu']
+        assert preview['reader'] == 1, preview['reader']
+        assert preview['flash'] == 0, preview['flash']
+        assert not driver.find_elements(By.CSS_SELECTOR, '.dshAnnoMenuRow')
+        close_reader()
+        close_reader_again = observe('06-preview-closed')
+        assert close_reader_again['reader'] == 0, close_reader_again
+        # The same row opens again; a second right-click on it closes.
+        context_click(driver.find_element(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="N1-1"]'))
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 1)
+        context_click(driver.find_element(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="N1-1"]'))
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 0)
+        toggled = observe('07-preview-toggled')
+        assert toggled['menu'] == 0 and toggled['flash'] == 0, toggled
+
+        # chip x still deletes the record and removes only that token.
+        temp = create_question(0, 5, '08-chip-temp')
+        set_draft('KEEP !' + temp['id'] + '! TAIL')
+        wait.until(lambda d: len(occurrences()) == 1 and len(d.find_elements(
+            By.CSS_SELECTOR, '.dshAnnoChipDel')) == 1)
+        driver.find_element(By.CSS_SELECTOR, '.dshAnnoChipDel').click()
+        wait.until(lambda d: item(temp['id']) is None)
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoChipDel')) == 0)
+        removed = observe('09-chip-x')
+        assert removed['state']['draft'] == 'KEEP TAIL', removed['state']['draft']
+        assert removed['state']['occurrences'] == [], removed['state']['occurrences']
+        assert removed['chips'] == [] and removed['dock'] == [], removed
+
+        # --- C. Invalid note index stays plain; a valid note index copies the note. ---
+        before_count = len(items())
+        set_draft('!N9-9!')
+        time.sleep(0.7)
+        invalid = observe('10-invalid-note-index')
+        assert invalid['state']['draft'] == '!N9-9!', invalid['state']['draft']
+        assert invalid['state']['occurrences'] == [], invalid['state']['occurrences']
+        assert len(items()) == before_count, items()
+
+        set_draft('!N1-1!')
+        wait.until(lambda d: len(occurrences()) == 1 and len(d.find_elements(
+            By.CSS_SELECTOR, '[data-composer-chip="annotate"]')) == 1)
+        copied = observe('11-note-index-copy')
+        copy = pending()[-1]
+        assert copy['type'] == 'question' and copy['turn'] == 2, copy
+        assert copy['note'] == '' and copy['previousTags'] == [], copy
+        assert copied['state']['draft'] == '!' + copy['id'] + '! NOTE_ONE', \
+            copied['state']['draft']
+        assert copied['chips'] == [{'ref': copy['id'], 'text': copy['id']}], copied['chips']
+        assert occurrences()[0]['ref'] == copy['id'], occurrences()
+        assert item('N1-1')['note'] == 'NOTE_ONE', item('N1-1')
+
+        driver.find_element(By.ID, 'send').click()
+        wait.until(lambda d: len(d.execute_script('return window.fixtureEvidence.sent')) == 1)
+        wait.until(lambda d: (item(copy['id']) or {}).get('note') == 'NOTE_ONE')
+        sent_note = observe('12-note-copy-sent')
+        message = sent_note['fixture']['sent'][0]
+        assert message.lstrip().startswith('!' + copy['id'] + '! “'), message
+        assert 'NOTE_ONE' in message and 'N1-1' not in message, message
+        assert sent_note['fixture']['serialized'][0]['ref'] == copy['id'], \
+            sent_note['fixture']['serialized']
+        assert item('N1-1')['note'] == 'NOTE_ONE', item('N1-1')
+        assert item(copy['id'])['note'] == 'NOTE_ONE', item(copy['id'])
+
+        # The pending question from A moved to the new question turn after send.
+        wait.until(lambda d: any(i['type'] == 'question' and not i['sentAt'] and
+                                 i['turn'] == 3 for i in items()))
+        q3a = pending()[0]
+        q3b = create_question(6, 10, '13-turn3-second')
+
+        set_draft('!' + q3a['id'] + '! C_A\n!' + q3b['id'] + '! C_B')
+        wait.until(lambda d: len(occurrences()) == 2)
+        driver.find_element(By.ID, 'send').click()
+        wait.until(lambda d: len(d.execute_script('return window.fixtureEvidence.sent')) == 2)
+        wait.until(lambda d: (item(q3a['id']) or {}).get('note') == 'C_A' and
+                   (item(q3b['id']) or {}).get('note') == 'C_B')
+
+        q4a = create_question(0, 5, '14-turn4-first')
+        q4b = create_question(6, 10, '15-turn4-second')
+        set_draft('!' + q4a['id'] + '! D_A\n!' + q4b['id'] + '! D_B')
+        wait.until(lambda d: len(occurrences()) == 2)
+        driver.find_element(By.ID, 'send').click()
+        wait.until(lambda d: len(d.execute_script('return window.fixtureEvidence.sent')) == 3)
+        wait.until(lambda d: (item(q4a['id']) or {}).get('note') == 'D_A' and
+                   (item(q4b['id']) or {}).get('note') == 'D_B')
+
+        # --- D. Ascending history: questions by turn, then by c; notes by turn. ---
+        open_sidebar()
+        tab('questions')
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="' + q4b['id'] + '"]')) == 1)
+        ordered = observe('16-questions-ascending')
+        qgroups = [g for g in ordered['groups'] if g['key'].startswith('questions:')]
+        turns = [int(g['key'].split('questions:')[1]) for g in qgroups]
+        assert turns == sorted(turns) and len(turns) >= 3, (turns, qgroups)
+        group3 = driver.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-group^="questions:3"]')
+        group3[0].click()
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="' + q3a['id'] + '"]')) == 0)
+        group3 = driver.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-group^="questions:3"]')
+        group3[0].click()
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="' + q3b['id'] + '"]')) == 1)
+        turn3_rows = [r['id'] for r in ordered['rows'] if r['id'] in (q3a['id'], q3b['id'])]
+        assert turn3_rows == [q3a['id'], q3b['id']], turn3_rows
+
+        # Add a second assistant source turn so the notes tab has two groups.
+        driver.find_element(By.ID, 'synthetic-reply').click()
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '#reply-2')) == 1)
+        note_c = create_note('#reply-2', 0, 5, 'NOTE_TURN_TWO', '17-note-turn-two')
+        assert note_c['id'] == 'N2-1' and note_c['turn'] == 2, note_c
+        tab('notes')
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="N2-1"]')) == 1)
+        notes_order = observe('18-notes-ascending')
+        ngroups = [g for g in notes_order['groups'] if g['key'].startswith('notes:')]
+        nturns = [int(g['key'].split('notes:')[1]) for g in ngroups]
+        assert nturns == sorted(nturns) == [1, 2], ngroups
+        note_rows = [r['id'] for r in notes_order['rows']]
+        assert note_rows == ['N1-1', 'N1-2', 'N2-1'], note_rows
+
+        # --- E. Right-click preview on a sent history row; Esc and re-right-click. ---
+        tab('questions')
+        sent_row_id = q4b['id']
+        row = driver.find_element(By.CSS_SELECTOR,
+                                  '[data-dsh-anno-row="' + sent_row_id + '"]')
+        context_click(row)
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 1)
+        sent_preview = observe('19-sent-right-click-preview')
+        assert sent_preview['menu'] == 0 and sent_preview['flash'] == 0, sent_preview
+        assert sent_preview['reader'] == 1, sent_preview
+        close_reader()
+        closed = observe('20-sent-preview-escape')
+        assert closed['reader'] == 0, closed
+        context_click(driver.find_element(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="' + sent_row_id + '"]'))
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 1)
+        context_click(driver.find_element(
+            By.CSS_SELECTOR, '[data-dsh-anno-row="' + sent_row_id + '"]'))
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 0)
+        toggled_sent = observe('21-sent-preview-toggled')
+        assert toggled_sent['menu'] == 0 and toggled_sent['flash'] == 0, toggled_sent
+        assert toggled_sent['reader'] == 0, toggled_sent
+
+        # --- F. A dedicated sent question: hover only comment; double-click keeps it. ---
+        solo = create_question(17, 23, '22-solo-question')
+        set_draft('!' + solo['id'] + '! SOLO_COMMENT')
+        wait.until(lambda d: len(occurrences()) == 1)
+        driver.find_element(By.ID, 'send').click()
+        wait.until(lambda d: len(d.execute_script('return window.fixtureEvidence.sent')) == 4)
+        wait.until(lambda d: (item(solo['id']) or {}).get('note') == 'SOLO_COMMENT')
+        wait_no_toast()
+        move_away()
+        hover(mark_for(solo['id']))
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoTip')) == 1)
+        tip = observe('23-sent-hover-comment-only')
+        assert tip['tip'] == '追问 ' + solo['id'] + ' · SOLO_COMMENT', tip['tip']
+        assert '整条提问' not in tip['tip'], tip['tip']
+        assert '关联提问尚未加载' not in tip['tip'], tip['tip']
+        assert tip['tipParts'] == 0, tip['tipParts']
+        move_away()
+        double_click(mark_for(solo['id']))
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoToast')) == 1)
+        kept = observe('24-sent-doubleclick-kept')
+        assert item(solo['id']) is not None, kept
+        assert any('不能双击删除' in text for text in kept['toasts']), kept['toasts']
+
+        # --- G. Old-number requote still creates one current-turn copy. ---
+        set_draft('!' + q4b['id'] + '! OLD_REF_COMMENT')
+        wait.until(lambda d: len(occurrences()) == 1)
+        driver.find_element(By.ID, 'send').click()
+        wait.until(lambda d: len(d.execute_script('return window.fixtureEvidence.sent')) == 5)
+        wait.until(lambda d: any(i.get('previousTags') == [q4b['id']] and i.get('sentAt')
+                                 for i in items()))
+        requote = observe('25-old-id-requote')
+        requote_copy = next(i for i in items() if i.get('previousTags') == [q4b['id']])
+        assert requote_copy['anchor'] == item(q4b['id'])['anchor'], requote_copy
+        assert requote_copy['note'] == 'OLD_REF_COMMENT', requote_copy
+        old_message = requote['fixture']['sent'][4]
+        assert old_message.lstrip().startswith('!' + requote_copy['id'] + '! “'), old_message
+        assert '（历史批注：!' + q4b['id'] + '!）' in old_message, old_message
+        assert item(q4b['id'])['note'] == 'D_B', item(q4b['id'])
+
+        # --- H. Sidebar delete renumbers unsent questions and rewrites tokens. ---
+        left = create_question(0, 5, '26-sidebar-left')
+        right = create_question(6, 10, '27-sidebar-right')
+        assert left['id'] != right['id'], (left, right)
+        left_stamp, right_stamp = left['createdAt'], right['createdAt']
+        set_draft('KEEP-A !' + left['id'] + '! !' + right['id'] + '! KEEP-B')
+        wait.until(lambda d: len(occurrences()) == 2)
+        open_sidebar()
+        tab('current')
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-sb-del="' + left['id'] + '"]')) == 1)
+        driver.find_element(By.CSS_SELECTOR,
+                            '[data-dsh-anno-sb-del="' + left['id'] + '"]').click()
+        wait.until(lambda d: all(i.get('createdAt') != left_stamp for i in items()))
+        after_delete = observe('28-sidebar-delete-renumber')
+        survivor = item_by_created(right_stamp)
+        assert survivor is not None and survivor['id'] == left['id'], (survivor, left, right)
+        assert after_delete['state']['draft'] == \
+            'KEEP-A !' + survivor['id'] + '! KEEP-B', after_delete['state']['draft']
+        wait.until(lambda d: len(occurrences()) == 1)
+        assert occurrences()[0]['ref'] == survivor['id'], occurrences()
+
+        # --- I. Double-click source underline: note deletion + same-turn renumber. ---
+        # Use two notes on spans with no overlapping question, so the note mark
+        # (not a preferred question mark) is the double-click target.
+        extra_one = create_note('#source-1 h2', 0, 9, 'NOTE_HEADING', '29-note-heading')
+        extra_two = create_note('#source-1 li', 0, 3, 'NOTE_LIST', '30-note-list')
+        assert extra_one['id'] == 'N1-3' and extra_two['id'] == 'N1-4', (extra_one, extra_two)
+        wait_no_toast()
+        note_a_created = extra_one['createdAt']
+        note_b_created = extra_two['createdAt']
+        double_click(mark_for(extra_one['id']))
+        wait.until(lambda d: all(i.get('createdAt') != note_a_created for i in items()))
+        note_deleted = observe('31-note-doubleclick-deleted')
+        alive = item_by_created(note_b_created)
+        assert alive is not None and alive['id'] == 'N1-3', alive
+        assert alive['note'] == 'NOTE_LIST', alive
+        assert note_deleted['editor'] == 0, note_deleted['editor']
+        assert note_deleted['toasts'] == [], note_deleted['toasts']
+        # Single click still opens the note editor.
+        wait_no_toast()
+        ActionChains(driver).click(mark_for(alive['id'])).perform()
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoEditor')) == 1)
+        single = observe('32-note-single-click-editor')
+        assert single['editor'] == 1, single
+        ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoEditor')) == 0)
+
+        # --- J. Double-click an unsent question: delete + token rewrite + renumber. ---
+        current_pending = pending()
+        assert len(current_pending) == 1, current_pending
+        q_survivor = current_pending[0]
+        q_new = create_question(0, 5, '31-doubleclick-new')
+        set_draft('!' + q_survivor['id'] + '! !' + q_new['id'] + '!')
+        wait.until(lambda d: len(occurrences()) == 2)
+        victim_stamp = q_survivor['createdAt']
+        new_stamp = q_new['createdAt']
+        double_click(mark_for(q_survivor['id']))
+        wait.until(lambda d: all(i.get('createdAt') != victim_stamp for i in items()))
+        wait.until(lambda d: len(occurrences()) == 1)
+        q_deleted = observe('32-unsent-question-doubleclick-deleted')
+        q_alive = item_by_created(new_stamp)
+        assert q_alive is not None and q_alive['id'] == q_survivor['id'], q_alive
+        assert q_deleted['state']['draft'] == '!' + q_alive['id'] + '!', \
+            q_deleted['state']['draft']
+        wait.until(lambda d: [o['ref'] for o in occurrences()] == [q_alive['id']])
+
+        # --- K. Overlapping note + pending question: preferred id wins. ---
+        overlap_q = create_question(6, 10, '34-overlap-question')
+        overlap = observe('35-overlap-mark')
+        shares = [m for m in overlap['marks']
+                  if m['tags'] and 'N1-1' in m['tags'].split() and
+                  overlap_q['id'] in m['tags'].split()]
+        assert shares, overlap['marks']
+        assert shares[0]['id'] == overlap_q['id'], shares
+        overlap_stamp = overlap_q['createdAt']
+        double_click(mark_for(overlap_q['id']))
+        wait.until(lambda d: all(i.get('createdAt') != overlap_stamp for i in items()))
+        overlap_deleted = observe('36-overlap-question-deleted')
+        note_alive = item('N1-1')
+        assert note_alive is not None and note_alive['note'] == 'NOTE_ONE', note_alive
+        assert sorted(i['id'] for i in overlap_deleted['state']['store']['items']
+                      if i['type'] == 'note') == ['N1-1', 'N1-2', 'N1-3', 'N2-1'], \
+            overlap_deleted
+
+        # A single click on a pending question still shows its hint and keeps it.
+        wait_no_toast()
+        pending_mark = mark_for(q_alive['id'])
+        ActionChains(driver).click(pending_mark).perform()
+        wait.until(lambda d: any('在输入框输入' in text for text in
+                                 [x.text for x in d.find_elements(
+                                     By.CSS_SELECTOR, '.dshAnnoToast')]))
+        pending_hint = observe('37-pending-single-click-hint')
+        assert item(q_alive['id']) is not None, pending_hint
+        pending_geom = record_toast_geometry('38-pending-toast-geometry', pending_mark)
+        assert_toast_geometry(pending_geom['toastGeometry'], 'pending')
+        # Scrolling the transcript must move the anchored bubble with its mark.
+        driver.execute_script(
+            'document.getElementById("transcript").scrollTop += 60;')
+        time.sleep(0.12)
+        follow = record_toast_geometry('39-pending-toast-scroll-follow', pending_mark)
+        follow_geom = follow['toastGeometry']
+        assert_toast_geometry(follow_geom, 'pending-scroll')
+        before_gap = pending_geom['toastGeometry']['markRect']['top'] - \
+            pending_geom['toastGeometry']['toastRect']['bottom']
+        after_gap = follow_geom['markRect']['top'] - follow_geom['toastRect']['bottom']
+        assert abs(before_gap - after_gap) <= 2, (before_gap, after_gap)
+        moved = abs(follow_geom['markRect']['top'] -
+                    pending_geom['toastGeometry']['markRect']['top'])
+        assert moved > 20, (moved, pending_geom['toastGeometry'], follow_geom)
+        driver.execute_script(
+            'document.getElementById("transcript").scrollTop -= 60;')
+        time.sleep(0.1)
+        wait_no_toast()
+
+        # Double-clicking a sent question shows the same anchored refusal hint.
+        move_away()
+        solo_mark = mark_for(solo['id'])
+        double_click(solo_mark)
+        wait.until(lambda d: any('不能双击删除' in text for text in
+                                 [x.text for x in d.find_elements(
+                                     By.CSS_SELECTOR, '.dshAnnoToast')]))
+        sent_toast = record_toast_geometry('40-sent-toast-geometry', solo_mark)
+        assert_toast_geometry(sent_toast['toastGeometry'], 'sent')
+        assert '不能双击删除' in sent_toast['toastGeometry']['text'], sent_toast
+        assert item(solo['id']) is not None, sent_toast
+        wait_no_toast()
+
+        # --- L. Dispose removes overlays/listeners and leaves no network errors. ---
+        move_away()
+        driver.find_element(By.ID, 'dispose').click()
+        disposed = observe('41-disposed')
+        assert disposed['fixture']['disposed'], disposed
+        assert disposed['dock'] == [] and disposed['reader'] == 0, disposed
+        assert disposed['fixture']['errors'] == [], disposed['fixture']['errors']
+        assert disposed['fixture']['networkAttempts'] == [], disposed['fixture']['networkAttempts']
+        assert len(disposed['fixture']['contractRejected']) == 2, \
+            disposed['fixture']['contractRejected']
+        assert all(i['applied'] for i in disposed['fixture']['insertions']), \
+            disposed['fixture']['insertions']
+        assert disposed['fixture']['shortcut']['registered'] == 1, disposed['fixture']['shortcut']
+        assert not driver.find_elements(By.CSS_SELECTOR, '[data-dsh-anno-sidebar]')
+        assert not driver.find_elements(By.CSS_SELECTOR, '.dshAnnoMark')
+        print(json.dumps({'result': 'PASS', 'mode': mode, 'states': len(observations),
+                          'sent': len(disposed['fixture']['sent'])},
+                         ensure_ascii=False))
     except Exception:
         observe('FAILED')
         raise

@@ -28,6 +28,8 @@ exports.__internals = {
   isNote: isNote,
   isQuestion: isQuestion,
   annotationRowText: annotationRowText,
+  extractSentComment: extractSentComment,
+  parseSentComments: parseSentComments,
   userQuestionEntries: userQuestionEntries,
   buildTextMap: buildTextMap,
   normIndexFromRaw: normIndexFromRaw,
@@ -46,8 +48,6 @@ exports.__internals = {
   truncate: truncate,
   findAll: findAll,
   allocateTag: allocateTag,
-  buildBlock: buildBlock,
-  stripExistingBlock: stripExistingBlock,
   locationText: locationText,
   isValidItem: isValidItem
 };

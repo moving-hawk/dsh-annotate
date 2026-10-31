@@ -67,21 +67,6 @@ function unwrapUserRow(row) {
         document.createTextNode('!' + tag.getAttribute('data-dsh-anno-user-tag') + '!'));
   });
 }
-function annotationRowText(item) {
-  if (!isQuestion(item)) return '';
-  var quote = String(item.anchor && item.anchor.quote || ''), multiline = quote.includes('\n');
-  var row = '!' + item.id + '!' + (multiline ? '\n\n' + quote : ' “' + quote + '”');
-  if (item.previousTags && item.previousTags.length)
-    row += (multiline ? '\n\n' : '') + '（历史批注：' +
-        item.previousTags
-            .map(function(id) {
-              return '!' + id + '!';
-            })
-            .join('、') +
-        '）';
-  if (String(item.note || '').trim()) row += (multiline ? '\n\n' : ' ') + '— ' + item.note.trim();
-  return row;
-}
 function visibleAnnotations(resolved, rowKey) {
   var chosen = [];
   [false, true].forEach(function(note) {

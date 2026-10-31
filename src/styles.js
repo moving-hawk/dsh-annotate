@@ -35,7 +35,7 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
   border: 1px solid var(--dsw-alias-border-l2, #555); border-radius: 4px; padding: 7px;
   color: inherit; background: var(--dsw-alias-bg-layer-1, #1e1e21); font: inherit; }
 .dshAnnoEditorFoot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
-.dshAnnoEditorHint, .dshAnnoSbReviseHint { font-size: 11px; color: var(--dsw-alias-label-tertiary, #888); }
+.dshAnnoEditorHint { font-size: 11px; color: var(--dsw-alias-label-tertiary, #888); }
 .dshAnnoTip { position: fixed; z-index: 1350; padding: 8px 10px; width: max-content;
   max-width: min(460px, calc(100vw - 16px)); max-height: 300px; overflow: auto; overscroll-behavior: contain; }
 .dshAnnoTipNote, .dshAnnoTipContext { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -57,8 +57,23 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
   border-bottom: 1px solid var(--dsw-alias-border-l1, #444); }
 .dshAnnoSbTitle { font-size: 13px; }
 .dshAnnoSbVersion, .dshAnnoSbSub, .dshAnnoSbItemMeta { color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; }
+.dshAnnoSbTabs { display: flex; gap: 2px; padding: 8px 0 6px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, #444); }
+.dshAnnoSbTab { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  border: 0; border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary, #aaa);
+  font: inherit; font-size: 12px; padding: 5px 6px; cursor: pointer; white-space: nowrap; }
+.dshAnnoSbTab:hover { background: var(--dsw-alias-interactive-bg-hover, #ffffff12); color: inherit; }
+.dshAnnoSbTab.is-active { color: var(--dshAnnoAccent);
+  background: color-mix(in srgb, var(--dshAnnoAccent) 12%, transparent); }
+.dshAnnoSbTabCount { font-size: 10px; opacity: .75; }
+.dshAnnoSbItemKind, .dshAnnoSbTime { color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; }
+.dshAnnoSbTime { margin-left: 6px; }
+.dshAnnoSbPending { color: var(--dshAnnoAccent); border: 1px solid currentColor; border-radius: 3px;
+  font-size: 10px; padding: 0 4px; margin-left: 6px; }
+.dshAnnoSbItem[data-dsh-anno-state="pending"] { border-left: 2px solid var(--dshAnnoAccent); padding-left: 8px; }
 .dshAnnoSbGroupHead { width: 100%; display: flex; gap: 7px; border: 0; background: none; color: inherit;
   font: inherit; font-size: 12px; padding: 12px 2px 5px; cursor: pointer; text-align: left; }
+.dshAnnoSbGroupHead.is-collapsed { opacity: .85; }
 .dshAnnoSbGroupHead.is-current { color: var(--dshAnnoAccent); }
 .dshAnnoSbGroupCount { margin-left: auto; font-size: 11px; opacity: .7; }
 .dshAnnoSbItem { position: relative; padding: 9px 4px; border-bottom: 1px solid var(--dsw-alias-border-l1, #444); }
@@ -72,7 +87,22 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoSbEditActions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .dshAnnoSbOverlap { margin-top: 6px; color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; }
 .dshAnnoSbEmpty { padding: 24px 4px; color: var(--dsw-alias-label-tertiary, #888); }
-.dshAnnoToast { position: fixed; z-index: 1390; bottom: 96px; left: 50%; transform: translateX(-50%); padding: 7px 12px; }
+.dshAnnoChipFlash { background: color-mix(in srgb, var(--dshAnnoAccent) 30%, transparent) !important;
+  border-radius: 4px; }
+/* Chip close buttons: a fixed layer above the Lexical contenteditable; only the
+   buttons take pointer events, so the composer keeps its caret and undo. */
+.dshAnnoChipDock { position: fixed; inset: 0; z-index: 1336; pointer-events: none; }
+.dshAnnoChipDel { position: fixed; width: 14px; height: 14px; padding: 0; margin: 0;
+  border: 1px solid var(--dsw-alias-border-l2, #555); border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-2, #26262a); color: var(--dsw-alias-label-secondary, #aaa);
+  font: 600 10px/1 var(--dsw-font-family, system-ui); display: grid; place-items: center;
+  pointer-events: auto; cursor: pointer; opacity: .8; }
+.dshAnnoChipDel:hover, .dshAnnoChipDel:focus-visible { opacity: 1; border-color: currentColor;
+  color: var(--dsw-alias-label-primary, #e6e6e6); }
+/* The bubble is positioned by JS (left/top) next to its trigger element, or
+   bottom-centered when it has none; it never covers the composer. */
+.dshAnnoToast { position: fixed; z-index: 1390; padding: 7px 12px; pointer-events: none;
+  max-width: min(360px, calc(100vw - 16px)); white-space: normal; overflow-wrap: anywhere; }
 `;
 function injectStyles() {
   if (document.getElementById(STYLE_ID)) return;
