@@ -10,20 +10,22 @@ import {readFileSync} from 'node:fs';
 const coreSource = readFileSync(new URL('../src/core.js', import.meta.url), 'utf8');
 const selectionSource = readFileSync(new URL('../src/selection.js', import.meta.url), 'utf8');
 const decorationsSource = readFileSync(new URL('../src/decorations.js', import.meta.url), 'utf8');
+const richSource = readFileSync(new URL('../src/rich.js', import.meta.url), 'utf8');
 
 const api = new Function([
   coreSource,
   selectionSource,
   decorationsSource,
+  richSource,
   `return {
     normalizeText, truncate, findAll, isNote, isQuestion, allocateTag, isValidItem,
     annotationRowText, extractSentComment, parseSentComments, byCreation, whitespacePattern,
     locationText, draftEndSpan, userQuestionEntries,
     createStore,
-    buildTextMap, normIndexFromRaw, resolveInMap, formulaText, codeFence, codeLanguage,
+    buildTextMap, normIndexFromRaw, resolveInMap, formulaText, codeBlockContent,
     selectionContent, longestBacktickRun, inlineCodeFence, inlineWraps, blockChain,
     blockPrefix, blockContext, renderSegments, blockSeparator, anchorFromRange,
-    visibleAnnotations
+    visibleAnnotations, markdownKeepBreaks, normalizeLegacyFences
   };`
 ].join('\n'))();
 
@@ -386,9 +388,16 @@ test('canonical boundary uses exclusive EOF and repeat anchors fail ambiguous', 
       api.resolveInMap({text: 'same same'}, {quote: 'same', offset: 5}), {start: 5, end: 9});
 });
 
-test('code fences retain indentation/newlines and safely exceed authored backticks', () => {
-  assert.equal(api.codeFence('  x\n', 'python'), '```python\n  x\n```');
-  assert.equal(api.codeFence('```\n', 'text'), '````text\n```\n````');
+test('code selections project verbatim plain text, never a fence or language', () => {
+  // `codeBlockContent` is the container-aware projection: no fence, no language,
+  // and a valid list/quote prefix on every line (prefixes only, bytes verbatim).
+  assert.equal(api.codeBlockContent([], 'const a = 1;'), 'const a = 1;');
+  assert.equal(api.codeBlockContent([{kind: 'li', ordered: true}], 'a\nb'), '1. a\n   b');
+  assert.equal(api.codeBlockContent([{kind: 'li', ordered: false}], 'a\nb'), '- a\n  b');
+  assert.equal(api.codeBlockContent([{kind: 'quote'}], '> a\nb'), '> > a\n> b');
+  assert.equal(
+      api.codeBlockContent([{kind: 'quote'}, {kind: 'li', ordered: true}], 'one\ntwo'),
+      '> 1. one\n>    two');
 });
 
 test('inline code uses one more backtick than its longest run', () => {
@@ -470,13 +479,68 @@ test('blockquote list items compose quote and list prefixes', () => {
   assert.equal(markdownOf(row), '> - 项');
 });
 
-test('code blocks keep verbatim text, language and a safe fence', () => {
+test('code blocks project verbatim text without a fence or language marker', () => {
   const row = el('div', {}, [el('pre', {'data-language': 'js'},
                                   [el('code', {}, ['const a = 1;\nconst b = 2;'])])]);
-  assert.equal(markdownOf(row), '```js\nconst a = 1;\nconst b = 2;\n```');
+  // Copy and annotation quotes share this projection, so copying a code block
+  // also yields plain text.
+  assert.equal(markdownOf(row), 'const a = 1;\nconst b = 2;');
   const map = api.buildTextMap(row);
-  assert.equal(api.selectionContent(map, 13, 25), '```js\nconst b = 2;\n```');
-  assert.equal(api.codeLanguage(row.firstChild), 'js');
+  assert.equal(api.selectionContent(map, 13, 25), 'const b = 2;');
+});
+
+test('code inside a list item keeps the marker prefix on every line', () => {
+  const row = el('div', {}, [
+    el('ol', {}, [el('li', {}, [
+      el('pre', {}, [el('code', {}, ['scroll-factor 5.0 \nnext line'])])
+    ])])
+  ]);
+  // No fence: `1. ` for the first line, marker-width indentation for the rest.
+  assert.equal(markdownOf(row), '1. scroll-factor 5.0 \n   next line');
+  const unordered = el('div', {}, [
+    el('ul', {}, [el('li', {}, [el('pre', {}, [el('code', {}, ['a\nb'])])])])
+  ]);
+  assert.equal(markdownOf(unordered), '- a\n  b');
+});
+
+test('code inside a blockquote repeats the quote prefix on every line', () => {
+  const row = el('div', {}, [
+    el('blockquote', {}, [el('pre', {}, [el('code', {}, ['one\ntwo'])])])
+  ]);
+  assert.equal(markdownOf(row), '> one\n> two');
+});
+
+test('legacy "list marker + fence on one line" is normalized before rendering', () => {
+  const raw = '!3-1!\n\n1. ```\nscroll-factor 5.0 \n```\n\n很好, 我采用了这个.';
+  const normalized = api.normalizeLegacyFences(raw);
+  assert.equal(
+      normalized,
+      '!3-1!\n\n1.\n   ```\n   scroll-factor 5.0 \n   ```\n\n很好, 我采用了这个.');
+  // The normalized text no longer contains a top-level standalone fence that
+  // could open an unclosed block and swallow the following comment.
+  const fenceLines = normalized.split('\n').filter(line => /^ {0,3}(`{3,}|~{3,})\s*$/.test(line));
+  assert.ok(fenceLines.every(line => /^ {3}/.test(line)), fenceLines);
+  // A standalone legal fence (historical whole-code quote) is left untouched.
+  const legal = '```javascript\nconst a = 1;\n```\n\ncomment';
+  assert.equal(api.normalizeLegacyFences(legal), legal);
+  // The old projection kept the fence language; it moves to the indented fence.
+  assert.equal(
+      api.normalizeLegacyFences('1. ```js\ncode\n```'),
+      '1.\n   ```js\n   code\n   ```');
+  // A prose line that only looks like the malformed shape is left alone.
+  assert.equal(
+      api.normalizeLegacyFences('1. ``` is the fence marker'),
+      '1. ``` is the fence marker');
+  // No closing fence: only the malformed opener goes away, prose is untouched.
+  assert.equal(
+      api.normalizeLegacyFences('1. ```\ncode line\n\ncomment'),
+      '1.\ncode line\n\ncomment');
+  // markdownKeepBreaks runs the normalizer before its line state machine: the
+  // kept text has no column-0 fence that could swallow the following prose.
+  const kept = api.markdownKeepBreaks(raw);
+  assert.ok(kept.indexOf('很好, 我采用了这个.') >= 0, kept);
+  assert.ok(!/^(`{3,}|~{3,})/m.test(kept), kept);
+  assert.ok(kept.indexOf('1.') >= 0 && kept.indexOf('```') > kept.indexOf('1.'), kept);
 });
 
 test('display formulas become their own block, inline formulas stay inline', () => {

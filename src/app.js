@@ -2698,7 +2698,7 @@ function createApp(ctx) {
     scheduleChipDock(30);
   }
 
-  // Optional host keybinding opens the annotation tab. The shortcut service is
+  // Optional host keybinding toggles the annotation tab. The shortcut service is
   // injected dynamically, so hosts without it (and the synthetic fixture) skip
   // this without breaking anything.
   //
@@ -2719,13 +2719,40 @@ function createApp(ctx) {
     };
   }
 
+  // Is the annotation tab rendering on screen right now? commandTarget() only
+  // resolves elements that live in a live dock pane (or float) whose dock column
+  // is expanded, so a non-null answer means "the annotation page is visible".
+  function annotationSidebarTarget(panel) {
+    if (!panel || typeof panel.commandTarget !== 'function') return null;
+    var roots = document.querySelectorAll('[data-dsh-anno-sidebar]');
+    for (var i = 0; i < roots.length; i++) {
+      var root = roots[i];
+      if (!root || !root.isConnected) continue;
+      var target = null;
+      try {
+        target = panel.commandTarget(root);
+      } catch (_) {
+        target = null;
+      }
+      if (target) return target;
+    }
+    return null;
+  }
+
+  // The shortcut is a same-key toggle: while the annotation page is on screen it
+  // closes it, otherwise it opens/switches to it. "On screen" is decided by
+  // commandTarget(annotation root) rather than by the active tab, because the
+  // annotation tab may be visible while another page is current in the dock
+  // column. Closing goes through hide(tabId) so both a floating page and an
+  // expanded dock column are covered; hosts without hide() fall back to
+  // toggleExpanded(), and hosts with neither fall back to plain opening.
   function historyShortcutCommand() {
     return {
       id: 'dsh-annotate.history',
       label: function() {
-        return '打开批注历史';
+        return '开关批注历史';
       },
-      aliases: ['annotations', '批注'],
+      aliases: ['annotations', 'toggle annotations', '批注'],
       defaults: historyShortcutDefaults(),
       regions: ['page', 'editable', 'terminal'],
       modals: [],
@@ -2744,6 +2771,27 @@ function createApp(ctx) {
         return {
           status: 'handled',
           run: function() {
+            var live = null;
+            try {
+              live = annotationSidebarTarget(panel);
+            } catch (_) {
+              live = null;
+            }
+            if (live) {
+              try {
+                if (live.tabId !== undefined && live.tabId !== null &&
+                    typeof panel.hide === 'function') {
+                  panel.hide(live.tabId);
+                  return;
+                }
+                if (typeof panel.toggleExpanded === 'function' &&
+                    (typeof panel.isExpanded !== 'function' || panel.isExpanded())) {
+                  panel.toggleExpanded();
+                  return;
+                }
+              } catch (_) {
+              }
+            }
             try {
               panel.openTabFromTarget(HISTORY_KIND, target);
             } catch (_) {

@@ -1,4 +1,4 @@
-# dsh-annotate 重构设计 · v0.17.0
+# dsh-annotate 重构设计 · v0.17.2
 
 本文件描述当前实现，替代旧版本逐节叠加的设计稿；操作说明见 [README](<README.md>)，验证状态见 [SUMMARY](<SUMMARY.md>)。
 
@@ -108,7 +108,7 @@
 - 行内：`<strong>/<b>`→`**`，`<em>/<i>`→`*`，`<del>/<s>/<strike>`→`~~`，行内 `<code>`→反引号（数量=内容最长连续反引号+1，最少 1；code 内为字面量），`<a href>`→`[文字](href)`。标记来自选区祖先，按外层→内层嵌套；相同包装的相邻片段合并，避免 `**a****b**`；只选中半句也补全成对标记。
 - 块级前缀按外层→内层拼接：每层 `blockquote` 加 `> `，最近 `li` 加 `- `（父节点为 `ol` 时 `1. `），最近 `h1-h6` 加 `#`×level 加空格。
 - 块之间空行分隔；同一父列表的相邻紧排 `li` 用单换行。`<br>` 造成的文本间隙输出换行。
-- 代码块复制选中部分时按原文逐字保留，围栏长度 `max(3, 内容最长反引号+1)`；语言依次取 `code.language-*`/`lang-*`、`pre[data-language|data-lang]`、官方 banner 的 infostring，取不到则省略。
+- 代码块（局部片段或整块代码）由 `codeBlockContent` 统一处理：输出逐字纯文本，不再添加三个反引号代码围栏与语言标记；若代码位于列表项或引用块内，首行保留完整容器前缀（如 `> 1. `），续行按容器规则续接（`blockquote` 每行前缀 `> `，有序列表项续行缩进 3 格 `   `，无序列表项缩进 2 格 `  `），以维持合法的 Markdown 块级嵌套结构。批注引用（`anchor.quote`）与剪贴板复制共用该投影，因此复制代码同样是无围栏纯文本。
 - 独立公式自成一个块（带块前缀），局部选中仍输出整式；行内公式保持原子。
 - `exact` 始终是 `map.raw` 的切片，不添加围栏/标记；reader 高亮与定位用它。
 
@@ -165,7 +165,7 @@ reply tag 自愈：宿主在回答 settle 时用 memo 重提交 Markdown 子树�
 - 折叠状态按 tab+turn 记在一个 map 里；切换 tab 保留，切换会话重置到 `当前轮次`。
 - 条目：编号标签跳原文；笔记有编辑与删除，未发送追问有删除，已发送追问两者都没有；显示原文摘录与（仅 notes/已发送）comment、待发送标记、时间、重叠批注编号。条目右键直接 `toggleReader` 预览原文（container 为侧栏、`posKey: 'side:' + id`），**没有右键菜单**；重新引用已发送追问只能手打旧编号。
 
-**快捷键**：`ctx.inject(['shortcuts'])` 动态注入后注册 `{id:'dsh-annotate.history', label, aliases:['annotations','批注'], regions:['page','editable','terminal'], modals:[], defaults, resolve}`。只注册一次；被宿主拒绝（保留键/冲突/不支持）时 `console.warn` 一次并静默继续，插件其他功能不受影响。`resolve` 用 `sidebarRight.commandTarget(target)` 取目标，取不到返回 `blocked('当前会话不可用')`，否则 `handled` 并 `openTabFromTarget(kind, target)`。默认键：
+**快捷键**：`ctx.inject(['shortcuts'])` 动态注入后注册 `{id:'dsh-annotate.history', label, aliases:['annotations','toggle annotations','批注'], regions:['page','editable','terminal'], modals:[], defaults, resolve}`。名称显示为「开关批注历史」，实现**同键开关（toggle）**机制：只注册一次；被宿主拒绝（保留键/冲突/不支持）时 `console.warn` 一次并静默继续。`resolve` 时先通过 `annotationSidebarTarget(panel)` 遍历侧栏根节点，若 `panel.commandTarget(root)` 命中有连接的 DOM 且列处于展开状态，判定批注历史页当前在屏可见；此时优先调用 `panel.hide(live.tabId)` 收起侧栏（同时关闭浮动页），若无 `hide` 则降级调用 `panel.toggleExpanded()`；若不在屏或侧栏已收起，则按普通路径调用 `panel.openTabFromTarget(kind, target)` 打开并切换到批注历史页。默认键：
 
 | 平台 | 默认 |
 |---|---|
@@ -228,9 +228,12 @@ Web·Linux 只接受 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，且 `Ctrl+/` �
 
 ### 10.4 换行保留与文本预处理（`markdownKeepBreaks`）
 用户在输入框键入的普通单换行符合聊天直觉，而标准 Markdown 默认会将单换行合并为空格。`markdownKeepBreaks` 运行逐行状态机，在挂载前对原始文本进行保守转换：
-1. **CRLF 归一化**：将 `\r\n` 统一转换为 `\n`。
+1. **CRLF 归一化与历史畸形围栏修复（`normalizeLegacyFences`）**：
+   - 统一转换为 `\n` 后，优先进入 `normalizeLegacyFences`。历史版本（v0.17.0 / v0.17.1）投影将列表项内代码块首行输出为列表标记与代码围栏同行（例如 1. 后面紧跟三个反引号写在同一行），在 CommonMark 规范中该行会被解析为列表项内的空代码块，导致后续代码行泄漏为普通文本，而原本独立的闭合围栏行反而被解析为新的未闭合围栏起点，将后续的整段 comment 甚至剩余整条消息全部吞入代码块中；
+   - 修复策略（R1 策略）：通过正则 `^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)(`{3,}|~{3,})([^\s]*)[ \t]*$` 精确匹配此类畸形。列表标记独立成行，围栏行、内部代码行、空行及闭合围栏统一按标记宽度（如 `1. ` 缩进 3 格、`- ` 缩进 2 格）进行缩进，在 CommonMark 中规范化为合法的「列表项内代码块」，使代码内容与后续 comment 恢复为独立段落；
+   - 独立成行的合法围栏严格保持原样；若遇未闭合围栏，采取保守策略仅丢弃畸形开围栏，后续代码行保持作者原样，防止误吞其他正文。
 2. **代码块与公式块保护**：
-   - 识别围栏代码块（``` 或 ~~~，容忍 ≤3 空格缩进）及其闭合；
+   - 识别围栏代码块（反引号或波浪线连续三个以上字符，容忍 ≤3 空格缩进）及其闭合；
    - 识别 `$$` 独立公式块及其闭合；未闭合的 `$$` 块作保守处理（视为持续处于公式模式，后续行不追加硬换行，防止破坏 TeX 语法）；
    - 识别 4 空格或制表符缩进的代码行；
    - 识别 GFM 表格分隔行及表格行；
@@ -253,6 +256,8 @@ Web·Linux 只接受 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，且 `Ctrl+/` �
 
 ## 11. 已知边界
 
+- **正文选中代码复制为纯文本**：正文选中代码不再包裹代码围栏与语言标记，与批注 quote 共用逐字纯文本投影（列表/引用前缀保留），属于产品设计决策。
+- **历史畸形围栏处理范围**：`normalizeLegacyFences` 仅针对列表标记与代码围栏同行（例如列表标记后紧跟三个反引号或波浪线）的畸形进行规范化，引用块同行的历史畸形不在本次规范化范围内。
 - **隐藏原生气泡导致 `@` chip 与 extraBlocks 不可见**：插件将原生 `[data-message-bubble]` 设为 `display: none` 并由富文本兄弟容器接管展示，富文本内容仅基于 snapshot 中提取的纯文本文本块构建。因此原生宿主气泡内部渲染的 `@` session 引用 chip、附加块（extraBlocks）等非文本子组件在当前版本不可见。
 - **渲染器依赖宿主环境**：公式（KaTeX）与代码块高亮（Shiki）依赖宿主 `@deepseek-ai/dsh-client-ui-primitives` 模块。在缺少该模块的环境中，插件自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
 - **自愈延迟**：宿主完全重渲染或重挂 bubble 后的自愈依赖 900ms 的周期 `tick`，最长自愈延迟在 ≤1 个 tick 周期内。

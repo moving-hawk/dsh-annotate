@@ -39,7 +39,10 @@ with firefox('rich') as driver:
         wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'#source-1 [data-dsh-anno-marker]'))==2)
         rich=observe('06-code-question')
         quote=rich['state']['store']['items'][1]['anchor']['quote']
-        assert quote=='```javascript\n'+actual+('' if actual.endswith('\n') else '\n')+'```',rich
+        # v0.17.2: a code selection is a verbatim plain-text quote, no fence.
+        assert quote==actual.strip(),rich
+        assert '```' not in quote and 'javascript' not in quote,quote
+        assert rich['state']['store']['items'][1]['anchor']['kind']=='code',rich
         assert rich['katex']==2 and rich['mathml']==2 and rich['nestedMarkers']==0,rich
         before=rich['state']['store']['items']
         driver.find_element(By.ID,'remount-source').click()

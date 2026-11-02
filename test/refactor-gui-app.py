@@ -93,6 +93,7 @@ with firefox('app-' + mode) as driver:
         data = driver.execute_script(
             'return {state:window.fixtureState?.(),fixture:window.fixtureEvidence,'
             'version:document.documentElement.dataset.dshAnnotateVersion,'
+            'sidebar:window.fixtureSidebar?window.fixtureSidebar.state():null,'
             'tabs:[...document.querySelectorAll("[data-dsh-anno-tab]")].map(x=>x.getAttribute("data-dsh-anno-tab")),'
             'activeTab:document.querySelector(".dshAnnoSbTab.is-active")?.getAttribute("data-dsh-anno-tab")||"",'
             'rows:[...document.querySelectorAll("[data-dsh-anno-row]")].map(x=>({id:x.getAttribute("data-dsh-anno-row"),'
@@ -389,7 +390,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
             ('READY', 'FAILED')))
         ready = observe('00-ready')
         assert 'READY' in ready['body'], ready['body']
-        assert ready['version'] == '0.17.0', ready['version']
+        assert ready['version'] == '0.17.2', ready['version']
         assert ready['fixture']['errors'] == [], ready['fixture']['errors']
         assert ready['fixture']['shortcut']['registered'] == 1, ready['fixture']['shortcut']
         assert ready['fixture']['shortcut']['deps'] == [['shortcuts']], ready['fixture']['shortcut']
@@ -411,6 +412,117 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         assert shortcut['fixture']['shortcut']['opens'] == 1, shortcut['fixture']['shortcut']
         assert shortcut['fixture']['shortcut']['kind'] == 'dsh-annotate-history'
         assert shortcut['fixture']['shortcut']['target']
+        # v0.17.1: the history shortcut is a same-key toggle with a renamed label.
+        assert shortcut['fixture']['shortcut']['label'] == '开关批注历史', \
+            shortcut['fixture']['shortcut']['label']
+        assert shortcut['fixture']['shortcut']['aliases'] == \
+            ['annotations', 'toggle annotations', '批注'], \
+            shortcut['fixture']['shortcut']['aliases']
+
+        # --- 00c. v0.17.1 toggle: "annotation page on screen" closes it. ---
+        toggle_cases = []
+        toggle_path = ROOT / 'evidence' / 'hotkey-toggle.json'
+
+        def sidebar_state():
+            return driver.execute_script(
+                'return {sidebar:window.fixtureSidebar.state(),'
+                'shortcut:window.fixtureEvidence.shortcut,'
+                'sidebarRecord:window.fixtureEvidence.sidebar,'
+                'sidebarRoots:document.querySelectorAll("[data-dsh-anno-sidebar]").length,'
+                'visibleTabs:[...document.querySelectorAll("[data-dsh-anno-tab]")]'
+                '.filter(x=>x.getClientRects().length>0).length,'
+                'body:document.body.innerText};')
+
+        def press_shortcut():
+            return driver.execute_script(
+                'return window.fixtureRunShortcut({target:"synthetic-app"})')
+
+        def record_toggle(name):
+            data = sidebar_state()
+            data['name'] = name
+            toggle_cases.append(data)
+            merged = {}
+            if toggle_path.exists():
+                try:
+                    merged = json.loads(toggle_path.read_text())
+                except ValueError:
+                    merged = {}
+            merged[mode] = {
+                'version': shortcut['version'],
+                'label': shortcut['fixture']['shortcut']['label'],
+                'aliases': shortcut['fixture']['shortcut']['aliases'],
+                'scenarios': toggle_cases,
+            }
+            toggle_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2))
+            return data
+
+        # 1) 页在屏 -> 同键关闭：opens 不变，hide(tab-annotate) 一次，批注页不可见。
+        assert press_shortcut() == {'status': 'handled', 'reason': ''}, 'handled'
+        hidden = record_toggle('01-toggle-hide')
+        assert hidden['shortcut']['opens'] == 1, hidden['shortcut']
+        assert hidden['sidebarRecord']['hides'] == ['tab-annotate'], \
+            hidden['sidebarRecord']
+        assert hidden['sidebarRecord']['toggles'] == 0, hidden['sidebarRecord']
+        assert hidden['sidebar']['open'] and hidden['sidebar']['collapsed'], \
+            hidden['sidebar']
+        assert hidden['sidebar']['sidebarHidden'], hidden['sidebar']
+        assert not hidden['sidebar']['visible'] and hidden['visibleTabs'] == 0, hidden
+
+        # 2) 已收起 -> 同键重新展开（opens -> 2，三个页签可见）。
+        assert press_shortcut() == {'status': 'handled', 'reason': ''}, 'handled'
+        shown = record_toggle('02-toggle-resume')
+        assert shown['shortcut']['opens'] == 2, shown['shortcut']
+        assert shown['sidebar']['open'] and not shown['sidebar']['collapsed'], \
+            shown['sidebar']
+        assert shown['sidebar']['visible'] and shown['visibleTabs'] == 3, shown
+        assert sorted(shown['sidebar']['visibleTabs']) == \
+            ['current', 'notes', 'questions'], shown
+
+        # 3) 其他页在屏（批注组件不在 DOM）-> 同键切回批注页（opens -> 3）。
+        driver.execute_script('window.fixtureSidebar.showPage("terminal");')
+        time.sleep(0.2)
+        terminal = record_toggle('03-terminal-page')
+        assert terminal['sidebar']['page'] == 'terminal', terminal['sidebar']
+        assert terminal['sidebarRoots'] == 0 and terminal['visibleTabs'] == 0, terminal
+        assert terminal['shortcut']['opens'] == 2, terminal['shortcut']
+        assert press_shortcut() == {'status': 'handled', 'reason': ''}, 'handled'
+        switched = record_toggle('04-toggle-switch-back')
+        assert switched['shortcut']['opens'] == 3, switched['shortcut']
+        assert switched['sidebar']['page'] == 'annotate', switched['sidebar']
+        assert switched['sidebarRoots'] == 1 and switched['visibleTabs'] == 3, switched
+        assert switched['sidebar']['visible'], switched['sidebar']
+
+        # 4) 浮动批注页 -> hide(tabId) 关浮动，opens 不变，停靠列恢复可见。
+        driver.execute_script('window.fixtureSidebar.float();')
+        floating = record_toggle('05-float-page')
+        assert floating['sidebar']['float'], floating['sidebar']
+        assert press_shortcut() == {'status': 'handled', 'reason': ''}, 'handled'
+        floated = record_toggle('06-toggle-float-hide')
+        assert floated['shortcut']['opens'] == 3, floated['shortcut']
+        assert floated['sidebarRecord']['hides'] == \
+            ['tab-annotate', 'tab-annotate'], floated['sidebarRecord']
+        assert not floated['sidebar']['float'], floated['sidebar']
+        assert not floated['sidebar']['collapsed'] and \
+            floated['sidebar']['visible'], floated['sidebar']
+        assert floated['visibleTabs'] == 3, floated
+        driver.execute_script('window.fixtureSidebar.dropFloat();')
+
+        # 5) resolve 语义不回归：无会话仍 blocked，且不触发任何开关副作用。
+        driver.execute_script('window.fixtureSidebar.simulateNoSession(true);')
+        blocked = press_shortcut()
+        driver.execute_script('window.fixtureSidebar.simulateNoSession(false);')
+        assert blocked == {'status': 'blocked', 'reason': '当前会话不可用'}, blocked
+        blocked_state = record_toggle('07-blocked-resolve')
+        assert blocked_state['shortcut']['opens'] == 3, blocked_state['shortcut']
+        assert blocked_state['sidebarRecord']['hides'] == \
+            ['tab-annotate', 'tab-annotate'], blocked_state['sidebarRecord']
+        # 结束时侧栏保持展开且显示批注页，后续用例继续在可见侧栏上操作。
+        final_sidebar = sidebar_state()
+        assert final_sidebar['sidebar']['open'] and \
+            not final_sidebar['sidebar']['collapsed'], final_sidebar['sidebar']
+        assert final_sidebar['sidebar']['page'] == 'annotate', final_sidebar['sidebar']
+        assert final_sidebar['sidebarRoots'] == 1 and final_sidebar['visibleTabs'] == 3, \
+            final_sidebar
         wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '#source-1 .katex')) == 2)
         print('Environment preparation is complete; formal testing is beginning. mode=' + mode,
               flush=True)

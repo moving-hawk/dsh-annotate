@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.17.0 sent user message Markdown rendering: synthetic-host black-box suite.
+"""v0.17.2 sent user message Markdown rendering: synthetic-host black-box suite.
 
 The host renders a sent user message as a plain inline text node inside
 `div[data-message-bubble]`; the plugin hides that bubble (keeping it as the
@@ -364,8 +364,8 @@ def run_suite(driver, wait):
  rich:document.querySelectorAll('.dshAnnoRich').length,
  errors:window.fixtureEvidence.errors,violations:window.fixtureEvidence.violations,
  network:window.fixtureEvidence.networkAttempts,sent:window.fixtureEvidence.sent.length};''')
-    check('ready v0.17.0', 'READY v0.17.0' in ready['status'], ready['status'])
-    check('version 0.17.0', ready['version'] == '0.17.0', ready['version'])
+    check('ready v0.17.2', 'READY v0.17.2' in ready['status'], ready['status'])
+    check('version 0.17.2', ready['version'] == '0.17.2', ready['version'])
     check('initial fixture clean', initial['rows'] == 0 and initial['rich'] == 0 and
           initial['sent'] == 0 and initial['errors'] == [] and
           initial['violations'] == [] and initial['network'] == [], initial)
@@ -796,8 +796,8 @@ def run_degraded(driver, wait):
     wait.until(lambda d: d.find_element(By.ID, 'status').text.startswith(
         ('READY', 'FAILED')))
     ready = observe('user-markdown-06-degraded-ready')
-    check('degraded boot still READY v0.17.0',
-          'READY v0.17.0' in ready['status'], ready['status'])
+    check('degraded boot still READY v0.17.2',
+          'READY v0.17.2' in ready['status'], ready['status'])
     check('degraded boot exposes the fixture switch',
           js('return window.fixtureNoMarkdown===true') and
           js('return window.fixtureEvidence.noMarkdown===true') and
@@ -854,6 +854,146 @@ return {key:row.getAttribute('data-chat-node-key'),
     write_evidence('PASS')
 
 
+LEGACY_RAW_A = '!3-1!\n\n1. ```\nscroll-factor 5.0 \n```\n\n很好, 我采用了这个.'
+LEGACY_RAW_B = '1. ```\nscroll-factor 5.0 \n```\n\n很好, 我采用了这个.'
+
+LEGACY_DUMP_DEF = r'''
+window.__legacyAfterDump = function(container){
+  const qs=(s)=>container.querySelectorAll(s);
+  const rect=(el)=>{const r=el.getBoundingClientRect();
+    return {top:r.top,bottom:r.bottom,height:r.height,left:r.left,right:r.right};};
+  const topChildren=[...container.firstElementChild.children].map(el=>({
+    tag:el.tagName.toLowerCase(), cls:el.className,
+    text:el.textContent.slice(0,200), rect:rect(el)}));
+  const commentEls=[...qs('p')].filter(p=>p.textContent.includes('很好'));
+  return {
+    counts:{mdCodeBlock:qs('.md-code-block').length,pre:qs('pre').length,
+      code:qs('code').length,ol:qs('ol').length,li:qs('li').length,p:qs('p').length},
+    bareFenceCount:(container.textContent.match(/```/g)||[]).length,
+    emptyCodeBlocks:[...qs('pre')].filter(p=>!p.querySelector('code')||
+      !p.querySelector('code').textContent.trim()).length,
+    codeTexts:[...qs('pre code')].map(c=>c.textContent),
+    mdCode:[...qs('.md-code-block')].map(b=>({
+      code:[...b.querySelectorAll('code')].map(c=>c.textContent),
+      inLi:!!b.closest('li'),rect:rect(b)})),
+    topChildren:topChildren,
+    commentPs:commentEls.map(p=>({text:p.textContent,inPre:!!p.closest('pre'),
+      inMdCode:!!p.closest('.md-code-block'),rect:rect(p)})),
+    commentInsideCode:commentEls.some(p=>!!p.closest('pre')||!!p.closest('.md-code-block')),
+    liRect:qs('li').length?rect(qs('li')[0]):null,
+    userTagCount:container.querySelectorAll('[data-dsh-anno-user-tag]').length,
+    text:container.textContent
+  };
+};
+'''
+LEGACY_WAIT_RICH = ('const r=document.querySelector(\'#transcript '
+                    '[data-chat-flow-kind="user"][data-chat-node-key="\'+arguments[0]+\'"]\');'
+                    'return !!r&&r.querySelectorAll(".dshAnnoRich").length===1&&'
+                    'r.querySelector(".dshAnnoRich").textContent.length>0;')
+LEGACY_GET_ROW = ('return document.querySelector(\'#transcript '
+                  '[data-chat-flow-kind="user"][data-chat-node-key="\'+arguments[0]+\'"]\');')
+
+
+def run_legacy_fence_after(driver, wait):
+    """v0.17.2 after regression for the legacy `1. ``` ` sent message.
+
+    The user's already-sent message text (list marker and fence opener on the
+    same line) is injected through the fixture helper and must now render as
+    `ol > li > .md-code-block` with the comment back in a normal paragraph:
+    no empty code block, no bare fence, and no list-marker/paragraph overlap.
+    """
+    js = driver.execute_script
+    driver.get(URL)
+    wait.until(lambda d: d.find_element(By.ID, 'status').text.startswith(
+        ('READY', 'FAILED')))
+    ready = js('''return {status:document.getElementById('status').textContent,
+      version:document.documentElement.dataset.dshAnnotateVersion||'',
+      errors:window.fixtureEvidence.errors,
+      violations:window.fixtureEvidence.violations,
+      network:window.fixtureEvidence.networkAttempts};''')
+    check('legacy after: ready v0.17.2', 'READY v0.17.2' in ready['status'],
+          ready['status'])
+    check('legacy after: version 0.17.2', ready['version'] == '0.17.2',
+          ready['version'])
+    check('legacy after: fixture safety counters empty',
+          ready['errors'] == [] and ready['violations'] == [] and
+          ready['network'] == [], ready)
+    js(LEGACY_DUMP_DEF)
+    after = {'version': ready['version'],
+             'browser': js('return navigator.userAgent;'),
+             'raw': {'A': LEGACY_RAW_A, 'B': LEGACY_RAW_B}, 'rows': {}}
+    screenshots_after = []
+    for key, raw, label, shot_name in (
+            ('user-legacy-a', LEGACY_RAW_A, 'A', 'legacy-fence-after'),
+            ('user-legacy-b', LEGACY_RAW_B, 'B', 'legacy-fence-after-plain')):
+        injected = js('return window.fixtureInjectUserMessage(arguments[0],arguments[1]);',
+                      key, raw)
+        check('legacy after %s: injected' % label,
+              injected.get('ok') is True, injected)
+        WebDriverWait(driver, 8).until(
+            lambda d: d.execute_script(LEGACY_WAIT_RICH, key))
+        time.sleep(0.8)
+        row = js(LEGACY_GET_ROW, key)
+        driver.execute_script('arguments[0].scrollIntoView({block:"center"});', row)
+        wait.until(lambda d: js('return document.fonts.status') == 'loaded')
+        time.sleep(0.3)
+        shot = ROOT / (shot_name + '.png')
+        driver.save_screenshot(str(shot))
+        screenshots.append('.screenshots/refactor/' + shot_name + '.png')
+        screenshots_after.append('.screenshots/refactor/' + shot_name + '.png')
+        dump = js('return window.__legacyAfterDump('
+                  'arguments[0].querySelector(".dshAnnoRich"));', row)
+        rects = [child['rect'] for child in dump['topChildren']]
+        overlaps = [{'previousBottom': a['bottom'], 'nextTop': b['top']}
+                    for a, b in zip(rects, rects[1:])
+                    if a['bottom'] > b['top'] + 0.5]
+        after['rows'][label] = {'key': key, 'injected': injected, 'raw': raw,
+                                'screenshot': str(shot), 'dump': dump,
+                                'overlaps': overlaps}
+        md_code = dump['mdCode'][0] if dump['mdCode'] else None
+        check('legacy after %s: renders ol > li > .md-code-block' % label,
+              dump['counts']['ol'] == 1 and dump['counts']['li'] == 1 and
+              dump['counts']['mdCodeBlock'] == 1 and md_code is not None and
+              md_code['inLi'], dump['counts'])
+        check('legacy after %s: code block holds the authored line' % label,
+              md_code is not None and
+              any('scroll-factor 5.0' in text for text in md_code['code']),
+              md_code['code'] if md_code else None)
+        check('legacy after %s: comment is a plain paragraph' % label,
+              dump['commentPs'] and not dump['commentInsideCode'] and
+              any(entry['text'] == '很好, 我采用了这个.' and
+                  not entry['inPre'] and not entry['inMdCode']
+                  for entry in dump['commentPs']), dump['commentPs'])
+        check('legacy after %s: no empty code block' % label,
+              dump['emptyCodeBlocks'] == 0, dump['emptyCodeBlocks'])
+        check('legacy after %s: no bare fence text' % label,
+              dump['bareFenceCount'] == 0 and '```' not in dump['text'],
+              dump['bareFenceCount'])
+        check('legacy after %s: list item and paragraphs do not overlap' % label,
+              not overlaps and dump['liRect'] is not None and
+              dump['liRect']['height'] > 0,
+              {'overlaps': overlaps, 'liRect': dump['liRect']})
+        if label == 'A':
+            check('legacy after A: literal !3-1! kept without a store record',
+                  '!3-1!' in dump['text'] and dump['userTagCount'] == 0,
+                  dump['text'])
+        else:
+            check('legacy after B: no orphan tag line',
+                  '!3-1!' not in dump['text'], dump['text'])
+    safety = js('''return {errors:window.fixtureEvidence.errors,
+      violations:window.fixtureEvidence.violations,
+      network:window.fixtureEvidence.networkAttempts};''')
+    check('legacy after: no console/CSP/network error',
+          safety['errors'] == [] and safety['violations'] == [] and
+          safety['network'] == [], safety)
+    after['screenshots'] = screenshots_after
+    after['checks'] = [entry for entry in checks
+                       if entry['name'].startswith('legacy after')]
+    (ROOT / 'legacy-fence-after.json').write_text(
+        json.dumps(after, ensure_ascii=False, indent=2))
+    write_evidence('PASS')
+
+
 try:
     with firefox('user-markdown') as driver:
         wait = WebDriverWait(driver, 20)
@@ -870,6 +1010,9 @@ try:
     with firefox('user-markdown-degraded') as driver:
         wait = WebDriverWait(driver, 20)
         run_degraded(driver, wait)
+    with firefox('user-markdown-legacy') as driver:
+        wait = WebDriverWait(driver, 20)
+        run_legacy_fence_after(driver, wait)
 except Exception as error:
     write_evidence('FAIL', {'error': str(error),
                             'traceback': traceback.format_exc()})

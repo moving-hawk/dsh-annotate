@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Trusted Ctrl+C plus native Ctrl+V for v0.16.7's DOM -> Markdown projection.
+"""Trusted Ctrl+C plus native Ctrl+V for v0.17.2's DOM -> Markdown projection.
 
-Covers the existing formula/code selection contract plus the new Markdown
-serializer: **bold**, *italic*, ~~strike~~, inline code, links, heading/list/
-blockquote prefixes and inline-marker closure for a partial selection. The body
-and the reader source share the same projection. No clipboard mock and no JS
-selection mutation is used.
+Covers the existing formula selection contract plus the Markdown serializer:
+**bold**, *italic*, ~~strike~~, inline code, links, heading/list/blockquote
+prefixes and inline-marker closure for a partial selection. Since v0.17.2 a
+selected code block is copied verbatim as plain text (no ``` fence, no language
+marker), for a partial line as for the whole block. The body and the reader
+source share the same projection. No clipboard mock and no JS selection
+mutation is used.
 """
 from fixtures.firefox_support import firefox, ROOT
 from selenium.webdriver.common.by import By
@@ -111,16 +113,17 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         display = driver.find_element(By.CSS_SELECTOR, '#source-1 .katex-display .katex-html')
         case('03-display-partial', display, 0, 1,
              '$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$')
+        # v0.17.2: selecting code copies it verbatim - no ``` fence, no language.
         code = driver.find_element(By.CSS_SELECTOR, '#source-1 pre code')
         code_text = code.get_attribute('textContent')
         start = code_text.index('  const')
         end = start + len('  const b = 2;')
         select(code, start, code, end)
         actual_selected = driver.execute_script('return getSelection().toString()')
-        copy_paste('04-code-partial',
-                   '```javascript\n' + actual_selected +
-                   ('' if actual_selected.endswith('\n') else '\n') + '```')
-        case('05-code-whole', code, 0, len(code_text), '```javascript\n' + code_text + '\n```')
+        partial_code = copy_paste('04-code-partial', actual_selected.strip())
+        assert '```' not in partial_code and 'javascript' not in partial_code, partial_code
+        whole_code = case('05-code-whole', code, 0, len(code_text), code_text.strip())
+        assert '```' not in whole_code and 'javascript' not in whole_code, whole_code
         # Cross-block prose + formula + code selection uses the real mouse range.
         select(mixed, 0, code, len(code_text))
         # The mixed case has no single exact value; assert its parts instead.
@@ -134,7 +137,8 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         combined = mixed_result['pasted']
         assert '文前 $x^2+y^2=z^2$ 文后。' in combined, combined
         assert 'const b = 2;' in combined, combined
-        assert '```javascript\n' in combined, combined
+        assert 'function square(x) {' in combined, combined
+        assert '```' not in combined and 'javascript' not in combined, combined
 
         # New Markdown serializer: partial inline marker still closes.
         strong = driver.find_elements(By.CSS_SELECTOR, '#source-1 strong')[0]
@@ -182,8 +186,9 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         case('17-reader-strong', preview_strong, 0, length(preview_strong), '**粗体**')
         preview_code = driver.find_element(By.CSS_SELECTOR, '.dshAnnoReader pre code')
         preview_text = preview_code.get_attribute('textContent')
-        case('18-reader-code', preview_code, 0, len(preview_text),
-             '```javascript\n' + preview_text + '\n```')
+        reader_code = case('18-reader-code', preview_code, 0, len(preview_text),
+                           preview_text.strip())
+        assert '```' not in reader_code and 'javascript' not in reader_code, reader_code
 
         # Toolbar copy must independently prove the Clipboard API user-gesture path.
         ActionChains(driver).send_keys(Keys.ESCAPE).perform()

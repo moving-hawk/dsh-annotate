@@ -132,34 +132,45 @@ function rawFromBoundary(map, range, isStart) {
   return -1;
 }
 
-function codeFence(text, language) {
-  var matches = String(text).match(/`+/g) || [];
-  var length = Math.max(3, matches.reduce(function(n, run) {
-    return Math.max(n, run.length + 1);
-  }, 3));
-  var fence = '`'.repeat(length);
-  return fence + (language || '') + '\n' + text + (text.endsWith('\n') ? '' : '\n') + fence;
-}
-
-function codeLanguage(pre) {
-  var code = pre.querySelector('code');
-  var match = code && /(?:language|lang)-([^\s]+)/.exec(code.className || '');
-  if (match) return match[1];
-  var language = pre.getAttribute('data-language') || pre.getAttribute('data-lang');
-  if (!language) {
-    var block = pre.closest('.md-code-block');
-    var info =
-        block && block.querySelector('[data-code-block-banner] > [data-text-interaction-exclude]');
-    language = info && info.textContent;
+// Code is copied verbatim: no ``` fence and no language marker, for a partial
+// line just as for a whole block. The projection is shared by the clipboard and
+// by the stored annotation quote, so copying a code block also yields plain
+// text (the reference block stays readable because it is not fenced off).
+//
+// A list/quote container still needs a valid block structure, otherwise the
+// copied Markdown would render as a broken list or an empty code block. The
+// first line carries the full container prefix (`> 1. `); every continuation
+// line carries the container's own part: a blockquote repeats `> ` on each
+// line, a list item is indented by its marker width (`1. ` -> three spaces,
+// `- ` -> two spaces).
+function codeBlockContent(chain, body) {
+  var open = '', continuation = '', container = false;
+  for (var i = 0; i < (chain || []).length; i++) {
+    var part = chain[i];
+    if (part.kind === 'quote') {
+      open += '> ';
+      continuation += '> ';
+      container = true;
+    } else if (part.kind === 'li') {
+      var marker = part.ordered ? '1. ' : '- ';
+      open += marker;
+      continuation += ' '.repeat(marker.length);
+      container = true;
+    }
   }
-  var token = /^[\w.+#-]+/.exec(String(language || '').trim());
-  return token ? token[0] : '';
+  if (!container) return String(body);
+  var lines = String(body).split('\n');
+  var out = [];
+  for (var index = 0; index < lines.length; index++)
+    out.push((index === 0 ? open : continuation) + lines[index]);
+  return out.join('\n');
 }
 
 // ---------------------- DOM -> Markdown projection ----------------------
 // The quote/copy projection is a small Markdown serializer. It only reads the
 // selection's DOM context; buildTextMap's canonical text and offsets stay
-// untouched, and anchor.exact keeps using the raw canonical slice.
+// untouched, and anchor.exact keeps using the raw canonical slice. Code blocks
+// are handled by codeBlockContent() above: verbatim bytes, no fence.
 var INLINE_MARKERS = {
   STRONG: '**',
   B: '**',
@@ -255,6 +266,7 @@ function blockContext(element, root) {
   var chain = blockChain(block, root);
   return {
     element: block,
+    chain: chain,
     prefix: blockPrefix(chain),
     isListItem: !!block && block.tagName === 'LI',
     listParent: block && block.tagName === 'LI' ? block.parentElement : null
@@ -329,17 +341,16 @@ function selectionContent(map, start, end) {
     if (!element) continue;
     var pre = element.closest ? element.closest('pre') : null;
     if (pre) {
-      // Code is copied verbatim (never through the inline projection) inside a
-      // fence whose length is safe for the authored backticks.
+      // Code is copied verbatim through the container-aware projection, never
+      // through the inline serializer (see codeBlockContent()).
       if (!current || current.kind !== 'code' || current.pre !== pre) {
         var codeContext = blockContext(pre, root);
         current = {
           kind: 'code',
           pre: pre,
-          prefix: codeContext.prefix,
+          chain: codeContext.chain,
           from: Math.max(start, piece.start),
-          to: Math.min(end, piece.end),
-          language: codeLanguage(pre)
+          to: Math.min(end, piece.end)
         };
         blocks.push(current);
       } else {
@@ -387,9 +398,15 @@ function selectionContent(map, start, end) {
   var rendered = [];
   for (var b = 0; b < blocks.length; b++) {
     var item = blocks[b];
-    var body = item.kind === 'code' ?
-        codeFence(map.raw.slice(item.from, item.to), item.language) :
-        renderSegments(item.segments);
+    // Code keeps its authored bytes; only the list/quote container prefix is
+    // re-applied line by line so the plain-text quote stays valid Markdown.
+    if (item.kind === 'code') {
+      var codeBody = map.raw.slice(item.from, item.to);
+      if (!codeBody) continue;
+      rendered.push({block: item, content: codeBlockContent(item.chain, codeBody)});
+      continue;
+    }
+    var body = renderSegments(item.segments);
     if (!body) continue;
     rendered.push({block: item, content: item.prefix + body});
   }

@@ -166,11 +166,11 @@ function escapeHtmlAngles(line) {
   if (line.indexOf('<') < 0) return line;
   var out = '';
   var i = 0;
-  var codeFence = 0;
+  var codeRun = 0;
   var mathEnd = 0;
   while (i < line.length) {
     var ch = line.charAt(i);
-    if (codeFence === 0 && ch === '\\' && i + 1 < line.length) {
+    if (codeRun === 0 && ch === '\\' && i + 1 < line.length) {
       out += line.slice(i, i + 2);
       i += 2;
       continue;
@@ -178,13 +178,13 @@ function escapeHtmlAngles(line) {
     if (ch === '`') {
       var run = 1;
       while (line.charAt(i + run) === '`') run += 1;
-      if (codeFence === 0) codeFence = run;
-      else if (run === codeFence) codeFence = 0;
+      if (codeRun === 0) codeRun = run;
+      else if (run === codeRun) codeRun = 0;
       out += line.slice(i, i + run);
       i += run;
       continue;
     }
-    if (codeFence === 0 && i >= mathEnd && ch === '$' && line.charAt(i + 1) !== '$') {
+    if (codeRun === 0 && i >= mathEnd && ch === '$' && line.charAt(i + 1) !== '$') {
       var close = line.indexOf('$', i + 1);
       if (close > i + 1) {
         mathEnd = close + 1;
@@ -193,7 +193,7 @@ function escapeHtmlAngles(line) {
         continue;
       }
     }
-    if (codeFence === 0 && i >= mathEnd && ch === '<') {
+    if (codeRun === 0 && i >= mathEnd && ch === '<') {
       var rest = line.slice(i);
       var autolink = /^<[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*>/.test(rest) ||
           /^<[^<>\s@]+@[^<>\s]+>/.test(rest);
@@ -209,6 +209,67 @@ function escapeHtmlAngles(line) {
   return out;
 }
 
+// ---------------------- legacy malformed fences ----------------------
+// A sent message can contain a list marker and a fence on the same line. The
+// v0.17.0 projection put only the first line of a list-item code block behind
+// the container prefix (`1. ```` ``` ````), and an external paste can look the
+// same. CommonMark reads that as an empty fenced block inside the list item,
+// leaks the code line into a paragraph, and then treats the later standalone
+// closing ```` ``` ```` as a brand new unclosed fence that swallows the rest of
+// the message into a code block (the reported bug).
+//
+// Repair only that malformed shape; a standalone fence line is never touched so
+// a historical whole-code quote still renders as a code block. The marker keeps
+// its own line and the fence/content/blank/closing lines are indented to the
+// marker's content column (`1. ` -> 3 spaces, `- ` -> 2 spaces). The result is a
+// normal "code block inside a list item", the code line stays verbatim and the
+// following comment is a paragraph again.
+// An info string is only accepted as a single language token (no spaces), so a
+// prose line such as `1. ``` is the fence marker` is left alone.
+var LEGACY_LIST_FENCE =
+    /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)(`{3,}|~{3,})([^\s]*)[ \t]*$/;
+
+function fenceCloseIndex(lines, from, open) {
+  var char = open.charAt(0);
+  for (var i = from; i < lines.length; i++) {
+    var match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i]);
+    if (match && match[1].charAt(0) === char && match[1].length >= open.length) return i;
+  }
+  return -1;
+}
+
+function normalizeLegacyFences(text) {
+  var source = String(text == null ? '' : text);
+  if (source.indexOf('```') < 0 && source.indexOf('~~~') < 0) return source;
+  var lines = source.split('\n');
+  var out = [], changed = false;
+  for (var i = 0; i < lines.length; i++) {
+    var match = LEGACY_LIST_FENCE.exec(lines[i]);
+    if (!match) {
+      out.push(lines[i]);
+      continue;
+    }
+    var indent = match[1], marker = match[2], fence = match[4];
+    var info = String(match[5] || '');
+    var pad = ' '.repeat(indent.length + marker.length + 1);
+    out.push(indent + marker);
+    changed = true;
+    var close = fenceCloseIndex(lines, i + 1, fence);
+    if (close < 0) {
+      // No closing fence: only drop the malformed opener (it would otherwise
+      // render an empty code block); the following lines stay exactly as
+      // authored, so no unrelated prose can be swallowed.
+      continue;
+    }
+    out.push(pad + fence + info);
+    for (var k = i + 1; k < close; k++) out.push(pad + lines[k]);
+    var closing = /^ {0,3}(`{3,}|~{3,})/.exec(lines[close]);
+    out.push(pad + (closing ? closing[1] : fence));
+    i = close;
+  }
+  return changed ? out.join('\n') : source;
+}
+
 // Convert the plain text of a sent user message into Markdown that keeps the
 // line breaks the author typed. The official renderer emits a soft line break
 // as a plain "\n" text node, which collapses under `white-space: normal`; two
@@ -221,7 +282,7 @@ function escapeHtmlAngles(line) {
 // break. That is deliberately conservative: a stray hard break inside math is
 // worse than a lost one in prose.
 function markdownKeepBreaks(value) {
-  var text = String(value == null ? '' : value).replace(/\r\n?/g, '\n');
+  var text = normalizeLegacyFences(String(value == null ? '' : value).replace(/\r\n?/g, '\n'));
   if (!text) return '';
   var lines = text.split('\n');
   var out = [];
