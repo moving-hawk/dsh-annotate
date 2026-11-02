@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""v0.16.3 plugin black-box actions in a synthetic host; no real DSH sessions.
+"""v0.16.6 plugin black-box actions in a synthetic host; no real DSH sessions.
 
-The interaction contract plus reader and anchored-toast geometry: creating a
+The interaction contract plus reader, anchored-toast and union-tip geometry: creating a
 question is silent, sidebar right-click previews the source instead of opening a
 context menu, a hand-typed `!Nn-m!` note index is copied into the current question
 turn (note body as the comment), history is ascending, double-clicking a source
@@ -43,6 +43,8 @@ with firefox('app-' + mode) as driver:
             'reader:document.querySelectorAll(".dshAnnoReader").length,'
             'flash:document.querySelectorAll("#source-1 .dshAnnoFlash").length,'
             'tip:document.querySelector(".dshAnnoTip")?.innerText||"",'
+            'tips:document.querySelectorAll(".dshAnnoTip").length,'
+            'sameTip:!!(window.__firstTip && window.__firstTip === document.querySelector(".dshAnnoTip")),'
             'tipParts:document.querySelectorAll(".dshAnnoTipContext").length,'
             'toast:document.querySelector(".dshAnnoToast")?.textContent||"",'
             'toasts:[...document.querySelectorAll(".dshAnnoToast")].map(x=>x.textContent),'
@@ -161,6 +163,60 @@ return{start:point(start),end:point(end)};''', element, start, end)
                 continue
         raise AssertionError('toolbar never opened for %s %s-%s' % (selector, start, end))
 
+    def select_element_for_toolbar(element, start, end):
+        for attempt in range(4):
+            ActionChains(driver).move_to_element(
+                driver.find_element(By.TAG_NAME, 'h1')).click().perform()
+            time.sleep(0.15)
+            select(element, start, end)
+            try:
+                WebDriverWait(driver, 3).until(lambda d: len(d.find_elements(
+                    By.CSS_SELECTOR, '[data-dsh-anno-action="question"]')) == 1)
+                return
+            except TimeoutException:
+                continue
+        raise AssertionError('toolbar never opened for element %s-%s' % (start, end))
+
+    def multiseg_info(anno_id):
+        return driver.execute_script(
+            '''const q=arguments[0];
+const marks=[...document.querySelectorAll('#source-1 .dshAnnoMark')]
+  .filter(m=>(m.getAttribute('data-dsh-anno-tags')||'').split(/\\s+/).includes(q));
+const cluster=marks.length?marks[0].getAttribute('data-dsh-anno-cluster'):'';
+const same=marks.filter(m=>m.getAttribute('data-dsh-anno-cluster')===cluster);
+return {cluster:cluster,count:same.length,
+ ids:same.map(m=>m.getAttribute('data-dsh-anno-id')),
+ tags:same.map(m=>m.getAttribute('data-dsh-anno-tags'))};''', anno_id)
+
+    def tip_geometry(cluster):
+        return driver.execute_script(
+            '''const cluster=arguments[0];
+const marks=[...document.querySelectorAll('#source-1 .dshAnnoMark')]
+  .filter(m=>m.getAttribute('data-dsh-anno-cluster')===cluster);
+const t=document.querySelector('.dshAnnoTip');
+if(!t||!marks.length) return {tip:false,marks:marks.length};
+const tr=t.getBoundingClientRect();
+const rs=marks.map(m=>m.getBoundingClientRect());
+const union={left:Math.min(...rs.map(r=>r.left)),top:Math.min(...rs.map(r=>r.top)),
+ right:Math.max(...rs.map(r=>r.right)),bottom:Math.max(...rs.map(r=>r.bottom))};
+union.width=union.right-union.left;union.height=union.bottom-union.top;
+const seat=document.querySelector('[data-composer-seat]');
+const cr=seat?seat.getBoundingClientRect():null;
+return {tip:true,text:t.innerText,marks:marks.length,
+ tipRect:{left:tr.left,top:tr.top,right:tr.right,bottom:tr.bottom,width:tr.width,height:tr.height},
+ union:union,viewport:{width:innerWidth,height:innerHeight},
+ above:tr.bottom<=union.top+0.5,
+ centerError:Math.abs((tr.left+tr.width/2)-((union.left+union.right)/2)),
+ intersectsComposer:!!(cr&&tr.left<cr.right&&tr.right>cr.left&&tr.top<cr.bottom&&tr.bottom>cr.top),
+ inViewport:tr.left>=-0.5&&tr.top>=-0.5&&tr.right<=innerWidth+0.5&&tr.bottom<=innerHeight+0.5};''',
+            cluster)
+
+    def record_extra(name, key, value):
+        data = observe(name)
+        data[key] = value
+        save_observations()
+        return data
+
     def create_question(start=0, end=5, name=None, selector='#source-1 p'):
         before = {i['id'] for i in items()}
         select_for_toolbar(selector, start, end)
@@ -242,7 +298,7 @@ return{start:point(start),end:point(end)};''', element, start, end)
             ('READY', 'FAILED')))
         ready = observe('00-ready')
         assert 'READY' in ready['body'], ready['body']
-        assert ready['version'] == '0.16.3', ready['version']
+        assert ready['version'] == '0.16.6', ready['version']
         assert ready['fixture']['errors'] == [], ready['fixture']['errors']
         assert ready['fixture']['shortcut']['registered'] == 1, ready['fixture']['shortcut']
         assert ready['fixture']['shortcut']['deps'] == [['shortcuts']], ready['fixture']['shortcut']
@@ -629,10 +685,59 @@ return{start:point(start),end:point(end)};''', element, start, end)
         assert item(solo['id']) is not None, sent_toast
         wait_no_toast()
 
-        # --- L. Dispose removes overlays/listeners and leaves no network errors. ---
+        # --- L. One annotation across several inline elements: one union bubble. ---
+        markdown_p = driver.execute_script(
+            'return [...document.querySelectorAll("#source-1 p")]'
+            '.find(p=>p.textContent.includes("粗体"));')
+        assert markdown_p is not None, 'markdown paragraph missing'
+        before = {i['id'] for i in items()}
+        select_element_for_toolbar(markdown_p, 0, 19)
+        driver.find_element(By.CSS_SELECTOR, '[data-dsh-anno-action="question"]').click()
+        wait.until(lambda d: len(items()) == len(before) + 1)
+        multi_q = [i for i in items() if i['id'] not in before][0]
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoMark')) > 0)
+        multi = multiseg_info(multi_q['id'])
+        assert multi['count'] >= 2, multi
+        multi_state = record_extra('41-multiseg-marks', 'multiSeg', multi)
+        assert multi_state['multiSeg']['count'] >= 2, multi_state['multiSeg']
+
+        move_away()
+        segments = driver.find_elements(
+            By.CSS_SELECTOR,
+            '#source-1 .dshAnnoMark[data-dsh-anno-cluster="' +
+            multi['cluster'].replace('"', '\\"') + '"]')
+        assert len(segments) >= 2, len(segments)
+        hover(segments[0])
+        wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoTip')) == 1)
+        first_tip = record_extra('42-multiseg-tip-first', 'tipGeometry',
+                                 tip_geometry(multi['cluster']))
+        expected_tip = '追问 ' + multi_q['id'] + ' · 待发送'
+        assert first_tip['tips'] == 1 and first_tip['tip'] == expected_tip, first_tip
+        geom = first_tip['tipGeometry']
+        assert geom['tip'] and geom['above'], geom
+        assert geom['tipRect']['bottom'] <= geom['union']['top'] + 0.5, geom
+        assert geom['centerError'] < 8, geom
+        assert not geom['intersectsComposer'] and geom['inViewport'], geom
+        driver.execute_script(
+            'window.__firstTip = document.querySelector(".dshAnnoTip");')
+        hover(segments[-1])
+        time.sleep(0.4)
+        second_tip = record_extra('43-multiseg-tip-second', 'tipGeometry',
+                                  tip_geometry(multi['cluster']))
+        assert second_tip['tips'] == 1 and second_tip['sameTip'], second_tip
+        assert second_tip['tip'] == expected_tip, second_tip
+        geom2 = second_tip['tipGeometry']
+        assert geom2['tip'] and geom2['above'], geom2
+        assert abs(geom2['tipRect']['top'] - geom['tipRect']['top']) <= 1, (geom, geom2)
+        assert abs(geom2['tipRect']['left'] - geom['tipRect']['left']) <= 1, (geom, geom2)
+        assert geom2['centerError'] < 8, geom2
+        assert not geom2['intersectsComposer'] and geom2['inViewport'], geom2
+        move_away()
+
+        # --- M. Dispose removes overlays/listeners and leaves no network errors. ---
         move_away()
         driver.find_element(By.ID, 'dispose').click()
-        disposed = observe('41-disposed')
+        disposed = observe('44-disposed')
         assert disposed['fixture']['disposed'], disposed
         assert disposed['dock'] == [] and disposed['reader'] == 0, disposed
         assert disposed['fixture']['errors'] == [], disposed['fixture']['errors']

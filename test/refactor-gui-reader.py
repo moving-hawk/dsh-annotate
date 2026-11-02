@@ -7,8 +7,9 @@ from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.common.exceptions import TimeoutException
 import json
+import re
 
-OBSERVE='''return {fixture:window.fixtureEvidence,body:document.body.innerText,reader:document.querySelector('[data-dsh-anno-reader]')?.getAttribute('data-dsh-anno-reader'),katex:document.querySelectorAll('.dshAnnoReader .katex').length,code:document.querySelector('.dshAnnoReader pre code')?.textContent,font:document.querySelector('.dshAnnoReader pre')&&getComputedStyle(document.querySelector('.dshAnnoReader pre')).fontFamily,fontSize:document.querySelector('.dshAnnoReader pre')&&getComputedStyle(document.querySelector('.dshAnnoReader pre')).fontSize,codeToken:getComputedStyle(document.body).getPropertyValue('--dsw-font-markdown-code-block'),background:document.querySelector('.dshAnnoReader .md-code-block')&&getComputedStyle(document.querySelector('.dshAnnoReader .md-code-block')).backgroundColor,highlights:Array.from(CSS.highlights.get('dsh-annotate-reader')||[]).map(r=>({text:r.toString(),collapsed:r.collapsed,connected:r.startContainer.isConnected,source:r.startContainer.parentElement.closest('[data-dsh-anno-reader-source]')?.getAttribute('data-dsh-anno-reader-source')})),bounds:document.querySelector('.dshAnnoReader')?.getBoundingClientRect().toJSON(),viewportHeight:innerHeight,composer:(()=>{const r=document.querySelector('[data-composer-seat]')?.getBoundingClientRect();return r?{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}:null;})(),overlapsComposer:(()=>{const r=document.querySelector('.dshAnnoReader')?.getBoundingClientRect();const c=document.querySelector('[data-composer-seat]')?.getBoundingClientRect();return !!(r&&c&&r.left<c.right&&r.right>c.left&&r.top<c.bottom&&r.bottom>c.top);})(),resources:performance.getEntriesByType('resource').map(x=>x.name.startsWith('data:')?'data:local-inline-resource':x.name)};'''
+OBSERVE='''return {fixture:window.fixtureEvidence,body:document.body.innerText,reader:document.querySelector('[data-dsh-anno-reader]')?.getAttribute('data-dsh-anno-reader'),highlightStyle:(()=>{try{const cs=getComputedStyle(document.body,'::highlight(dsh-annotate-reader)');return {textDecorationColor:cs.textDecorationColor,textDecorationLine:cs.textDecorationLine,textDecorationStyle:cs.textDecorationStyle,backgroundColor:cs.backgroundColor,backgroundImage:cs.backgroundImage};}catch(e){return {error:String(e)};}})(),readerStyle:document.querySelector('style[data-dsh-annotate="reader-style"]')?.textContent||'',katex:document.querySelectorAll('.dshAnnoReader .katex').length,code:document.querySelector('.dshAnnoReader pre code')?.textContent,font:document.querySelector('.dshAnnoReader pre')&&getComputedStyle(document.querySelector('.dshAnnoReader pre')).fontFamily,fontSize:document.querySelector('.dshAnnoReader pre')&&getComputedStyle(document.querySelector('.dshAnnoReader pre')).fontSize,codeToken:getComputedStyle(document.body).getPropertyValue('--dsw-font-markdown-code-block'),background:document.querySelector('.dshAnnoReader .md-code-block')&&getComputedStyle(document.querySelector('.dshAnnoReader .md-code-block')).backgroundColor,highlights:Array.from(CSS.highlights.get('dsh-annotate-reader')||[]).map(r=>({text:r.toString(),collapsed:r.collapsed,connected:r.startContainer.isConnected,source:r.startContainer.parentElement.closest('[data-dsh-anno-reader-source]')?.getAttribute('data-dsh-anno-reader-source')})),bounds:document.querySelector('.dshAnnoReader')?.getBoundingClientRect().toJSON(),viewportHeight:innerHeight,composer:(()=>{const r=document.querySelector('[data-composer-seat]')?.getBoundingClientRect();return r?{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}:null;})(),overlapsComposer:(()=>{const r=document.querySelector('.dshAnnoReader')?.getBoundingClientRect();const c=document.querySelector('[data-composer-seat]')?.getBoundingClientRect();return !!(r&&c&&r.left<c.right&&r.right>c.left&&r.top<c.bottom&&r.bottom>c.top);})(),resources:performance.getEntriesByType('resource').map(x=>x.name.startsWith('data:')?'data:local-inline-resource':x.name)};'''
 
 # The reader fixture HTML is shared/read-only for this task, so the sidebar mode
 # ("opts.container = panel, horizontal centering, vertical row follow, composer
@@ -43,6 +44,24 @@ with firefox('reader') as driver:
         wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'.dshAnnoReader .katex'))==2)
         prose=observe('01-prose')
         assert prose['bounds']['width']==640 and prose['bounds']['height']<=prose['viewportHeight']*0.3+1,prose
+        match=re.search(r'::highlight\(dsh-annotate-reader\)\{([^}]*)\}',prose['readerStyle'])
+        assert match,prose['readerStyle']
+        rule=match.group(1)
+        assert 'text-decoration-line:underline' in rule,rule
+        assert 'text-decoration-style:dashed' in rule,rule
+        assert 'background:transparent' in rule,rule
+        assert not re.search(r'background(?:-color)?\s*:\s*(?!transparent)',rule),rule
+        assert 'text-decoration-color:var(--dsw-alias-state-business-primary' in rule,rule
+        assert '85%' not in rule and 'color-mix' not in rule,rule
+        hs=prose['highlightStyle']
+        assert 'error' not in hs,hs
+        m=re.match(r'rgba?\((\d+),\s*(\d+),\s*(\d+)',hs['textDecorationColor'])
+        assert m,hs['textDecorationColor']
+        red,green,blue=(int(v) for v in m.groups())
+        assert blue>red and blue>green,(red,green,blue,hs['textDecorationColor'])
+        assert 'underline' in hs['textDecorationLine'],hs
+        assert 'dashed' in hs['textDecorationStyle'],hs
+        assert hs['backgroundColor'] in ('rgba(0, 0, 0, 0)','transparent') and hs['backgroundImage']=='none',hs
         assert not prose['overlapsComposer'],prose
         assert prose['composer'] and prose['bounds']['top']>=8,prose
         assert not any(t in prose['body'] for t in ('REASONING_MUST','RUNNING_MUST','USER_MUST')),prose

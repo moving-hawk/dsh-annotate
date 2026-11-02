@@ -7,7 +7,7 @@ var OWN_CLASS = 'dshAnnoOwn';
 var ROW_SELECTOR = '[data-chat-flow-kind="assistant"][data-chat-node-key],' +
     '[data-chat-flow-kind="assistant-step"][data-chat-node-key]';
 var USER_ROW_SELECTOR = '[data-chat-flow-kind="user"]';
-var PLUGIN_VERSION = '0.16.3';
+var PLUGIN_VERSION = '0.16.6';
 var HISTORY_ID = 'dsh-annotate/history';
 var HISTORY_KIND = 'dsh-annotate-history';
 

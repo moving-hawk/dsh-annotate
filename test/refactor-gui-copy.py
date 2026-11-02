@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trusted Ctrl+C plus native Ctrl+V for v0.16.3's DOM -> Markdown projection.
+"""Trusted Ctrl+C plus native Ctrl+V for v0.16.6's DOM -> Markdown projection.
 
 Covers the existing formula/code selection contract plus the new Markdown
 serializer: **bold**, *italic*, ~~strike~~, inline code, links, heading/list/

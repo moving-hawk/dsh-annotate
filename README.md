@@ -1,4 +1,4 @@
-# dsh-annotate · v0.16.3
+# dsh-annotate · v0.16.6
 
 在 DSH Web 助手正文上追问、记私人笔记，或把局部选区按 Markdown 复制。原文保留标记；引用可回到原文，右键可并排阅读原始 Markdown 正文。
 
@@ -91,8 +91,8 @@ comment 的终止判据是：**行尾两个连续空格**、下一个 `!n-m!` �
 - 单击未发送追问的原文标记/下划线会提示「在输入框输入 !n-m!」；提示气泡贴在点击的标记旁（上方优先、下方兜底），保持在视口内且不遮挡输入框，滚动/窗口变化时跟随。其它通用提示仍底部居中，同样避开输入框。
 - 原文标记/下划线右键：查看该处历史（同簇列表可切换；未发送追问与笔记可在此删除）。
 - 双击原文下划线删除该处的笔记或未发送追问；该处只有已发送追问时不删除，只提示。同一处有多条批注时优先删当前可见的那条，无法确定时提示去侧栏处理。删除后编号与草稿 token 自动重排。
-- 悬停原文标记只显示该记录自己的文字：笔记正文，或已发送追问的 comment；不再重复整条提问。
-- Reader 复用官方 `MarkdownText`；只取公开 snapshot 的助手 `text` blocks，不取 reasoning、运行中内容、用户节点或渲染后的 `textContent`。
+- 悬停原文标记只显示该记录自己的文字：笔记正文，或已发送追问的 comment；不再重复整条提问。一条标注即使被行内代码/链接/公式/强调拆成多段下划线，也只显示一个浮窗；浮窗按整段标注的包围盒上方居中，指针在各段之间移动不重建、不闪烁，上方放不下时翻到下方，并始终保持在视口内、不遮挡输入框。
+- Reader 复用官方 `MarkdownText`；只取公开 snapshot 的助手 `text` blocks，不取 reasoning、运行中内容、用户节点或渲染后的 `textContent`。预览中的高亮是主题业务蓝（`--dsw-alias-state-business-primary`，浅色 #7aaaff / 深色 #4176e6，跟随主题）的虚线下划线：1.5px、下移 2px，无背景填充；仍用 CSS Highlight 绘制，不向官方 DOM 注入 `<mark>`。原文标记、上标、引用 tag 等其他强调色未改。
 - 正文预览宽度上限 640px（同时不超过视口宽-16），高度上限 30vh 且不超过可用空间；打开时围绕原文按「右→左→下→上」选第一个完整可见、且不与输入框相交的位置，都放不下时收到输入框上方安全区并可能缩小；拖动、重开、窗口变化后都不遮输入框。
 - 侧栏预览以侧栏面板为边界：首次打开水平居中、垂直跟随条目（放不下翻到条目上方或钳在面板内），高度上限 30vh 且不超过面板高-16，不受输入框限制。拖动位置按「会话+来源」记住，重开时沿用并重新钳制。
 - 移出不关闭；`Esc`、再次右键同一来源或浮窗内右键关闭。
@@ -112,15 +112,42 @@ npm test        # 只跑 Node 测试
 
 ## 安装：仅用户手动执行
 
-本轮未安装、切换全局插件或修改生产 profile。先审查 [安装脚本](<install.sh>) 与 [bundle 选择脚本](<scripts/select-bundle.mjs>)，确定目标 profile 与旧插件冲突后，再由用户执行：
+本轮未安装、切换全局插件或修改生产 profile。安装/卸载自 v0.16.6 起是跨平台 Node 脚本（Node ≥22、零依赖，Windows 无需 Git Bash/WSL）：先审查 [安装脚本](<scripts/install.mjs>)、[卸载脚本](<scripts/uninstall.mjs>) 与 [bundle 选择脚本](<scripts/select-bundle.mjs>)，确认目标 profile 与旧插件无冲突后再执行。默认 profile 为 `web`，`DSH_HOME` 默认 `~/.dsh`。
+
+**macOS / Linux（bash）**
 
 ```bash
+npm run build && npm run check
+npm run install:plugin -- --profile YOUR_PROFILE   # 或：./install.sh --profile YOUR_PROFILE
+npm run uninstall:plugin -- --profile YOUR_PROFILE # 或：./uninstall.sh --profile YOUR_PROFILE
+```
+
+`install.sh` / `uninstall.sh` 只是 `exec node scripts/*.mjs "$@"` 的 bash 薄封装，仅在 bash 环境可用。
+
+**Windows PowerShell**
+
+```powershell
 npm run build
 npm run check
-DSH_PROFILE=YOUR_CHOSEN_PROFILE ./install.sh
-# 卸载也应显式指定同一个目标：
-DSH_PROFILE=YOUR_CHOSEN_PROFILE ./uninstall.sh
+# dsh 不在 PATH 时，先指向真实可执行文件（dsh.cmd / dsh.exe / dsh.bat）：
+$env:DSH_BIN = "C:\path\to\dsh.cmd"
+npm run install:plugin -- --profile web
+# 等价写法：
+node scripts\install.mjs --profile web
+npm run uninstall:plugin -- --profile web
 ```
+
+**Windows cmd**
+
+```bat
+npm run build
+npm run check
+node scripts\install.mjs --profile web
+rem 或先设环境变量（引号可避免行尾空格并入变量值）：
+set "DSH_PROFILE=web" && node scripts\install.mjs
+```
+
+profile 优先级：`--profile <名称>` / `--profile=<名称>` → `DSH_PROFILE` → 默认 `web`。脚本用 `DSH_BIN` 或在 PATH 上查找 `dsh`（Windows 依次识别 `.exe`/`.cmd`/`.bat`）；失败时会提示检查 PATH / `DSH_HOME` / `DSH_PROFILE` / `DSH_BIN`，并打印当前 `DSH_HOME`。卸载会先从 profile manifest 取消 bundle，再尽力执行 `dsh plugin remove`；浏览器 localStorage 里的批注记录不会被删除。
 
 安装会写目标 profile，不能视为隔离测试。客户端改动需要宿主重新获取生成 bundle；宿主提示词改动需要重新装载插件。仅有 HMR 接收端并不保证源码自动更新；未经确认同 checkout 的 Web 构建 watcher，不承诺免刷新。
 

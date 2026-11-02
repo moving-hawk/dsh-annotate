@@ -10,7 +10,7 @@ function createApp(ctx) {
     bar: null,
     barPayload: null,
     tip: null,
-    tipTarget: null,
+    tipKey: '',
     tipId: null,
     tipHideTimer: 0,
     chooser: null,
@@ -684,15 +684,85 @@ function createApp(ctx) {
     }
     if (state.tip && state.tip.parentNode) state.tip.parentNode.removeChild(state.tip);
     state.tip = null;
-    state.tipTarget = null;
+    state.tipKey = '';
     state.tipId = null;
   }
 
+  // One annotation can be drawn as several underline segments (inline code,
+  // links, TeX, emphasis split the DOM). The hover bubble belongs to the whole
+  // range, so its identity is the decoration's cluster key, never one segment.
+  function tipKeyOf(mark) {
+    if (!mark || !mark.getAttribute) return '';
+    return mark.getAttribute('data-dsh-anno-cluster') ||
+        mark.getAttribute('data-dsh-anno-tags') || '';
+  }
+
+  function tipMarksFor(key) {
+    var out = [];
+    if (!key) return out;
+    var marks = document.querySelectorAll('.dshAnnoMark');
+    for (var i = 0; i < marks.length; i++) {
+      var markKey = tipKeyOf(marks[i]);
+      if (markKey === key) out.push(marks[i]);
+    }
+    return out;
+  }
+
+  // Bounding box of every segment of one annotation (a multi-line range spans
+  // lines; the union is what the bubble centres on).
+  function tipUnion(marks) {
+    var union = null;
+    for (var i = 0; i < marks.length; i++) {
+      var rect = marks[i].getBoundingClientRect();
+      if (!rect || (!rect.width && !rect.height)) continue;
+      if (!union) {
+        union = {left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom};
+      } else {
+        union.left = Math.min(union.left, rect.left);
+        union.top = Math.min(union.top, rect.top);
+        union.right = Math.max(union.right, rect.right);
+        union.bottom = Math.max(union.bottom, rect.bottom);
+      }
+    }
+    if (!union) return null;
+    union.width = union.right - union.left;
+    union.height = union.bottom - union.top;
+    return union;
+  }
+
+  function placeTip(tip, union) {
+    var margin = 8;
+    var width = tip.offsetWidth, height = tip.offsetHeight;
+    var viewportWidth = window.innerWidth, viewportHeight = window.innerHeight;
+    var left = Math.round(union.left + union.width / 2 - width / 2);
+    left = Math.max(margin, Math.min(left, viewportWidth - margin - width));
+    // Above the whole range first; below it only when there is no room left.
+    var top = Math.round(union.top - margin - height);
+    if (top < margin) top = Math.round(union.bottom + margin);
+    var seat = composerSeatRect();
+    if (seat && top + height > seat.top - margin && top < seat.bottom + margin)
+      top = Math.round(seat.top - margin - height);
+    top = Math.max(margin, Math.min(top, viewportHeight - margin - height));
+    if (seat && top + height > seat.top - margin && top < seat.bottom + margin)
+      top = Math.max(margin, Math.min(top, seat.top - margin - height));
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+
   function showTip(target) {
+    var key = tipKeyOf(target);
+    // Another segment of the annotation already on screen: keep it, do not
+    // rebuild (the pointer may cross several segments without a gap).
+    if (key && state.tip && state.tipKey === key) {
+      if (state.tipHideTimer) {
+        window.clearTimeout(state.tipHideTimer);
+        state.tipHideTimer = 0;
+      }
+      return;
+    }
     var ids =
         (target.getAttribute('data-dsh-anno-tags') || target.getAttribute('data-dsh-anno-tag') ||
          '').split(/\s+/);
-    if (state.tipTarget === target) return;
     hideTip();
     var tip = document.createElement('div');
     tip.className = 'dshAnnoTip is-note';
@@ -723,12 +793,10 @@ function createApp(ctx) {
     });
     if (!tip.childNodes.length) return;
     document.body.appendChild(tip);
-    var rect = target.getBoundingClientRect();
-    tip.style.left =
-        Math.max(8, Math.min(rect.left, window.innerWidth - tip.offsetWidth - 8)) + 'px';
-    tip.style.top = Math.max(8, rect.top - tip.offsetHeight - 8) + 'px';
+    var union = tipUnion(tipMarksFor(key)) || target.getBoundingClientRect();
+    placeTip(tip, union);
     state.tip = tip;
-    state.tipTarget = target;
+    state.tipKey = key;
   }
 
   function hideTipSoon() {
@@ -907,17 +975,27 @@ function createApp(ctx) {
       hideTipSoon();
       return;
     }
-    if (state.tipTarget === mark) return;
-    showTip(mark, true);
+    var key = tipKeyOf(mark);
+    if (key && state.tip && state.tipKey === key) {
+      // Same annotation, another underline segment: only cancel a pending hide.
+      if (state.tipHideTimer) {
+        window.clearTimeout(state.tipHideTimer);
+        state.tipHideTimer = 0;
+      }
+      return;
+    }
+    showTip(mark);
   }
 
   function onMouseOut(event) {
     var mark = event.target && event.target.closest ? event.target.closest('.dshAnnoMark') : null;
     if (!mark) return;
     var related = event.relatedTarget;
-    if (related && related.nodeType === 1 && related.closest && related.closest('.dshAnnoMark'))
-      return;
-    if (state.tipTarget === mark) hideTipSoon();
+    var relatedMark = related && related.nodeType === 1 && related.closest ?
+        related.closest('.dshAnnoMark') : null;
+    // Moving between segments of the same range keeps the bubble up.
+    if (relatedMark && tipKeyOf(relatedMark) === tipKeyOf(mark)) return;
+    if (state.tip && state.tipKey === tipKeyOf(mark)) hideTipSoon();
   }
 
   // ---------- jump ----------

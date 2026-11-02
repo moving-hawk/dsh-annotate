@@ -1,4 +1,4 @@
-# dsh-annotate 重构设计 · v0.16.3
+# dsh-annotate 重构设计 · v0.16.6
 
 本文件描述当前实现，替代旧版本逐节叠加的设计稿；操作说明见 [README](<README.md>)，验证状态见 [SUMMARY](<SUMMARY.md>)。
 
@@ -17,6 +17,8 @@
 | [client](<src/client.js>) | loader 导出与 apply/dispose 接线 |
 
 宿主半侧 [入口](<index.mjs>) 仅注册静态引用提示词，不把私人笔记上传或写入宿主会话。
+
+**安装/卸载工具**：`scripts/build.mjs` 只负责生成 bundle；安装与卸载由 `scripts/install.mjs` / `scripts/uninstall.mjs` 完成（纯 Node ≥22、零依赖，既可 `import` 也可直接运行 CLI）。`install.mjs` 解析 profile（`--profile <p>` / `--profile=<p>` / `DSH_PROFILE` / 默认 `web`），通过 `DSH_BIN` 或 PATH 定位 `dsh`（Windows 识别 `.exe/.cmd/.bat`），执行 `dsh plugin --profile <p> add link:<checkout>`，再调用 `selectBundle()` 把 `dsh-annotate` 写入 `<DSH_HOME>/profiles/<p>/package.json` 的 `dsh.profile.bundles`。`uninstall.mjs` 先取消 bundle（profile manifest 缺失时直接报错），再 best-effort 执行 `dsh plugin remove dsh-annotate`。`select-bundle.mjs` 导出 `profileManifestPath` / `selectBundle`，直接运行时保留 `node scripts/select-bundle.mjs <profile> [--remove]` CLI。`install.sh` / `uninstall.sh` 是 `exec node ... "$@"` 的 bash 薄封装；`package.json` 暴露 `install:plugin` / `uninstall:plugin`。参数默认按数组传递；只有 Windows `.cmd/.bat` shim 经 cmd.exe，并对引号与 `%` 做显式校验，因此 Windows 不需要 Git Bash/WSL。
 
 ## 2. 记录、存储与兼容
 
@@ -122,6 +124,8 @@
 
 跳转：编号标签 → `jumpTo`，找不到时就地展开步骤、点「加载更早」、滚到顶等最多 8 次重试，仍失败则 toast 出 `locationText`。原文上标左键跳最近的消息引用；没有消息引用时，笔记打开编辑，追问提示「在输入框输入 !n-m!」。右键上标/下划线按 cluster 打开历史列表（可切换、可删除未发送与笔记）；右键消息引用、草稿 chip 打开 reader。悬停标记只显示该记录自己的文字（笔记正文或已发送追问的 comment），不重复整条用户消息。
 
+悬停浮窗按标注范围合并：一条标注被行内代码/链接/公式/强调拆成多段 `span.dshAnnoMark` 时，浮窗身份取 `data-dsh-anno-cluster`（缺失时取 tags），只创建一个浮窗，位置在全部段落的包围盒上方居中；指针在同一 key 的各段间移动只取消隐藏计时器，不重建、不闪烁；上方放不下翻到下方；横向钳在视口内，纵向避开 `[data-composer-seat]`。下划线本身仍按段绘制，不合并 DOM。
+
 双击下划线删除：候选为该处 note 与未发送 question；优先删除 `data-dsh-anno-id` 指向的可见记录，唯一候选时直接删除；多个候选且可见记录不在其中时 toast「该处有多个批注，请在侧栏删除」；只有已发送 question 时 toast「已发送追问不能双击删除」，不删除任何记录。删除复用 `deleteAnno`，编号与草稿 token 一并重排。
 
 提示气泡：`toast(message, anchorEl, anchorRect)` 在带触发元素时贴在其旁边——优先上方，其次下方，要求完整在视口内且与 `[data-composer-seat]` 不相交；两侧都被挡住时停在输入框上方；横向以锚点中点居中并钳在视口内。滚动、resize、tick 都会重新定位；`pointer-events:none`，不拦截下层标记的 hover/点击。无锚点的通用提示仍底部居中，底边取 `min(innerHeight-96, composer.top-12)`，最后再强制不遮输入框。气泡 2600ms 后自动消失；调用方可在元素被移除后传 `anchorRect` 固定位置（如删除 chip 的提示）。
@@ -171,7 +175,7 @@ Web·Linux 只接受 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，且 `Ctrl+/` �
 1. 仅接受助手节点、settled 正文 `kind:'text'` blocks；排除 reasoning、user 与 running。
 2. 必须包含被引用的原 source key；原文未加载/删除时显示不可用，不从旧 DOM 文本猜测 Markdown。
 3. 共享官方 React、`react-dom/client.createRoot` 与 `MarkdownText`；原始 Markdown 作为 props 原样传入，KaTeX/code 由官方实现处理。
-4. 在独立 source wrapper 内使用相同 canonical map 定位（`exact`），并以 CSS Highlight 绘制，不往官方 React 树中塞 `<mark>`。
+4. 在独立 source wrapper 内使用相同 canonical map 定位（`exact`），并以 CSS Highlight 绘制主题业务蓝的虚线下划线（`text-decoration-color:var(--dsw-alias-state-business-primary,#5686fe)`；浅色 #7aaaff / 深色 #4176e6；`1.5px`、`text-underline-offset:2px`），无背景填充；不往官方 React 树中塞 `<mark>`。原文标记、上标、引用 tag 等其他强调色仍用插件 accent 色，未改。
 5. 真实 Shiki 会异步替换文本 DOM。仅观察当前 source 的文本/子树变化，rAF 去抖重建 Range，不反复抢滚动位置。
 
 几何与定位：

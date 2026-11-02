@@ -68,7 +68,14 @@ function createAnnotationReader(options) {
       '.dshAnnoReaderBody .md-code-block pre{white-space:pre;word-break:normal;overflow-wrap:normal;}',
       '.dshAnnoReaderBody code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);}',
       '.dshAnnoReaderBody [data-dsh-anno-reader-source]+[data-dsh-anno-reader-source]{margin-top:1em;}',
-      '::highlight(dsh-annotate-reader){background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2d99ff) 28%,transparent);color:inherit;}'
+      // Reader highlight mirrors the in-message mark's dashed underline, but uses
+      // the business-blue token on purpose: --dsw-alias-brand-primary is a neutral
+      // blue-grey in DSH themes and reads as black. CSS Highlight supports the
+      // longhand text-decoration properties, so inline math/code is underlined
+      // without touching the DOM.
+      '::highlight(dsh-annotate-reader){text-decoration-line:underline;text-decoration-style:dashed;',
+      'text-decoration-color:var(--dsw-alias-state-business-primary,#5686fe);',
+      'text-decoration-thickness:1.5px;text-underline-offset:2px;background:transparent;color:inherit;}'
     ].join("");
     doc.head.appendChild(style);
   }
