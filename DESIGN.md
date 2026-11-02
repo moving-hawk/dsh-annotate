@@ -1,4 +1,4 @@
-# dsh-annotate 重构设计 · v0.16.6
+# dsh-annotate 重构设计 · v0.16.7
 
 本文件描述当前实现，替代旧版本逐节叠加的设计稿；操作说明见 [README](<README.md>)，验证状态见 [SUMMARY](<SUMMARY.md>)。
 
@@ -127,6 +127,15 @@
 悬停浮窗按标注范围合并：一条标注被行内代码/链接/公式/强调拆成多段 `span.dshAnnoMark` 时，浮窗身份取 `data-dsh-anno-cluster`（缺失时取 tags），只创建一个浮窗，位置在全部段落的包围盒上方居中；指针在同一 key 的各段间移动只取消隐藏计时器，不重建、不闪烁；上方放不下翻到下方；横向钳在视口内，纵向避开 `[data-composer-seat]`。下划线本身仍按段绘制，不合并 DOM。
 
 双击下划线删除：候选为该处 note 与未发送 question；优先删除 `data-dsh-anno-id` 指向的可见记录，唯一候选时直接删除；多个候选且可见记录不在其中时 toast「该处有多个批注，请在侧栏删除」；只有已发送 question 时 toast「已发送追问不能双击删除」，不删除任何记录。删除复用 `deleteAnno`，编号与草稿 token 一并重排。
+
+reply tag 自愈：宿主在回答 settle 时用 memo 重提交 Markdown 子树，可能把已渲染的 `span.dshAnnoReplyTag` 冲掉，且不留下被判定为外部变更的 mutation。为此增加四层兜底：
+
+- `mergeSplitTokens` 只在同一父级的相邻文本节点之间、且确有 `!n-m!` 真正跨节点时才合并这些节点（渲染文本不变）；不跨内联元素边界合并。
+- `decorateAll` 的跳过判定加入 `hasUntaggedReply()`：行内仍有已知追问的字面 token、却没有对应 reply span 时，即使 stamp 相同也强制重装饰。
+- `tick`（900ms）调用 `maintainAssistantRows()`，只检查最近 3 个助手行；settle 转变、digest 变化（`data-dsh-anno-digest` 与当前 `textDigest(textContent)` 比较）或仍有无标签 token 时，丢弃 stamp 并调度一次重装饰。
+- 每 5 个 tick（约 4.5s）无条件 `scheduleDecorate()` 作为安全网；`data-dsh-anno-stamp` 继续承担普通去抖，digest 让周期检查不必解析 stamp 字符串。
+
+未覆盖：token 被拆到不同内联元素（如 `<strong>!2</strong>-1!`）时，相邻文本节点合并不了，可能仍需刷新页面。
 
 提示气泡：`toast(message, anchorEl, anchorRect)` 在带触发元素时贴在其旁边——优先上方，其次下方，要求完整在视口内且与 `[data-composer-seat]` 不相交；两侧都被挡住时停在输入框上方；横向以锚点中点居中并钳在视口内。滚动、resize、tick 都会重新定位；`pointer-events:none`，不拦截下层标记的 hover/点击。无锚点的通用提示仍底部居中，底边取 `min(innerHeight-96, composer.top-12)`，最后再强制不遮输入框。气泡 2600ms 后自动消失；调用方可在元素被移除后传 `anchorRect` 固定位置（如删除 chip 的提示）。
 

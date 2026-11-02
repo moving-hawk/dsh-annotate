@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.16.6 plugin black-box actions in a synthetic host; no real DSH sessions.
+"""v0.16.7 plugin black-box actions in a synthetic host; no real DSH sessions.
 
 The interaction contract plus reader, anchored-toast and union-tip geometry: creating a
 question is silent, sidebar right-click previews the source instead of opening a
@@ -20,6 +20,36 @@ import time
 
 mode = 'native' if '--native' in sys.argv else 'fallback'
 observations = []
+
+# v0.16.7 reply-tag self-heal: restore a rendered tag as two adjacent text
+# nodes, or as one solid literal token, exactly like a host re-commit would.
+SPLIT_WIPE = """
+const row = document.querySelector(arguments[0]);
+const id = arguments[1];
+const tag = row && row.querySelector('span.dshAnnoReplyTag[data-dsh-anno-reply="' + id + '"]');
+if (!tag) return {ok:false, reason:'no reply tag'};
+const whole = '!' + id + '!';
+const cut = Math.max(1, Math.ceil(whole.length / 2));
+const left = document.createTextNode(whole.slice(0, cut));
+const right = document.createTextNode(whole.slice(cut));
+const parent = tag.parentNode;
+parent.insertBefore(left, tag);
+parent.insertBefore(right, tag);
+parent.removeChild(tag);
+return {ok:true, text:row.textContent,
+        tags:row.querySelectorAll('.dshAnnoReplyTag').length,
+        nodes:[...parent.childNodes].filter(n=>n.nodeType===3).map(n=>n.nodeValue)};
+"""
+
+SOLID_WIPE = """
+const row = document.querySelector(arguments[0]);
+const id = arguments[1];
+const tag = row && row.querySelector('span.dshAnnoReplyTag[data-dsh-anno-reply="' + id + '"]');
+if (!tag) return {ok:false, reason:'no reply tag'};
+tag.replaceWith(document.createTextNode('!' + id + '!'));
+return {ok:true, text:row.textContent,
+        tags:row.querySelectorAll('.dshAnnoReplyTag').length};
+"""
 
 with firefox('app-' + mode) as driver:
     wait = WebDriverWait(driver, 20)
@@ -217,6 +247,36 @@ return {tip:true,text:t.innerText,marks:marks.length,
         save_observations()
         return data
 
+    def tag_count(row_selector, anno_id):
+        return driver.execute_script(
+            '''const row=document.querySelector(arguments[0]);
+if(!row) return 0;
+return [...row.querySelectorAll('span.dshAnnoReplyTag')]
+  .filter(t=>t.getAttribute('data-dsh-anno-reply')===arguments[1]).length;''',
+            row_selector, anno_id)
+
+    def heal_state(row_selector, anno_id):
+        return driver.execute_script(
+            '''const row=document.querySelector(arguments[0]);
+if(!row) return null;
+const tags=[...row.querySelectorAll('span.dshAnnoReplyTag')];
+return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===arguments[1]).length,
+  tags:tags.map(t=>t.getAttribute('data-dsh-anno-reply')),
+  text:row.textContent,
+  streaming:!!(row.hasAttribute('data-streaming')||row.querySelector('[data-streaming]')),
+  tagText:tags.length?tags[0].textContent:null};''',
+            row_selector, anno_id)
+
+    def wait_for_tag(row_selector, anno_id, timeout):
+        WebDriverWait(driver, timeout).until(
+            lambda d: tag_count(row_selector, anno_id) == 1)
+
+    def split_wipe(row_selector, anno_id):
+        return driver.execute_script(SPLIT_WIPE, row_selector, anno_id)
+
+    def solid_wipe(row_selector, anno_id):
+        return driver.execute_script(SOLID_WIPE, row_selector, anno_id)
+
     def create_question(start=0, end=5, name=None, selector='#source-1 p'):
         before = {i['id'] for i in items()}
         select_for_toolbar(selector, start, end)
@@ -298,7 +358,7 @@ return {tip:true,text:t.innerText,marks:marks.length,
             ('READY', 'FAILED')))
         ready = observe('00-ready')
         assert 'READY' in ready['body'], ready['body']
-        assert ready['version'] == '0.16.6', ready['version']
+        assert ready['version'] == '0.16.7', ready['version']
         assert ready['fixture']['errors'] == [], ready['fixture']['errors']
         assert ready['fixture']['shortcut']['registered'] == 1, ready['fixture']['shortcut']
         assert ready['fixture']['shortcut']['deps'] == [['shortcuts']], ready['fixture']['shortcut']
@@ -734,10 +794,113 @@ return {tip:true,text:t.innerText,marks:marks.length,
         assert not geom2['intersectsComposer'] and geom2['inViewport'], geom2
         move_away()
 
-        # --- M. Dispose removes overlays/listeners and leaves no network errors. ---
+        # --- M. v0.16.7 reply-tag self-heal (lost in an assistant row). ---
+        reply_id = solo['id']
+        driver.execute_script(
+            'const row=document.querySelector("#reply-2");'
+            'row.textContent=arguments[0];', 'HEAL_TEXT !' + reply_id + '! tail')
+        wait_for_tag('#reply-2', reply_id, 8)
+        baseline = record_extra('44-reply-tag-baseline', 'heal',
+                                heal_state('#reply-2', reply_id))
+        assert baseline['heal']['tagCount'] == 1, baseline
+
+        # A. The host restores the token as two adjacent text nodes (`!5` + `-1!`).
+        lost = split_wipe('#reply-2', reply_id)
+        assert lost['ok'] and lost['tags'] == 0, lost
+        broken = record_extra('45-split-wipe', 'heal',
+                              heal_state('#reply-2', reply_id))
+        assert broken['heal']['tagCount'] == 0, broken
+        split_started = time.monotonic()
+        wait_for_tag('#reply-2', reply_id, 1.5)
+        split_elapsed = time.monotonic() - split_started
+        split_healed = record_extra('46-split-healed', 'heal',
+                                    heal_state('#reply-2', reply_id))
+        split_healed['splitSeconds'] = round(split_elapsed, 3)
+        save_observations()
+        assert split_elapsed <= 1.5, split_elapsed
+        assert split_healed['heal']['tagCount'] == 1, split_healed
+        assert '!' not in split_healed['heal']['text'], split_healed
+        restored = driver.find_element(
+            By.CSS_SELECTOR,
+            '#reply-2 span.dshAnnoReplyTag[data-dsh-anno-reply="' + reply_id + '"]')
+        driver.execute_script('arguments[0].scrollIntoView({block:"center"});', restored)
+        time.sleep(0.15)
+        restored = driver.find_element(
+            By.CSS_SELECTOR,
+            '#reply-2 span.dshAnnoReplyTag[data-dsh-anno-reply="' + reply_id + '"]')
+        ActionChains(driver).click(restored).perform()
+        wait.until(lambda d: len(d.find_elements(
+            By.CSS_SELECTOR, '#source-1 .dshAnnoFlash')) > 0)
+        assert tag_count('#reply-2', reply_id) == 1
+
+        # B. Streaming -> settled transition, with the tag silently lost.
+        driver.execute_script(
+            'document.querySelector("#reply-2").setAttribute("data-streaming", "");')
+        wait.until(lambda d: d.execute_script(
+            'return !!document.querySelector("#reply-2[data-streaming]");'))
+        time.sleep(0.4)
+        streaming_on = heal_state('#reply-2', reply_id)
+        assert streaming_on['streaming'] and streaming_on['tagCount'] == 1, streaming_on
+        driver.execute_script(
+            'document.querySelector("#reply-2").removeAttribute("data-streaming");')
+        settled = solid_wipe('#reply-2', reply_id)
+        assert settled['ok'] and settled['tags'] == 0, settled
+        settle_wiped = record_extra('47-settle-wipe', 'heal',
+                                    heal_state('#reply-2', reply_id))
+        assert settle_wiped['heal']['tagCount'] == 0, settle_wiped
+        settle_started = time.monotonic()
+        wait_for_tag('#reply-2', reply_id, 1.5)
+        settle_elapsed = time.monotonic() - settle_started
+        settle_healed = record_extra('48-settle-healed', 'heal',
+                                     heal_state('#reply-2', reply_id))
+        settle_healed['settleSeconds'] = round(settle_elapsed, 3)
+        save_observations()
+        assert settle_elapsed <= 1.5, settle_elapsed
+        assert settle_healed['heal']['tagCount'] == 1, settle_healed
+        assert not settle_healed['heal']['streaming'], settle_healed
+
+        # C. No observer-visible mutation: only characterData inside our own span.
+        driver.execute_script('''
+const transcript = document.getElementById('transcript');
+for (let i = 0; i < 3; i++) {
+  const row = document.createElement('div');
+  row.dataset.chatFlowKind = 'assistant-step';
+  row.dataset.chatNodeKey = 'heal-extra-' + i;
+  row.dataset.chatTurn = '9';
+  row.textContent = 'HEAL_EXTRA_' + i + ' plain text';
+  transcript.append(row);
+}''')
+        wait.until(lambda d: d.execute_script(
+            'return [...document.querySelectorAll("#transcript [data-chat-node-key]")]'
+            '.filter(r=>r.getAttribute("data-chat-node-key").startsWith("heal-extra-"))'
+            '.every(r=>r.hasAttribute("data-dsh-anno-stamp"));'))
+        time.sleep(0.8)
+        driver.execute_script(
+            'const tag=document.querySelector("#reply-2 span.dshAnnoReplyTag");'
+            'if (tag && tag.firstChild) tag.firstChild.nodeValue = "!" + arguments[0] + "!";',
+            reply_id)
+        hidden = record_extra('49-unobservable-edit', 'heal',
+                              heal_state('#reply-2', reply_id))
+        assert hidden['heal']['tagText'] and hidden['heal']['tagText'].startswith('!'), hidden
+        safety_started = time.monotonic()
+        WebDriverWait(driver, 6).until(lambda d: (
+            tag_count('#reply-2', reply_id) == 1 and
+            not str(d.execute_script(
+                'const t=document.querySelector("#reply-2 span.dshAnnoReplyTag");'
+                'return t ? t.textContent : "";')).startswith('!')))
+        safety_elapsed = time.monotonic() - safety_started
+        safety_healed = record_extra('50-safety-healed', 'heal',
+                                     heal_state('#reply-2', reply_id))
+        safety_healed['safetySeconds'] = round(safety_elapsed, 3)
+        save_observations()
+        assert safety_elapsed <= 5.0, safety_elapsed
+        assert safety_healed['heal']['tagCount'] == 1, safety_healed
+        assert safety_healed['heal']['tagText'] == reply_id, safety_healed
+
+        # --- N. Dispose removes overlays/listeners and leaves no network errors. ---
         move_away()
         driver.find_element(By.ID, 'dispose').click()
-        disposed = observe('44-disposed')
+        disposed = observe('51-disposed')
         assert disposed['fixture']['disposed'], disposed
         assert disposed['dock'] == [] and disposed['reader'] == 0, disposed
         assert disposed['fixture']['errors'] == [], disposed['fixture']['errors']
@@ -750,7 +913,10 @@ return {tip:true,text:t.innerText,marks:marks.length,
         assert not driver.find_elements(By.CSS_SELECTOR, '[data-dsh-anno-sidebar]')
         assert not driver.find_elements(By.CSS_SELECTOR, '.dshAnnoMark')
         print(json.dumps({'result': 'PASS', 'mode': mode, 'states': len(observations),
-                          'sent': len(disposed['fixture']['sent'])},
+                          'sent': len(disposed['fixture']['sent']),
+                          'splitHealSeconds': split_healed['splitSeconds'],
+                          'settleHealSeconds': settle_healed['settleSeconds'],
+                          'safetyHealSeconds': safety_healed['safetySeconds']},
                          ensure_ascii=False))
     except Exception:
         observe('FAILED')

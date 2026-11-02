@@ -26,6 +26,7 @@ function createApp(ctx) {
     toastAnchorRect: null,
     decorateTimer: 0,
     lastSeenTurn: 0,
+    tickCount: 0,
     tickTimer: 0,
     chipDock: null,
     chipDockTimer: 0,
@@ -350,6 +351,13 @@ function createApp(ctx) {
   }
 
   var STAMP_ATTR = 'data-dsh-anno-stamp';
+  // The text digest of the last decoration pass, kept beside the stamp so a
+  // cheap periodic check does not have to parse the stamp string.
+  var DIGEST_ATTR = 'data-dsh-anno-digest';
+  // Latest streaming state per assistant row key, for the settle transition.
+  var rowStreaming = new Map();
+  var TICK_ROW_MAINTENANCE = 3;
+  var TICK_SAFETY_INTERVAL = 5;
 
   function textDigest(value) {
     var text = String(value || '');
@@ -364,11 +372,52 @@ function createApp(ctx) {
   // the element under the pointer and makes the hover tooltip flicker. The
   // stamp records the exact inputs of the last decoration pass so an
   // unchanged row is left alone.
-  function rowStamp(row, items) {
+  function rowStamp(row, items, digest) {
     return [
       state.decorateEpoch, state.picksVersion, store.version(), items.length,
-      row.getAttribute('data-chat-node-key') || '', textDigest(row.textContent)
+      row.getAttribute('data-chat-node-key') || '',
+      digest === undefined ? textDigest(row.textContent) : digest
     ].join('|');
+  }
+
+  function dropRowStamp(row) {
+    row.removeAttribute(STAMP_ATTR);
+    row.removeAttribute(DIGEST_ATTR);
+  }
+
+  function markTextNode(node) {
+    return node && node.nodeValue &&
+        !(node.parentElement && node.parentElement.closest('pre,.katex,math,svg,.' + OWN_CLASS));
+  }
+
+  // Does the row still show a literal `!n-m!` token that belongs to a known
+  // question, while no reply-tag span carries it? Such a row must be decorated
+  // even when its stamp happens to match (the host re-rendered our span away).
+  function hasUntaggedReply(row) {
+    var text = row.textContent || '';
+    if (text.indexOf('!') < 0) return false;
+    var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(node) {
+        return markTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    var pattern = /!(\d+)-(\d+)!/;
+    var node;
+    while ((node = walker.nextNode())) {
+      var probe = node.nodeValue;
+      // The host may have split one token across adjacent text nodes.
+      var sibling = node.nextSibling, guard = 0;
+      while (sibling && sibling.nodeType === 3 && guard < 4) {
+        probe += sibling.nodeValue;
+        guard += 1;
+        var joined = pattern.exec(probe);
+        if (joined && isQuestion(store.get(joined[1] + '-' + joined[2]))) return true;
+        sibling = sibling.nextSibling;
+      }
+      var match = pattern.exec(probe);
+      if (match && isQuestion(store.get(match[1] + '-' + match[2]))) return true;
+    }
+    return false;
   }
 
   function decorationIntact(row, items) {
@@ -387,7 +436,7 @@ function createApp(ctx) {
         return item.anchor && item.anchor.messageKey === key;
       });
       if (!isStreamingRow(row) && row.getAttribute(STAMP_ATTR) === rowStamp(row, items) &&
-          decorationIntact(row, items)) {
+          decorationIntact(row, items) && !hasUntaggedReply(row)) {
         continue;
       }
       try {
@@ -403,7 +452,9 @@ function createApp(ctx) {
         }
         continue;
       }
-      row.setAttribute(STAMP_ATTR, rowStamp(row, items));
+      var digest = textDigest(row.textContent);
+      row.setAttribute(STAMP_ATTR, rowStamp(row, items, digest));
+      row.setAttribute(DIGEST_ATTR, digest);
     }
     var userRows = document.querySelectorAll(USER_ROW_SELECTOR);
     for (var u = 0; u < userRows.length; u++) {
@@ -429,6 +480,39 @@ function createApp(ctx) {
       state.decorateTimer = 0;
       decorateAll();
     }, 120);
+  }
+
+  // The host (react.memo AssistantMarkdown) re-commits its markdown subtree when
+  // an answer settles and can drop our reply spans without leaving a mutation we
+  // classify as external. Watch the newest rows from the tick: a changed text
+  // digest, a literal token without its tag, or a streaming -> settled
+  // transition all force one more decoration pass.
+  function assistantRowNeedsDecorate(row) {
+    var key = row.getAttribute('data-chat-node-key');
+    var streaming = isStreamingRow(row);
+    var wasStreaming = rowStreaming.get(key) === true;
+    rowStreaming.set(key, streaming);
+    if (wasStreaming && !streaming) return true;
+    if (streaming || !row.getAttribute(STAMP_ATTR)) return false;
+    var text = row.textContent || '';
+    if (text.indexOf('!') < 0) return false;
+    var digest = row.getAttribute(DIGEST_ATTR);
+    if (digest !== textDigest(text)) return true;
+    return hasUntaggedReply(row);
+  }
+
+  function maintainAssistantRows() {
+    var rows = assistantRows();
+    var checked = 0;
+    for (var i = rows.length - 1; i >= 0 && checked < TICK_ROW_MAINTENANCE; i--) {
+      var row = rows[i];
+      if (!row.getAttribute('data-chat-node-key')) continue;
+      checked += 1;
+      if (!assistantRowNeedsDecorate(row)) continue;
+      dropRowStamp(row);
+      scheduleDecorate();
+      return;
+    }
   }
 
   // ---------- selection ----------
@@ -2390,6 +2474,8 @@ function createApp(ctx) {
     hideChooser();
     teardownChipDock();
     noteCodecCopies.clear();
+    rowStreaming.clear();
+    state.tickCount = 0;
     state.commentBackfill = null;
     state.pendingInherit = null;
     state.forkTries = 0;
@@ -2426,6 +2512,12 @@ function createApp(ctx) {
     // User rows are cheap to re-check (a decorated row returns at once) and
     // must never be left as raw !N-M! text, so re-check them every tick.
     decorateUserRows();
+    // Assistant rows only refresh on observed mutations, which the host can
+    // avoid when its own commit drops our spans; the tick keeps the newest rows
+    // honest and a periodic sweep is the last-resort self-heal.
+    maintainAssistantRows();
+    state.tickCount += 1;
+    if (state.tickCount % TICK_SAFETY_INTERVAL === 0) scheduleDecorate();
     scheduleChipDock(0);
     // The composer can grow under a visible hint; keep it above the input box.
     if (state.toast) positionToast();
@@ -2874,7 +2966,11 @@ function createApp(ctx) {
       if (nodes[n] && nodes[n].parentNode) nodes[n].parentNode.removeChild(nodes[n]);
     }
     var rows = document.querySelectorAll(ROW_SELECTOR);
-    for (var r = 0; r < rows.length; r++) unwrapRow(rows[r]);
+    for (var r = 0; r < rows.length; r++) {
+      unwrapRow(rows[r]);
+      dropRowStamp(rows[r]);
+    }
+    rowStreaming.clear();
     document.querySelectorAll(USER_ROW_SELECTOR).forEach(unwrapUserRow);
     document.documentElement.removeAttribute('data-dsh-annotate-version');
     var style = document.getElementById(STYLE_ID);

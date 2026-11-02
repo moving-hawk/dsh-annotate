@@ -1,4 +1,4 @@
-# dsh-annotate · v0.16.6
+# dsh-annotate · v0.16.7
 
 在 DSH Web 助手正文上追问、记私人笔记，或把局部选区按 Markdown 复制。原文保留标记；引用可回到原文，右键可并排阅读原始 Markdown 正文。
 
@@ -87,6 +87,7 @@ comment 的终止判据是：**行尾两个连续空格**、下一个 `!n-m!` �
 ### 阅读与跳转
 
 - 消息中的引用、草稿芯片：**左键回原文，右键打开正文 reader**。
+- 模型回答里写的 `!n-m!` 会在回答结束后自动变成可点击标签；若宿主重渲染把它拆成多个文本节点或冲掉，插件会在约 1 秒内（最坏约 5 秒）自愈，无需刷新页面。仍未覆盖：token 被拆到不同内联元素（例如 `<strong>!2</strong>-1!`）时可能需要刷新。
 - 原文上标：左键跳到最近的**消息引用**；没有消息引用时，笔记打开编辑，追问提示「在输入框输入 !n-m!」。
 - 单击未发送追问的原文标记/下划线会提示「在输入框输入 !n-m!」；提示气泡贴在点击的标记旁（上方优先、下方兜底），保持在视口内且不遮挡输入框，滚动/窗口变化时跟随。其它通用提示仍底部居中，同样避开输入框。
 - 原文标记/下划线右键：查看该处历史（同簇列表可切换；未发送追问与笔记可在此删除）。
@@ -112,7 +113,7 @@ npm test        # 只跑 Node 测试
 
 ## 安装：仅用户手动执行
 
-本轮未安装、切换全局插件或修改生产 profile。安装/卸载自 v0.16.6 起是跨平台 Node 脚本（Node ≥22、零依赖，Windows 无需 Git Bash/WSL）：先审查 [安装脚本](<scripts/install.mjs>)、[卸载脚本](<scripts/uninstall.mjs>) 与 [bundle 选择脚本](<scripts/select-bundle.mjs>)，确认目标 profile 与旧插件无冲突后再执行。默认 profile 为 `web`，`DSH_HOME` 默认 `~/.dsh`。
+本轮未安装、切换全局插件或修改生产 profile。安装/卸载由跨平台 Node 脚本完成（Node ≥22、零依赖，Windows 无需 Git Bash/WSL）：先审查 [安装脚本](<scripts/install.mjs>)、[卸载脚本](<scripts/uninstall.mjs>) 与 [bundle 选择脚本](<scripts/select-bundle.mjs>)，确认目标 profile 与旧插件无冲突后再执行。默认 profile 为 `web`，`DSH_HOME` 默认 `~/.dsh`。
 
 **macOS / Linux（bash）**
 

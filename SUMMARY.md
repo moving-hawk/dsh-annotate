@@ -1,13 +1,13 @@
 # dsh-annotate 重构验收摘要
 
-- 版本：**0.16.6**；分支：`refactor-reading-annotations`。
+- 版本：**0.16.7**；分支：`refactor-reading-annotations`。
 - 基线：最终 Node 测试 **73/73 通过**（46 个既有纯测试 + 27 个安装脚本测试）；`npm run build`、`npm run check`、`git diff --check` 全部通过。
 - 本次没有安装或切换全局插件，没有读取生产 profile/凭据，没有访问或写入真实会话，没有启动替代 DSH server，也没有运行旧 `test/gui_*.py`。
 - 当前验收对象是**合成 fixture + 严格 fake ctx + 真实 Firefox/官方 renderer**，不是 `http://127.0.0.1:3080` 的端到端 GUI。fake host 只承担环境准备和可观察适配，不是真实 Lexical。
 
 ## 已完成的独立检查
 
-1. 阅读最终 `src/`、`README`、`DESIGN`、`test/refactor-gui-*.py`、`test/fixtures/` 与公开 input/snapshot 契约，按 v0.16.1 的“追问静默创建、`!Nn-m!` 笔记索引复制、侧栏右键预览、升序历史、双击下划线删除”流程改写验收；v0.16.2 用同一代码重跑 app/copy/rich/reader fixtures，reader 增加 04b 侧栏几何探针（30vh 高度上限、避输入框、侧栏面板居中）；v0.16.3 在 app suite 增加 toast 几何断言（锚定 pending 单击/已发送双击提示、上方优先、不压输入框、视口内、滚动跟随）；v0.16.4 增加 reader 虚线下划线样式断言与跨段单浮窗（union）几何断言；v0.16.5 将 reader 虚线下划线颜色改为 DSH 业务蓝 token，并增加 computed `textDecorationColor` 蓝通道断言；v0.16.6 只增加跨平台 Node 安装/卸载工具链，插件运行时行为与 v0.16.5 相同，新增 test/install.test.mjs；renderer/DOM probe 本轮无新证据，沿用 v0.16.1 结果。
+1. 阅读最终 `src/`、`README`、`DESIGN`、`test/refactor-gui-*.py`、`test/fixtures/` 与公开 input/snapshot 契约，按 v0.16.1 的“追问静默创建、`!Nn-m!` 笔记索引复制、侧栏右键预览、升序历史、双击下划线删除”流程改写验收；v0.16.2 用同一代码重跑 app/copy/rich/reader fixtures，reader 增加 04b 侧栏几何探针（30vh 高度上限、避输入框、侧栏面板居中）；v0.16.3 在 app suite 增加 toast 几何断言（锚定 pending 单击/已发送双击提示、上方优先、不压输入框、视口内、滚动跟随）；v0.16.4 增加 reader 虚线下划线样式断言与跨段单浮窗（union）几何断言；v0.16.5 将 reader 虚线下划线颜色改为 DSH 业务蓝 token，并增加 computed `textDecorationColor` 蓝通道断言；v0.16.6 只增加跨平台 Node 安装/卸载工具链，插件运行时行为与 v0.16.5 相同，新增 test/install.test.mjs；v0.16.7 增加 reply tag 自愈回归（拆分 text node、settle、无可观测变更的安全网）；renderer/DOM probe 本轮无新证据，沿用 v0.16.1 结果。
 2. 使用系统 Firefox 159.0、Selenium 4.47.0、系统 geckodriver；所有 HOME/profile/TMPDIR/cache/日志/截图都位于工作区被忽略目录，并在 Selenium 启动后断言 `moz:profile` 仍在工作区内。
 3. 白名单静态服务只绑定 `127.0.0.1:38173`；原始官方 shell 在创建共享模块表时被预期 `FixtureStop` 截断，不进入 DSH 应用启动。原始 `MarkdownText`、React、KaTeX/CSS/字体只从本机官方安装路径只读加载。
 4. 所有网络 API 拒绝并记录，CSP `connect-src 'none'`；测试结束断言没有 fetch/XHR/WebSocket/EventSource 尝试、没有 CSP violation，也没有页面错误/未处理 rejection。
@@ -23,14 +23,14 @@
 | Reader 真正官方渲染 | 13 状态通过 | 正文过滤、限定 source、移出不关/外部输入、Esc/拖动/右键、640px 宽 + 30vh 高度上限、正文避输入框自动选位、拖动后仍不遮输入框、侧栏面板内水平居中/跟随条目（04b 探针，忽略输入框）、`::highlight(dsh-annotate-reader)` 为业务蓝 `--dsw-alias-state-business-primary`（fixture computed `rgb(65,118,230)` = #4176e6，主题浅色 #7aaaff/深色 #4176e6）的 underline+dashed、1.5px/offset 2px、背景透明无填充色、缺源提示、异步 Shiki Range、3 roots 全部 unmount；[JSON](<.screenshots/refactor/evidence/reader.json>) |
 | 官方 renderer + 合成 snapshot | 1 份渲染证据通过 | 真实 `MarkdownText`/KaTeX/Shiki，官方 boot 被预期截断，资源仅本地；[JSON](<.screenshots/refactor/evidence/renderer.json>) |
 | 安装/卸载工具链（node:test） | 27 cases 通过 | profile 解析/未知参数/--help、DSH_BIN 与 PATH 查找、spawn argv（空格路径单 argv）、selectBundle 幂等、失败路径 exit code、uninstall 非致命、install.sh 包装器、Windows 引号纯函数；工作区临时 DSH_HOME + 假 dsh，不读写 `~/.dsh`；[测试](<test/install.test.mjs>) |
-| 严格 fake input + fallback 工具条 | 47 状态通过 | 既有 44 状态 + v0.16.4 跨段单浮窗（同 cluster 7 段、同 tip 节点、union 上方居中、不压/视口内）：静默追问、三 tab/折叠、右键 reader 预览、笔记索引复制、升序、双击删除、hover 仅 comment、chip ×、侧栏删除重排、旧编号 requote、快捷键、dispose；[JSON](<.screenshots/refactor/evidence/app-fallback.json>) |
-| public registry + fake slot host | 47 状态通过 | 同一流程；真实插件 `interactions.register`/slot/actions/dismiss 路径，注册 1 次、打开/关闭各 1 次；[JSON](<.screenshots/refactor/evidence/app-native.json>) |
+| 严格 fake input + fallback 工具条 | 54 状态通过 | 既有 47 状态 + v0.16.7 reply-tag 自愈（拆分 text node、streaming→settle、无可观测 characterData 安全网）：静默追问、三 tab/折叠、右键 reader 预览、笔记索引复制、升序、双击删除、hover 仅 comment、chip ×、侧栏删除重排、旧编号 requote、快捷键、dispose；[JSON](<.screenshots/refactor/evidence/app-fallback.json>) |
+| public registry + fake slot host | 54 状态通过 | 同一流程；真实插件 `interactions.register`/slot/actions/dismiss 路径，注册 1 次、打开/关闭各 1 次；[JSON](<.screenshots/refactor/evidence/app-native.json>) |
 | 真正复制 → 原生 Ctrl+V | 18 cases / 91 状态通过 | 局部行内式→整式 TeX、文式混选、局部独立式→整式 TeX、代码局部/整块/混选；`**`/`*`/`~~`/`` ` ``/`[文字](url)`/`#`/`-`/`>` 与半句闭合，外加 reader 内 strong/公式/代码；1 个真实工具条 Clipboard API 点击；[JSON](<.screenshots/refactor/evidence/copy.json>) |
 | Rich 引用与重新装饰 | 2 类 / 6 状态通过 | 局部 display→整式 anchor、代码围栏语言；重挂后标记不重复、KaTeX/MathML 不破坏；确认创建追问不写草稿；[JSON](<.screenshots/refactor/evidence/rich.json>) |
 | 快捷键注册（fixture 桩） | app 两套各 1 次注册通过 | `dsh-annotate.history` 只 `ctx.inject(['shortcuts'])` 一次；断言 6 个默认档位与 `desktop/web mac/win=Cmd/Ctrl+Alt+Shift+A`、`web:linux=Ctrl+Shift+.`；`resolve({target})` 返回 handled 且 `run()` 经 `openTabFromTarget('dsh-annotate-history', target)` 打开批注 tab 并实时计数；[fallback JSON](<.screenshots/refactor/evidence/app-fallback.json>)、[native JSON](<.screenshots/refactor/evidence/app-native.json>) |
 | 官方代码 DOM 语言元数据 | 可选 probe 通过 | 记录 Shiki `data-code-block-banner` infostring；[code-dom.txt](<.screenshots/refactor/evidence/code-dom.txt>) |
 
-### v0.16.1–v0.16.6 流程覆盖点
+### v0.16.1–v0.16.7 流程覆盖点
 
 - 点「追问」：只建记录并打原文标记；draft 不变、无 occurrence、无 focus、无 insertReference，**没有任何 `.dshAnnoToast`**，body 不含「已创建追问」。
 - 侧栏右键：直接打开 `.dshAnnoReader` 预览该条原文；不出现 `.dshAnnoMenu`/`.dshAnnoMenuRow`，不触发 `.dshAnnoFlash` 跳原文；Esc 关闭，同一条目再次右键可 toggle 关闭。
@@ -41,6 +41,7 @@
 - v0.16.3 锚定 toast：pending 单击提示与 sent 双击拒绝提示都出现在触发 `.dshAnnoMark` 上方（实测 gap≈8.9px，<120px），不与 `[data-composer-seat]` 相交、完整在视口内；transcript 滚动 60px 后气泡与标记同步位移，上下 gap 差 ≤2px、标记位移 >20px。无锚点 toast 的底边避输入框逻辑存在，但本轮未构造真实无锚点布局（见局限）。
 - v0.16.4–v0.16.5 reader 高亮：`<style data-dsh-annotate="reader-style">` 的 `::highlight(dsh-annotate-reader)` 规则含 `text-decoration-line:underline`、`text-decoration-style:dashed`、`text-decoration-color:var(--dsw-alias-state-business-primary,#5686fe)`、`background:transparent`；不再含 `85%`/`color-mix`，正则检查无背景填充色。`getComputedStyle(body,"::highlight(...)")` 实测 `textDecorationColor=rgb(65, 118, 230)`（蓝 230 > 红 65/绿 118），line=underline、style=dashed；CSS.highlights 的 Range 断言继续保留。原文标记/上标/引用 tag 等其他强调色未改。
 - v0.16.6 安装工具链：`node:test` 覆盖 `--profile`/`--profile=`/`DSH_PROFILE`/默认 web、DSH_BIN（可执行与 `.js`）/PATH、spawn 精确 argv（含空格路径为单 argv）、selectBundle 幂等、失败 exit 1/2、uninstall 非致命、install.sh 包装器及 Windows 引号纯函数；全部使用工作区临时 DSH_HOME + 假 dsh，teardown 清理，不读写 `~/.dsh`。
+- v0.16.7 reply-tag 自愈：已发送追问的 reply row 被还原为相邻 text node（`!5`+`-1!`）后 ≤1.5s 内恢复唯一 `.dshAnnoReplyTag`（实测 0.505s），点击仍触发原文高亮；streaming→settled 后同样恢复（实测 0.505s）；仅 `.dshAnnoOwn` 内 characterData 无可观测外部变更时，≤5s 周期 tick/安全网恢复（实测 0.507s，本次相位恰在下一次扫描前），断言上限 5s 通过。
 - v0.16.4 跨段单浮窗：用 fixture Markdown 段的 **粗体** 与 *斜体* 与 ~~删除~~ 与 `行内代码` 选区建一条追问，DOM 分成 7 段 `.dshAnnoMark`；hover 第一段与最后一段都只有 1 个 `.dshAnnoTip`，且 `window.__firstTip` 比对为同一 DOM 节点、文本一致；tip.bottom ≤ union.top（实测 422.5 ≤ 431.1），水平中心误差 0.68px（<8），不与 composer 相交、完整在视口内。
 - 已发送追问 hover：tip 精确为 `追问 id · comment`，不含「整条提问」「关联提问尚未加载」，`.dshAnnoTipContext` 数量为 0（本轮移除了整条消息重复展示）。
 - 回归：三 tab/折叠、chip ×、侧栏删除未发送追问的连续重排与 token 改写、发送 comment 回填、旧编号生成当前轮副本（`previousTags` + 同 anchor）、快捷键 defaults/resolve→run、dispose 清理全部保留。
@@ -63,20 +64,21 @@
 - v0.16.4 跨段浮窗只在合成 fixture 验证：7 段同 cluster、同一 tip 节点、单行 inline 选区上的 union 上方居中；分段下划线本身**没有合并 DOM**（仍是多个 `.dshAnnoMark` 段），浮窗合并不改变标记结构；没有构造下方翻转、多行换行跨行 union、跨块选择、真实侧栏/多显示器布局。
 - 在装有 dsh-reading-surface 的 profile 中，其终端会话重写会与本插件在代码块内的标注互相干扰：实测会短暂销毁 marker 并把 id 变成字面文本。本版未改动该交互（判定属于 dsh-reading-surface 侧问题），建议在该插件侧修复或在后续版本再评估；这不是本版已修项。
 - 安装工具链测试只验证 Node 脚本与包装器的契约，使用假 dsh 和临时 DSH_HOME，没有真实运行 `dsh plugin`、没有真实 profile 安装、没有在 Windows 主机上执行；Windows `.cmd`/`.bat` 路径只由纯函数单测覆盖。
+- v0.16.7 reply-tag 自愈只覆盖“连续 text node 被拆成 `!5`+`-1!`”与“无可观测 characterData”两类；若 token 被拆到不同内联元素（如 `<strong>!5</strong>-1!`），本版未合并或跨元素搜索，仍可能保持字面文本并需要刷新。安全网恢复时间依赖 tick 相位，≤5s 是上限而非固定延迟。
 - 状态数是观测状态数，不是独立测试案例数；截图和 JSON 做了结构化核对，但不宣称对每张近似重复截图完成全面视觉设计审计。所有数据均来自合成 fixture。
 
 ## 进程与 managed jobs 收尾
 
-- 本轮（v0.16.6）静态 server job：`bash-4886879a1f8a43bb`（app/reader/copy/rich 共用），已 `job_kill`；最终 `connect_ex=111`，确认端口释放。测试结束检查无遗留 `refactor-gui-server`/`geckodriver`/`firefox` 测试进程。
-- 本轮（v0.16.6）最终测试 jobs（均 completed / exit 0）：
-  - app fallback `bash-9adf170db0d94d6d`（47 状态，sent=5）
-  - app native `bash-458445dc25fd4678`（47 状态，sent=5）
-  - reader `bash-1c30dfd5464b46a0`（13 状态）
-  - copy `bash-7107be61e06c42a0`（18 cases / 91 状态）
-  - rich `bash-b76d28b66f5e4efd`（6 状态）
-- 安装脚本测试为前台执行：`node --test test/install.test.mjs` 27/27 通过；完整 `npm run check` 为 46 + 27 = 73/73。
+- 本轮（v0.16.7）静态 server jobs：`bash-e70d6c2b376646d3`（reader/copy/rich 与首轮 app）与 `bash-ca7e0efd85d44068`（最终 app fallback/native），均 `job_kill`；最终 `connect_ex=111`，确认端口释放。测试结束检查无遗留 `refactor-gui-server`/`geckodriver`/`firefox` 测试进程。
+- 本轮（v0.16.7）最终测试 jobs（均 completed / exit 0）：
+  - app fallback `bash-5bbc09ceb2c34120`（54 状态；splitHeal 0.505s、settleHeal 0.505s、safetyHeal 0.507s）
+  - app native `bash-1bcb9aa847e74db9`（54 状态；splitHeal 0.505s、settleHeal 0.505s、safetyHeal 0.508s）
+  - reader `bash-27dbead7bd3a4430`（13 状态）
+  - copy `bash-6fa739888b754f9e`（18 cases / 91 状态）
+  - rich `bash-767ba7e9027248ee`（6 状态）
+- 安装脚本测试 27/27 与完整 Node 73/73 保持通过（本轮未改 install.test.mjs）。
 - renderer 与 DOM probe 本轮无新证据，沿用 v0.16.1 job：`bash-449d7f480d954de6`、`bash-0af1e6c3ff6d4f04`。
-- 改写期间的前台调试失败已修复后整套复跑；上述 v0.16.6 job 均为最终证据，不以中间失败结果作为验收结论。
+- 改写期间的前台调试失败已修复后整套复跑；上述 v0.16.7 job 均为最终证据，不以中间失败结果作为验收结论。
 - 最终构建/检查为前台执行：`npm run build` exit 0、`npm run check` exit 0（Node 73/73）、`git diff --check` exit 0；8 个 `refactor-gui-*.py`/fixture 辅助文件的 Python 语法编译通过。
 
 ## 接管

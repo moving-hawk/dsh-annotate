@@ -25,8 +25,68 @@ function unwrapRow(row) {
     tag.replaceWith(document.createTextNode('!' + tag.getAttribute('data-dsh-anno-reply') + '!'));
   });
 }
+// An incremental host render can leave one visual line split across several
+// adjacent text nodes. A `!n-m!` token spanning that boundary is invisible to a
+// per-node pattern, so merge only the runs that actually hide one - merging
+// adjacent text nodes keeps the rendered text byte-identical.
+function mergeSplitTokens(root) {
+  // Cheap short circuit: rows without a literal token have nothing to merge.
+  var text = root.textContent || '';
+  if (text.indexOf('!') < 0) return;
+  var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: function(node) {
+      return node.nodeValue && !node.parentElement.closest('pre,.katex,math,svg,.' + OWN_CLASS) ?
+          NodeFilter.FILTER_ACCEPT :
+          NodeFilter.FILTER_REJECT;
+    }
+  });
+  var nodes = [], node;
+  while ((node = walker.nextNode())) nodes.push(node);
+  var token = /!(\d+)-(\d+)!/g;
+  var i = 0;
+  while (i < nodes.length) {
+    var first = nodes[i];
+    if (!first.parentNode) {
+      i += 1;
+      continue;
+    }
+    var run = [first], cursor = first.nextSibling;
+    while (cursor && cursor.nodeType === 3 && cursor.nodeValue && run.length < 8) {
+      run.push(cursor);
+      cursor = cursor.nextSibling;
+    }
+    if (run.length > 1) {
+      var lengths = [], total = 0, joined = '';
+      for (var r = 0; r < run.length; r++) {
+        total += run[r].nodeValue.length;
+        lengths.push(total);
+        joined += run[r].nodeValue;
+      }
+      var split = false, match;
+      token.lastIndex = 0;
+      while (!split && (match = token.exec(joined)) !== null) {
+        var start = match.index, end = start + match[0].length;
+        for (var b = 1; b < run.length; b++) {
+          if (start < lengths[b - 1] && end > lengths[b - 1]) {
+            split = true;
+            break;
+          }
+        }
+      }
+      if (split) {
+        for (var c = 1; c < run.length; c++) {
+          first.appendData(run[c].nodeValue);
+          run[c].parentNode.removeChild(run[c]);
+        }
+      }
+    }
+    i += run.length;
+  }
+}
+
 function decorateTokens(row, store, user) {
   var attr = user ? 'data-dsh-anno-user-tag' : 'data-dsh-anno-reply';
+  mergeSplitTokens(row);
   var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
     acceptNode: function(node) {
       return node.nodeValue && !node.parentElement.closest('pre,.katex,math,svg,.' + OWN_CLASS) ?
