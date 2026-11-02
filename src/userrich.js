@@ -6,6 +6,12 @@
 // reference lookups still read it - and inserts a sibling container that renders
 // the raw snapshot text as Markdown. Everything is re-checked from the 900ms
 // tick, so a host re-render heals within one tick.
+//
+// A message may carry question references (`!4-1! “quote”` + the user's comment
+// after it, see core.js annotationRowText()). Those are rendered as quote
+// blocks: one `div.dshAnnoQuoteBlock` per located row, weak-coloured origin and
+// normal-coloured comment, wrapped by a left border. A message without a
+// located row keeps the original single-root rendering path untouched.
 var userRichStates = new Map();
 var userRichWarned = false;
 
@@ -33,10 +39,159 @@ function userRichContainerOf(row) {
   return row ? row.querySelector('[data-dsh-anno-rich]') : null;
 }
 
+// Cheap structural digest: the sync pass compares the plan signature, and a
+// fresh string per tick would be needless work for long messages.
+function userRichDigest(value) {
+  var text = String(value == null ? '' : value);
+  var hash = 5381;
+  for (var i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
+  return text.length + ':' + hash;
+}
+
+// Locate one question row inside the raw sent text. The canonical
+// annotationRowText() match is tried first (it is the single source of truth for
+// the row shape), then the tolerant locateLooseRow() fallback anchored at this
+// token position. Returns null when the row cannot be placed, so the token stays
+// literal text.
+function userRichLocateRow(text, item, at) {
+  var row = annotationRowText(item);
+  if (row && text.slice(at, at + row.length) === row) {
+    var exact = row.replace(/\n+$/, '');
+    return {exact: true, origin: exact, commentStart: at + row.length, rowEnd: at + exact.length};
+  }
+  var loose = locateLooseRow(text.slice(at), item);
+  if (loose < 0) return null;
+  return {
+    exact: false,
+    origin: String(row || '').replace(/\n+$/, ''),
+    commentStart: at + loose,
+    rowEnd: at + loose
+  };
+}
+
+// Split one sent message into plain Markdown text and question-quote blocks.
+// `itemFor(id)` is the store lookup (it may be empty while the session store is
+// still loading): a token without a locatable question stays literal text, so a
+// quote block appears as soon as the store arrives and the signature changes.
+//
+// The comment uses the same semantics as the sidebar: everything after the row
+// up to a Markdown hard break, the next `!n-m!` token or EOF (commentAfter).
+function planUserRich(raw, itemFor) {
+  var text = String(raw == null ? '' : raw);
+  if (!text) return {segments: [{kind: 'text', text: ''}], signature: 'empty', quoted: false};
+  var segments = [];
+  var cursor = 0;
+  var quoted = false;
+  var pattern = /!(\d+-\d+)!/g;
+  while (cursor <= text.length) {
+    pattern.lastIndex = cursor;
+    var match = pattern.exec(text);
+    if (!match) break;
+    var at = match.index;
+    var item = null;
+    try {
+      item = itemFor ? itemFor(match[1]) : null;
+    } catch (_) {
+      item = null;
+    }
+    if (!item || !isQuestion(item)) {
+      cursor = at + match[0].length;
+      continue;
+    }
+    var located = userRichLocateRow(text, item, at);
+    if (!located) {
+      cursor = at + match[0].length;
+      continue;
+    }
+    var comment = commentAfter(text, located.commentStart);
+    var blockEnd = located.rowEnd;
+    if (comment) {
+      var first = text.slice(located.commentStart).search(/\S/);
+      if (first >= 0) blockEnd = located.commentStart + first + comment.length;
+    }
+    if (blockEnd <= at) {
+      cursor = at + match[0].length;
+      continue;
+    }
+    if (at > cursor) {
+      var before = text.slice(cursor, at);
+      if (before) segments.push({kind: 'text', text: before});
+    }
+    segments.push({kind: 'quote', id: item.id, origin: located.origin, comment: comment});
+    quoted = true;
+    cursor = blockEnd;
+  }
+  if (!quoted)
+    return {segments: [{kind: 'text', text: text}], signature: 'plain', quoted: false};
+  if (cursor < text.length) segments.push({kind: 'text', text: text.slice(cursor)});
+  var signature = 'quote:' + segments
+      .map(function(segment) {
+        if (segment.kind === 'text') return 't' + userRichDigest(segment.text);
+        return 'q' + segment.id + '/' + userRichDigest(segment.origin) + '/' +
+            userRichDigest(segment.comment);
+      })
+      .join('|');
+  return {segments: segments, signature: signature, quoted: true};
+}
+
+function disposeUserRichChildren(children) {
+  if (!children) return;
+  for (var i = 0; i < children.length; i++) {
+    try {
+      markdownUnmount(children[i]);
+    } catch (_) {
+    }
+  }
+}
+
+function userRichChild(parent, className, attribute) {
+  var node = document.createElement('div');
+  node.className = className;
+  if (attribute) node.setAttribute(attribute, '');
+  parent.appendChild(node);
+  return node;
+}
+
+// Multi-root body for a message that contains quote blocks: every text part,
+// origin and comment owns its own MarkdownText root. Returns the child
+// containers (for teardown) or null when a mount failed; the caller then
+// degrades the whole message to plain text.
+function mountUserRichSegments(container, segments) {
+  var children = [];
+  function fail() {
+    disposeUserRichChildren(children);
+    while (container.firstChild) container.removeChild(container.firstChild);
+    return null;
+  }
+  for (var i = 0; i < segments.length; i++) {
+    var segment = segments[i];
+    if (segment.kind === 'text') {
+      if (!String(segment.text || '').trim()) continue;
+      var part = userRichChild(container, 'dshAnnoRichPart', 'data-dsh-anno-rich-part');
+      if (!markdownMount(part, markdownKeepBreaks(segment.text))) return fail();
+      children.push(part);
+      continue;
+    }
+    var block = document.createElement('div');
+    block.className = 'dshAnnoQuoteBlock';
+    block.setAttribute('data-dsh-anno-quote', String(segment.id || ''));
+    var origin = userRichChild(block, 'dshAnnoQuoteOrigin', 'data-dsh-anno-quote-origin');
+    if (!markdownMount(origin, markdownKeepBreaks(segment.origin))) return fail();
+    children.push(origin);
+    if (segment.comment) {
+      var note = userRichChild(block, 'dshAnnoQuoteNote', 'data-dsh-anno-quote-note');
+      if (!markdownMount(note, markdownKeepBreaks(segment.comment))) return fail();
+      children.push(note);
+    }
+    container.appendChild(block);
+  }
+  return children;
+}
+
 // Insert the Markdown container after the host bubble and hide the bubble. On a
 // missing renderer the container still gets the raw text (white-space:pre-wrap),
 // so the visible message never disappears.
-function renderUserRich(row, bubble, key, nodeKey, raw) {
+function renderUserRich(row, bubble, key, nodeKey, raw, plan) {
   if (!row || !bubble || !bubble.parentNode) return false;
   teardownUserRich(key);
   var container = document.createElement('div');
@@ -47,14 +202,26 @@ function renderUserRich(row, bubble, key, nodeKey, raw) {
   container.setAttribute('data-dsh-anno-rich-for', String(nodeKey || ''));
   container.setAttribute('data-text-interaction-source', '');
   var hiddenStyle = bubble.getAttribute('style');
+  var children = null;
   var mounted = false;
   try {
-    mounted = markdownMount(container, markdownKeepBreaks(raw));
+    if (plan && plan.quoted) {
+      children = mountUserRichSegments(container, plan.segments);
+      mounted = children !== null;
+    } else {
+      mounted = markdownMount(container, markdownKeepBreaks(raw));
+    }
   } catch (error) {
     warnUserRichOnce('user bubble Markdown mount failed', error);
     mounted = false;
   }
   if (!mounted) {
+    // Degrade the whole message at once - the renderer is shared, so a partial
+    // multi-root body would be worse than plain text (and `nomarkdown=1` must
+    // keep textContent === raw).
+    disposeUserRichChildren(children);
+    children = null;
+    while (container.firstChild) container.removeChild(container.firstChild);
     container.classList.add('dshAnnoRichFallback');
     container.textContent = String(raw || '');
     warnUserRichOnce('user bubble fell back to plain text', new Error('Markdown renderer unavailable'));
@@ -69,7 +236,9 @@ function renderUserRich(row, bubble, key, nodeKey, raw) {
     container: container,
     text: String(raw || ''),
     hiddenStyle: hiddenStyle,
-    nodeKey: String(nodeKey || '')
+    nodeKey: String(nodeKey || ''),
+    children: mounted && children ? children : [],
+    signature: plan ? plan.signature : 'plain'
   });
   return true;
 }
@@ -78,6 +247,7 @@ function teardownUserRich(key) {
   var state = userRichStates.get(key);
   if (!state) return false;
   userRichStates.delete(key);
+  disposeUserRichChildren(state.children);
   try {
     markdownUnmount(state.container);
   } catch (_) {
@@ -106,9 +276,10 @@ function teardownAllUserRich() {
 
 // One pass over the rendered user rows. `textForRow(nodeKey)` returns the raw
 // message text from the chat snapshot (never the DOM: the plugin's own `!n-m!`
-// spans make the DOM irreversible). The caller should resolve the snapshot once
-// and close over it instead of querying per row.
-function syncUserRichRows(textForRow, fallbackSessionId) {
+// spans make the DOM irreversible); `itemFor(id)` is the store lookup used to
+// decide which tokens are question rows. The caller resolves the snapshot once
+// and closes over it instead of querying per row.
+function syncUserRichRows(textForRow, fallbackSessionId, itemFor) {
   var rows = document.querySelectorAll(USER_ROW_SELECTOR);
   var seen = new Set();
   var rendered = 0;
@@ -129,16 +300,24 @@ function syncUserRichRows(textForRow, fallbackSessionId) {
       teardownUserRich(key);
       continue;
     }
+    var plan = null;
+    try {
+      plan = planUserRich(raw, itemFor);
+    } catch (_) {
+      plan = {segments: [{kind: 'text', text: raw}], signature: 'plain', quoted: false};
+    }
     var state = userRichStates.get(key);
     // A host re-render can replace the bubble (new node) or restore it
-    // (display), and virtualisation can drop/recreate our container: each of
-    // those breaks the "already in sync" contract and forces a re-render.
+    // (display), virtualisation can drop/recreate the container, and the store
+    // may arrive after the first paint: each of those breaks the "already in
+    // sync" contract and forces a re-render.
     if (state && state.row === row && state.bubble === bubble && state.text === raw &&
-        state.container && state.container.isConnected &&
-        bubble.style.display === 'none' && userRichContainerOf(row) === state.container)
+        state.signature === plan.signature && state.container &&
+        state.container.isConnected && bubble.style.display === 'none' &&
+        userRichContainerOf(row) === state.container)
       continue;
     try {
-      if (renderUserRich(row, bubble, key, nodeKey, raw)) rendered += 1;
+      if (renderUserRich(row, bubble, key, nodeKey, raw, plan)) rendered += 1;
     } catch (error) {
       warnUserRichOnce('user bubble render failed', error);
     }

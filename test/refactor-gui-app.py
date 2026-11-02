@@ -390,7 +390,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
             ('READY', 'FAILED')))
         ready = observe('00-ready')
         assert 'READY' in ready['body'], ready['body']
-        assert ready['version'] == '0.17.2', ready['version']
+        assert ready['version'] == '0.17.3', ready['version']
         assert ready['fixture']['errors'] == [], ready['fixture']['errors']
         assert ready['fixture']['shortcut']['registered'] == 1, ready['fixture']['shortcut']
         assert ready['fixture']['shortcut']['deps'] == [['shortcuts']], ready['fixture']['shortcut']

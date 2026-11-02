@@ -1,4 +1,4 @@
-# dsh-annotate · v0.17.2
+# dsh-annotate · v0.17.3
 
 在 DSH Web 助手正文上追问、记私人笔记，或把局部选区按 Markdown 复制。原文保留标记；引用可回到原文，右键可并排阅读原始 Markdown 正文。
 
@@ -61,11 +61,12 @@ comment 的终止判据是：**行尾两个连续空格**、下一个 `!n-m!` �
 - **公式与富文本**：支持行内公式 `$…$`、独立公式块 `$$…$$`（由宿主官方 KaTeX 渲染）、`**粗体**`、`*斜体*`、`~~删除~~`、行内代码 `code`、超链接 `[标题](url)`，以及带有语法高亮的围栏代码块（支持反引号与波浪线两种围栏语言标注，代码块内换行原样保持）。气泡保持完整 Markdown 渲染，不回退为仅渲染公式。
 - **保留换行**：普通正文单换行默认保留（通过行尾双空格转为 Markdown 硬换行，代码块、`$$` 公式与缩进代码内部不受影响）；普通文本中包含的 `<tag>` 会做实体转义，防止被 `omitHtml` 过滤。
 - **历史畸形围栏修复**：历史版本（v0.17.0 / v0.17.1）产生的列表标记与围栏同行（例如 1. 后面紧跟三个反引号代码围栏写在同一行）消息，在气泡里会渲染成空代码块并将后续 comment 吞入代码块的缺陷已修复。`markdownKeepBreaks` 在预处理阶段由 `normalizeLegacyFences` 自动将其规范化为「列表标记行 + 缩进代码块」，恢复正常的列表项代码块结构，comment 恢复为独立段落；独立成行的合法代码围栏保持原样；无闭合时保守仅丢弃畸形开围栏。修复前后效果可对比 [修复前截图](<.screenshots/refactor/legacy-fence-before.png>) 与 [修复后截图](<.screenshots/refactor/legacy-fence-after.png>)。
-- **引用行保持交互**：包含 `!n-m! “原文”` 的引用行同样正常渲染，其中的 `!n-m!` 保持为独立可点击的交互标签，左键可跳回原文并高亮闪烁，右键可呼出 reader。
+- **引用行渲染为追问引用块**：包含 `!n-m! “原文”`（或多行代码/公式引用）及后续用户 comment 的消息，会自动结构化渲染为追问引用块（`.dshAnnoQuoteBlock`）。引用块左侧带 2px 竖线（`var(--dsw-alias-label-caption)`，与宿主 Markdown blockquote 样式及 14px 内缩一致）包裹「原文」与「comment」；原文部分（`.dshAnnoQuoteOrigin`）使用弱化颜色（`var(--dsw-alias-label-secondary)`），comment 部分（`.dshAnnoQuoteNote`）保持正常正文色；两者左对齐，comment 前不添加任何 `>` 或破折号等前缀。原文中的 `!n-m!` 保持为独立可点击的交互标签（accent 强调色），左键可跳回原文并高亮闪烁，右键可呼出 reader。对比效果见 [旧版渲染截图](<.screenshots/refactor/quote-before-reference.png>) 与新版效果：[单条追问引用块](<.screenshots/refactor/quote-single.png>)、[多行代码引用块](<.screenshots/refactor/quote-multiline-code.png>)、[多条追问共存](<.screenshots/refactor/quote-two-references.png>)。
 - **侧栏与悬停按需渲染**：侧栏「批注历史」条目与原文标记的悬停浮窗（tooltip）在检测到引用或 comment 包含 Markdown 或公式语法时，同样按需启用富文本渲染；纯文本内容继续保持原样纯文本与截断展示（悬停浮窗仍仅展示 comment，不重复整条用户提问）。
 - **降级与已知边界**：
   - 正文代码选择复制不再包裹代码围栏（见上文「复制」说明），保持逐字纯文本与可读性；
   - 畸形围栏修复仅针对「列表标记与围栏同行」模式，引用块同行的畸形（如引用前缀紧跟三个反引号）不在本次规范化范围内；
+  - 追问引用块的生成依赖对应追问记录（store）；若记录尚未加载完成或属于手打字面 token，先作为普通富文本段落显示，记录到达后自动按签名重新渲染为引用块；
   - 插件通过隐藏宿主原有的纯文本气泡（`display: none`），并在其后插入相同气泡样式的富文本容器完成渲染；受此机制限制，原宿主气泡特有的 `@` session 引用 chip 与 extraBlocks 在当前版本不可见；
   - 宿主重新渲染（如流式输出结束、切换会话等）导致 DOM 节点重建时，插件在 ≤1 个 tick（约 900ms）内自动感知并自愈；
   - 公式与代码高亮依赖宿主公开提供的 KaTeX 与 Shiki；若宿主运行环境缺少官方渲染模块或渲染报错，会自动降级为保留原始换行的纯文本（`.dshAnnoRichFallback`），保证正文内容完整呈现。

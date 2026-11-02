@@ -11,12 +11,14 @@ const coreSource = readFileSync(new URL('../src/core.js', import.meta.url), 'utf
 const selectionSource = readFileSync(new URL('../src/selection.js', import.meta.url), 'utf8');
 const decorationsSource = readFileSync(new URL('../src/decorations.js', import.meta.url), 'utf8');
 const richSource = readFileSync(new URL('../src/rich.js', import.meta.url), 'utf8');
+const userrichSource = readFileSync(new URL('../src/userrich.js', import.meta.url), 'utf8');
 
 const api = new Function([
   coreSource,
   selectionSource,
   decorationsSource,
   richSource,
+  userrichSource,
   `return {
     normalizeText, truncate, findAll, isNote, isQuestion, allocateTag, isValidItem,
     annotationRowText, extractSentComment, parseSentComments, byCreation, whitespacePattern,
@@ -25,7 +27,8 @@ const api = new Function([
     buildTextMap, normIndexFromRaw, resolveInMap, formulaText, codeBlockContent,
     selectionContent, longestBacktickRun, inlineCodeFence, inlineWraps, blockChain,
     blockPrefix, blockContext, renderSegments, blockSeparator, anchorFromRange,
-    visibleAnnotations, markdownKeepBreaks, normalizeLegacyFences
+    visibleAnnotations, markdownKeepBreaks, normalizeLegacyFences,
+    planUserRich
   };`
 ].join('\n'))();
 
@@ -567,4 +570,177 @@ test('same passage keeps both note and question visible within separate clusters
   assert.deepEqual(
       api.visibleAnnotations(entries, 'source').map(entry => entry.anno.id).sort(),
       ['5-1', 'N2-1']);
+});
+
+// ---------------------- v0.17.3 question quote blocks ----------------------
+function questionItem(id, quote, extra) {
+  return Object.assign({
+    id,
+    type: 'question',
+    turn: Number(String(id).split('-')[0]) || 1,
+    c: 1,
+    anchor: {quote, messageKey: 'source-1', sourceTurn: 1, role: 'assistant'}
+  }, extra || {});
+}
+
+function planFor(raw, items) {
+  const store = new Map((items || []).map(item => [item.id, item]));
+  return api.planUserRich(raw, id => store.get(id));
+}
+
+function quoteSegments(plan) {
+  return plan.segments.filter(segment => segment.kind === 'quote');
+}
+
+test('planUserRich renders one single-line question row as a quote block', () => {
+  const item = questionItem('4-1', 'Alpha beta');
+  const row = api.annotationRowText(item);
+  assert.equal(row, '!4-1! “Alpha beta”\n');
+  const plan = planFor(' ' + row + ' COMMENT', [item]);
+  assert.equal(plan.quoted, true);
+  assert.deepEqual(plan.segments.map(segment => segment.kind),
+                   ['text', 'quote']);
+  assert.equal(plan.segments[0].text, ' ');
+  const quote = plan.segments[1];
+  assert.equal(quote.id, '4-1');
+  assert.equal(quote.origin, '!4-1! “Alpha beta”');
+  assert.equal(quote.comment, 'COMMENT');
+  assert.ok(!quote.origin.endsWith('\n'), 'origin drops the row newline');
+  assert.match(plan.signature, /^quote:/);
+});
+
+test('planUserRich keeps the history marker inside the quote origin', () => {
+  const item = questionItem('4-1', 'Alpha', {previousTags: ['2-1', '3-2']});
+  const row = api.annotationRowText(item);
+  assert.equal(row, '!4-1! “Alpha”（历史批注：!2-1!、!3-2!）\n');
+  const plan = planFor(' ' + row + ' WITH_HISTORY', [item]);
+  const quote = quoteSegments(plan)[0];
+  assert.equal(plan.quoted, true);
+  assert.ok(quote.origin.indexOf('（历史批注：!2-1!、!3-2!）') >= 0, quote.origin);
+  assert.equal(quote.comment, 'WITH_HISTORY');
+});
+
+test('planUserRich keeps a multi-line quote with code/math verbatim', () => {
+  const quote = '```js\nconst a = 1;\n```\n\n$E=mc^2$';
+  const item = questionItem('4-1', quote);
+  const row = api.annotationRowText(item);
+  assert.ok(row.indexOf('\n\n') >= 0, row);
+  const plan = planFor(' ' + row + '多行 COMMENT', [item]);
+  const block = quoteSegments(plan)[0];
+  assert.equal(plan.quoted, true);
+  assert.equal(block.origin, '!4-1!\n\n' + quote);
+  assert.equal(block.comment, '多行 COMMENT');
+  assert.ok(block.origin.indexOf('```js') >= 0, block.origin);
+  assert.ok(!/\n$/.test(block.origin), block.origin);
+});
+
+test('planUserRich omits the comment for a reference sent without one', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const plan = planFor(' ' + api.annotationRowText(item), [item]);
+  const block = quoteSegments(plan)[0];
+  assert.equal(plan.quoted, true);
+  assert.equal(block.comment, '');
+  assert.equal(block.origin, '!4-1! “Alpha”');
+});
+
+test('planUserRich splits a message with two references into two blocks', () => {
+  const first = questionItem('4-1', 'Alpha');
+  const second = questionItem('5-1', 'Beta');
+  const raw = 'INTRO  \n ' + api.annotationRowText(first) + 'CM_A  \n ' +
+      api.annotationRowText(second) + 'CM_B';
+  const plan = planFor(raw, [first, second]);
+  assert.equal(plan.quoted, true);
+  assert.deepEqual(plan.segments.map(segment => segment.kind),
+                   ['text', 'quote', 'text', 'quote']);
+  assert.deepEqual(quoteSegments(plan).map(block => block.id),
+                   ['4-1', '5-1']);
+  assert.deepEqual(quoteSegments(plan).map(block => block.comment),
+                   ['CM_A', 'CM_B']);
+  assert.equal(plan.segments[0].text, 'INTRO  \n ');
+  assert.equal(plan.segments[2].text, '  \n ');
+});
+
+test('planUserRich keeps prose before and after a quote block', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const raw = 'BEFORE  \n ' + api.annotationRowText(item) + 'CMT  \nAFTER';
+  const plan = planFor(raw, [item]);
+  assert.equal(plan.segments[0].kind, 'text');
+  assert.equal(plan.segments[0].text, 'BEFORE  \n ');
+  const block = quoteSegments(plan)[0];
+  assert.equal(block.comment, 'CMT');
+  const tail = plan.segments[plan.segments.length - 1];
+  assert.equal(tail.kind, 'text');
+  assert.equal(tail.text, '  \nAFTER');
+});
+
+test('planUserRich locates a whitespace-normalised (loose) row', () => {
+  const item = questionItem('4-1', 'alpha beta gamma');
+  const raw = ' !4-1! “alpha   beta\ngamma”\nCMT';
+  const plan = planFor(raw, [item]);
+  const block = quoteSegments(plan)[0];
+  assert.equal(plan.quoted, true);
+  assert.equal(block.origin, '!4-1! “alpha beta gamma”');
+  assert.equal(block.comment, 'CMT');
+});
+
+test('planUserRich keeps an unknown reference id as literal text', () => {
+  const raw = ' !9-9! “x”\nCMT';
+  const plan = planFor(raw, []);
+  assert.equal(plan.quoted, false);
+  assert.equal(plan.signature, 'plain');
+  assert.deepEqual(plan.segments, [{kind: 'text', text: raw}]);
+});
+
+test('planUserRich only quotes questions (a note id stays literal)', () => {
+  const note = {id: 'N1-1', type: 'note', turn: 1, c: 1,
+                anchor: {quote: 'Alpha', messageKey: 'source-1'}};
+  const raw = ' !N1-1! “Alpha”\nCMT';
+  const plan = planFor(raw, [note]);
+  assert.equal(plan.quoted, false);
+  assert.deepEqual(plan.segments, [{kind: 'text', text: raw}]);
+});
+
+test('planUserRich returns an empty plain plan for empty text', () => {
+  const plan = planFor('', []);
+  assert.equal(plan.quoted, false);
+  assert.equal(plan.signature, 'empty');
+  assert.deepEqual(plan.segments, [{kind: 'text', text: ''}]);
+});
+
+test('planUserRich leaves a message without references as one text segment', () => {
+  const raw = '纯文本 **bold** $x$ !not-a-ref!';
+  const plan = planFor(raw, []);
+  assert.equal(plan.quoted, false);
+  assert.equal(plan.signature, 'plain');
+  assert.deepEqual(plan.segments, [{kind: 'text', text: raw}]);
+});
+
+test('planUserRich signature changes with content and store state', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const row = api.annotationRowText(item);
+  const base = planFor(' ' + row + ' CMT', [item]);
+  assert.equal(base.signature, planFor(' ' + row + ' CMT', [item]).signature);
+  assert.notEqual(base.signature, planFor(' ' + row + ' OTHER', [item]).signature);
+  assert.notEqual(base.signature, planFor(' ' + row + ' CMT', []).signature);
+  const other = questionItem('4-1', 'Alpha two');
+  assert.notEqual(base.signature,
+                  planFor(' ' + api.annotationRowText(other) + ' CMT',
+                          [other]).signature);
+  const withHistory = questionItem('4-1', 'Alpha', {previousTags: ['2-1']});
+  assert.notEqual(base.signature,
+                  planFor(' ' + api.annotationRowText(withHistory) + ' CMT',
+                          [withHistory]).signature);
+  assert.equal(planFor(' ' + row + ' CMT', []).signature, 'plain');
+});
+
+test('planUserRich handles a second reference without a comment', () => {
+  const first = questionItem('4-1', 'Alpha');
+  const second = questionItem('5-1', 'Beta');
+  const raw = ' ' + api.annotationRowText(first) + 'A_CM\n ' +
+      api.annotationRowText(second);
+  const plan = planFor(raw, [first, second]);
+  assert.deepEqual(quoteSegments(plan).map(block => block.id),
+                   ['4-1', '5-1']);
+  assert.deepEqual(quoteSegments(plan).map(block => block.comment),
+                   ['A_CM', '']);
 });

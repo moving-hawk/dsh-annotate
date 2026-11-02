@@ -1,13 +1,13 @@
 # dsh-annotate 重构验收摘要
 
-- 版本：**0.17.2**；分支：`refactor-reading-annotations`。
-- 基线：最终 Node 测试 **76/76 通过**（49 个纯逻辑/投影/规范化测试 + 27 个安装脚本测试）；`npm run build`、`npm run check`、`git diff --check` 全部通过。
+- 版本：**0.17.3**；分支：`master`。
+- 基线：最终 Node 测试 **89/89 通过**（pure 48 个单测，含新增 13 个 planUserRich 单测 + reader 14 个 + 安装脚本 27 个）；`npm run build -- --check`、`node --check lib/client.js`、`git diff --check` 全部通过。
 - 本次没有安装或切换全局插件，没有读取生产 profile/凭据，没有访问或写入真实会话，没有启动替代 DSH server，也没有运行旧 `test/gui_*.py`。
 - 当前验收对象是**合成 fixture + 严格 fake ctx + 真实 Firefox/官方 renderer**，不是 `http://127.0.0.1:3080` 的端到端 GUI。fake host 只承担环境准备和可观察适配，不是真实 Lexical。
 
 ## 已完成的独立检查
 
-1. 阅读最终 `src/`、`README`、`DESIGN`、`test/refactor-gui-*.py`、`test/fixtures/` 与公开 input/snapshot 契约，按 v0.16.1 的“追问静默创建、`!Nn-m!` 笔记索引复制、侧栏右键预览、升序历史、双击下划线删除”流程改写验收；v0.16.2 用同一代码重跑 app/copy/rich/reader fixtures，reader 增加 04b 侧栏几何探针（30vh 高度上限、避输入框、侧栏面板居中）；v0.16.3 在 app suite 增加 toast 几何断言（锚定 pending 单击/已发送双击提示、上方优先、不压输入框、视口内、滚动跟随）；v0.16.4 增加 reader 虚线下划线样式断言与跨段单浮窗（union）几何断言；v0.16.5 将 reader 虚线下划线颜色改为 DSH 业务蓝 token，并增加 computed `textDecorationColor` 蓝通道断言；v0.16.6 只增加跨平台 Node 安装/卸载工具链，插件运行时行为与 v0.16.5 相同，新增 test/install.test.mjs；v0.16.7 增加 reply tag 自愈回归（拆分 text node、settle、无可观测变更的安全网）；v0.17.0 增加已发送用户消息、侧栏及悬停的 Markdown / 公式富文本渲染与自愈套件（`test/refactor-gui-user-markdown.py`）；v0.17.1 增加快捷键同键开关（`app` 00c 验证 7 种场景，产出 `hotkey-toggle.json`）；v0.17.2 保持气泡完整 Markdown 渲染（不回退 math-only）、正文代码选中（局部/整块）导出为逐字纯文本无围栏（copy 与 rich 期望更新）、修复列表标记同行围栏（如 1. 后紧跟三个反引号代码围栏）吞 comment 缺陷（`normalizeLegacyFences` 规范化为列表项内代码块，20 项检查全通过，产出 `legacy-fence-after.json` 与前后对比截图）；user-markdown 套件增至 98 项检查全通过；renderer/DOM probe 沿用既有证据。
+1. 阅读最终 `src/`、`README`、`DESIGN`、`test/refactor-gui-*.py`、`test/fixtures/` 与公开 input/snapshot 契约，按 v0.16.1 的“追问静默创建、`!Nn-m!` 笔记索引复制、侧栏右键预览、升序历史、双击下划线删除”流程改写验收；v0.16.2 用同一代码重跑 app/copy/rich/reader fixtures，reader 增加 04b 侧栏几何探针（30vh 高度上限、避输入框、侧栏面板居中）；v0.16.3 在 app suite 增加 toast 几何断言（锚定 pending 单击/已发送双击提示、上方优先、不压输入框、视口内、滚动跟随）；v0.16.4 增加 reader 虚线下划线样式断言与跨段单浮窗（union）几何断言；v0.16.5 将 reader 虚线下划线颜色改为 DSH 业务蓝 token，并增加 computed `textDecorationColor` 蓝通道断言；v0.16.6 只增加跨平台 Node 安装/卸载工具链，插件运行时行为与 v0.16.5 相同，新增 test/install.test.mjs；v0.16.7 增加 reply tag 自愈回归（拆分 text node、settle、无可观测变更的安全网）；v0.17.0 增加已发送用户消息、侧栏及悬停的 Markdown / 公式富文本渲染与自愈套件（`test/refactor-gui-user-markdown.py`）；v0.17.1 增加快捷键同键开关（`app` 00c 验证 7 种场景，产出 `hotkey-toggle.json`）；v0.17.2 保持气泡完整 Markdown 渲染（不回退 math-only）、正文代码选中（局部/整块）导出为逐字纯文本无围栏（copy 与 rich 期望更新）、修复列表标记同行围栏吞 comment 缺陷（`normalizeLegacyFences` 规范化为列表项内代码块，20 项检查全通过，产出 `legacy-fence-after.json` 与前后对比截图）；v0.17.3 增加已发送气泡中的「追问引用块」（`.dshAnnoQuoteBlock`）渲染与结构化分段测试：user-markdown 套件扩充 phase 4b 覆盖单引用、纯 comment 引用、多行代码引用、双引用、无 comment、普通消息单根、自愈、`?nomarkdown=1` 降级及 dispose（199 项检查全通过），新增 quote 专项 5 个 cases（96 项检查全通过，产出 `quote.json` 与实测截图）；全量回归套件全部通过；renderer/DOM probe 沿用既有证据。
 2. 使用系统 Firefox 159.0、Selenium 4.47.0、系统 geckodriver；所有 HOME/profile/TMPDIR/cache/日志/截图都位于工作区被忽略目录，并在 Selenium 启动后断言 `moz:profile` 仍在工作区内。
 3. 白名单静态服务只绑定 `127.0.0.1:38173`；原始官方 shell 在创建共享模块表时被预期 `FixtureStop` 截断，不进入 DSH 应用启动。原始 `MarkdownText`、React、KaTeX/CSS/字体只从本机官方安装路径只读加载。
 4. 所有网络 API 拒绝并记录，CSP `connect-src 'none'`；测试结束断言没有 fetch/XHR/WebSocket/EventSource 尝试、没有 CSP violation，也没有页面错误/未处理 rejection。
@@ -20,7 +20,8 @@
 
 | 验收层 | 结果 | 内容与结构化证据 |
 |---|---|---|
-| 用户消息 Markdown 与公式富文本 | 98 项检查通过 | 气泡保持完整 Markdown 渲染（行内 $E=mc^2$、独立 $\int_0^1 x^2\,dx$、粗体/行内代码/js 围栏代码块/软换行保留）；纯文本不丢字；引用消息（带 `!n-m!` 交互标签、hover 仅 comment 且公式渲染、侧栏按需渲染 quote/note、纯文本保持原样）；气泡重挂/行重建 ≤2s 内恢复（元素身份稳定）；无 snapshot 节点优雅降级为宿主纯文本；`?nomarkdown=1` 降级为 `.dshAnnoRichFallback`；dispose 移除容器并恢复宿主原气泡；自动规范化历史列表标记与围栏同行的畸形；[JSON](<.screenshots/refactor/evidence/user-markdown.json>)、[截图 1: 公式](<.screenshots/refactor/user-markdown-01-formula.png>)、[截图 2: 引用](<.screenshots/refactor/user-markdown-02-reference.png>)、[截图 3: 侧栏](<.screenshots/refactor/user-markdown-03-sidebar.png>) |
+| 用户消息 Markdown 与公式富文本 | 199 项检查 / 14 状态通过 | 气泡保持完整 Markdown 渲染（行内 $E=mc^2$、独立 $\int_0^1 x^2\,dx$、粗体/行内代码/js 围栏代码块/软换行保留）；纯文本不丢字；引用消息（带 `!n-m!` 交互标签、hover 仅 comment 且公式渲染、侧栏按需渲染 quote/note、纯文本保持原样）；气泡重挂/行重建 ≤2s 内恢复（元素身份稳定）；无 snapshot 节点优雅降级为宿主纯文本；`?nomarkdown=1` 降级为 `.dshAnnoRichFallback`；dispose 移除容器并恢复宿主原气泡；自动规范化历史列表标记与围栏同行的畸形；phase 4b 覆盖各类引用块组合与结构化分段；[JSON](<.screenshots/refactor/evidence/user-markdown.json>)、[截图 1: 公式](<.screenshots/refactor/user-markdown-01-formula.png>)、[截图 2: 引用](<.screenshots/refactor/user-markdown-02-reference.png>)、[截图 3: 侧栏](<.screenshots/refactor/user-markdown-03-sidebar.png>) |
+| 追问引用块专项（v0.17.3） | 5 cases / 96 项检查通过 | 单引用、纯 comment 引用、多行代码引用、双引用、无 comment 场景；实测竖线 `borderLeftWidth=2px`、`paddingLeft=14px` 且包裹 origin+note；origin 文字颜色 `rgb(97,102,107)` 弱化色，note 文字 `rgb(15,17,21)` 正常正文色；origin 与 note 左边缘差 0px 对齐；comment 前无任何 `>`/`-`/破折号前缀；`!n-m!` chip 点击跳转与闪烁正常；origin/note 公式 KaTeX 正常；多行代码引用按预期硬换行纯文本段落呈现（非代码块）；[JSON](<.screenshots/refactor/evidence/quote.json>)、[旧版对比截图](<.screenshots/refactor/quote-before-reference.png>)、[单条引用截图](<.screenshots/refactor/quote-single.png>)、[多行代码引用截图](<.screenshots/refactor/quote-multiline-code.png>)、[双引用截图](<.screenshots/refactor/quote-two-references.png>) |
 | 快捷键同键开关（v0.17.1） | 7 种场景通过 | 快捷键 `dsh-annotate.history` 实现同键开关：批注历史在屏显示时再按收起（浮动页则关闭），未显示或侧栏已收起时按下打开/切到批注历史；名称显示「开关批注历史」；涵盖已展开、已收起、浮动页、其它 tab 激活等 7 种场景；[JSON](<.screenshots/refactor/evidence/hotkey-toggle.json>) |
 | 历史畸形围栏修复（v0.17.2） | 20 项检查通过 | 历史列表标记与围栏同行（如 1. 紧跟三个反引号）在渲染前规范化为「列表项内代码块」，comment 不再被吞入代码块，无裸露围栏与空代码块；独立合法围栏保持原样；[JSON](<.screenshots/refactor/legacy-fence-after.json>)、[对比截图: 修复前](<.screenshots/refactor/legacy-fence-before.png>)、[对比截图: 修复后](<.screenshots/refactor/legacy-fence-after.png>) |
 | Reader 真正官方渲染 | 13 状态通过 | 正文过滤、限定 source、移出不关/外部输入、Esc/拖动/右键、640px 宽 + 30vh 高度上限、正文避输入框自动选位、拖动后仍不遮输入框、侧栏面板内水平居中/跟随条目（04b 探针，忽略输入框）、`::highlight(dsh-annotate-reader)` 为业务蓝 `--dsw-alias-state-business-primary`（fixture computed `rgb(65,118,230)` = #4176e6，主题浅色 #7aaaff/深色 #4176e6）的 underline+dashed、1.5px/offset 2px、背景透明无填充色、缺源提示、异步 Shiki Range、3 roots 全部 unmount；[JSON](<.screenshots/refactor/evidence/reader.json>) |
@@ -33,12 +34,13 @@
 | 快捷键注册（fixture 桩） | app 两套各 1 次注册通过 | `dsh-annotate.history` 只 `ctx.inject(['shortcuts'])` 一次；断言 6 个默认档位与 `desktop/web mac/win=Cmd/Ctrl+Alt+Shift+A`、`web:linux=Ctrl+Shift+.`；`resolve({target})` 返回 handled 且 `run()` 经 `openTabFromTarget('dsh-annotate-history', target)` 打开批注 tab 并实时计数；[fallback JSON](<.screenshots/refactor/evidence/app-fallback.json>)、[native JSON](<.screenshots/refactor/evidence/app-native.json>) |
 | 官方代码 DOM 语言元数据 | 可选 probe 通过 | 记录 Shiki `data-code-block-banner` infostring；[code-dom.txt](<.screenshots/refactor/evidence/code-dom.txt>) |
 
-### v0.16.1–v0.17.2 流程覆盖点
+### v0.16.1–v0.17.3 流程覆盖点
 
+- v0.17.3 追问引用块渲染：已发送用户消息中的每条追问引用结构化渲染为 `div.dshAnnoQuoteBlock` 引用块；左侧 2px 竖线（`var(--dsw-alias-label-caption)`，与宿主 Markdown blockquote 一致）+ 14px 内缩，竖线完整包裹原文（`.dshAnnoQuoteOrigin`）与注释（`.dshAnnoQuoteNote`）；原文可见文字使用弱化色（实测 `rgb(97,102,107)`），注释使用正常正文色（实测 `rgb(15,17,21)`）；两者左对齐（边缘差 0px），comment 前无任何 `>`/破折号前缀；原文中的 `!n-m!` 保持为独立可点击跳转与高亮闪烁的 chip（accent 色）；原文与注释内的数学公式经 KaTeX 正常渲染；多行代码引用因 v0.17.2 选区投影规则，在 origin 内按硬换行纯文本段落呈现（非代码块）；无引用消息保持单一富文本根，渲染器缺失时整段降级为纯文本；store 晚到时先展示纯文本，到达后按签名自动升级为引用块。
 - v0.17.1 快捷键同键开关：`dsh-annotate.history` 实现同键开关（toggle）。在屏显示批注历史时再按收起（浮动页则关闭），未在屏或已收起时按下打开并切换到批注历史页；设置中显示名称「开关批注历史」；在 fallback 与 native 双环境覆盖 7 种状态分支。
 - v0.17.2 代码无围栏与 quote 共用：正文选中代码（无论局部代码片段还是整块代码）在 DOM→Markdown 投影中导出为逐字纯文本，不添加代码围栏与语言标记；列表项与引用块内的代码保留合法前缀结构（首行完整前缀，续行缩进或加 `> `）；批注引用（`anchor.quote`）与剪贴板复制共用该投影，复制代码同样为无围栏纯文本；行内代码保持单反引号，独立公式保持整式。
 - v0.17.2 历史畸形围栏修复：针对历史版本产生的列表标记与围栏同行（如 1. 紧跟三个反引号）畸形，`markdownKeepBreaks` 预处理入口的 `normalizeLegacyFences` 将其规范化为「列表标记行 + 缩进代码块」，恢复正常的列表项代码块结构，comment 恢复为独立段落；独立成行的合法围栏保持原样；无闭合时保守仅丢弃畸形开围栏。
-- v0.17.0–v0.17.2 用户消息 Markdown 渲染：气泡保持完整 Markdown 渲染（行内公式 $E=mc^2$、独立公式 $$\int_0^1 x^2\,dx$$、粗体、行内代码、js 围栏代码块及单换行硬换行）；生成 `.dshAnnoRich`（`[data-dsh-anno-rich]`）容器且原 `[data-message-bubble]` 隐藏（`display: none` / `data-dsh-anno-rich-hidden`）；`.dshAnnoRich .katex` ≥ 2、`.katex-display` 正常渲染；`strong`、行内 `code`、`pre code` 格式及代码块内部换行完全匹配；单换行按硬换行渲染（包含 `<br>`）；纯文本消息不增删字符；引用消息在富文本气泡中保持可点击的 `.dshAnnoUserTag` 交互标签；原文标记 hover 时浮窗仅显示 comment，comment 中的数学公式经 KaTeX 正常渲染，纯文本 comment 保持既有 innerText 断言不变；侧栏批注历史条目对含有 Markdown/公式的 quote 与 note 启用 `RichMarkdown`，纯文本条目不生成 `.markdown` 容器；自愈测试：模拟宿主气泡重挂或整行重建后，≤2s（实测 ≤1 个 tick 周期约 900ms）内恢复唯一富文本容器，且在 ≥3s 的连续周期内容器 DOM 身份稳定、无重复或闪烁；降级与清理：无 snapshot 节点时回退为宿主纯文本；无官方渲染器时降级为 `.dshAnnoRichFallback` 纯文本展示；fixture 卸载插件后所有富文本容器完全移除、原宿主气泡恢复显示。
+- v0.17.0–v0.17.3 用户消息 Markdown 渲染：气泡保持完整 Markdown 渲染（行内公式 $E=mc^2$、独立公式 $$\int_0^1 x^2\,dx$$、粗体、行内代码、js 围栏代码块及单换行硬换行）；生成 `.dshAnnoRich`（`[data-dsh-anno-rich]`）容器且原 `[data-message-bubble]` 隐藏（`display: none` / `data-dsh-anno-rich-hidden`）；`.dshAnnoRich .katex` ≥ 2、`.katex-display` 正常渲染；`strong`、行内 `code`、`pre code` 格式及代码块内部换行完全匹配；单换行按硬换行渲染（包含 `<br>`）；纯文本消息不增删字符；引用消息在富文本气泡中保持可点击的 `.dshAnnoUserTag` 交互标签；原文标记 hover 时浮窗仅显示 comment，comment 中的数学公式经 KaTeX 正常渲染，纯文本 comment 保持既有 innerText 断言不变；侧栏批注历史条目对含有 Markdown/公式的 quote 与 note 启用 `RichMarkdown`，纯文本条目不生成 `.markdown` 容器；自愈测试：模拟宿主气泡重挂或整行重建后，≤2s（实测 ≤1 个 tick 周期约 900ms）内恢复唯一富文本容器，且在 ≥3s 的连续周期内容器 DOM 身份稳定、无重复或闪烁；降级与清理：无 snapshot 节点时回退为宿主纯文本；无官方渲染器时降级为 `.dshAnnoRichFallback` 纯文本展示；fixture 卸载插件后所有富文本容器完全移除、原宿主气泡恢复显示。
 - 点「追问」：只建记录并打原文标记；draft 不变、无 occurrence、无 focus、无 insertReference，**没有任何 `.dshAnnoToast`**，body 不含「已创建追问」。
 - 侧栏右键：直接打开 `.dshAnnoReader` 预览该条原文；不出现 `.dshAnnoMenu`/`.dshAnnoMenuRow`，不触发 `.dshAnnoFlash` 跳原文；Esc 关闭，同一条目再次右键可 toggle 关闭。
 - `!Nn-m!` 笔记索引：手打到输入框后新建**当前提问轮**追问，token 改写为新编号 chip，笔记正文紧跟 chip 成为 comment；原笔记记录与正文不变。发送后从已发送消息回填 comment；`!N9-9!` 等无效索引保持纯文本，不建记录、不成 chip、不改 draft。
@@ -56,6 +58,7 @@
 
 ## 明确局限
 
+- **多行代码引用的 origin 为纯文本段落**：多行代码引用的 origin 因 v0.17.2 统一采用「选中代码无围栏」的纯文本投影，在引用块内按硬换行纯文本段落呈现（非代码块），符合产品设计预期。
 - **正文代码复制为纯文本**：正文选中代码不再带代码围栏与语言标记，与批注 quote 共用无围栏纯文本投影，属于产品设计决策。
 - **历史畸形围栏修复范围**：`normalizeLegacyFences` 仅针对列表标记与代码围栏同行（如 1. 紧跟三个反引号）的畸形进行规范化，引用块同行的历史畸形不在本次规范化范围内。
 - **合成 fixture 不是 3080 真实 GUI 端到端验收**：测试使用合成宿主与严格 fake ctx，没有真实 session、真实 RPC 通信、生产模型响应、分页加载或跨会话持久化。
@@ -83,9 +86,17 @@
 
 ## 进程与 managed jobs 收尾
 
-- 本轮（v0.17.2）回归套件全部通过：7 个 GUI 套件（app fallback、app native、user-markdown、copy、rich、renderer、reader）全部 PASS；
-- Node 测试 76/76 保持通过（49 个纯逻辑/投影/规范化测试 + 27 个安装脚本测试）；
-- 最终构建/检查为前台执行：`npm run build` exit 0、`npm run check` exit 0（Node 76/76）、`git diff --check` exit 0；测试结束无遗留悬挂进程。
+- 本轮（v0.17.3）回归套件全部通过：
+  - `user-markdown` 套件 PASS（199 checks / 14 states；覆盖单引用、纯 comment 引用、多行代码引用、双引用、无 comment、单根、自愈、`?nomarkdown=1` 降级、dispose）；
+  - `quote` 专项 PASS（5 cases / 96 checks）；
+  - `copy` 套件 PASS（18 cases / 91 states）；
+  - `rich` 套件 PASS（2 questions / 6 states）；
+  - `app fallback` 2 轮全部 PASS（54 states / sent=5）；
+  - `app --native` 2 轮全部 PASS（54 states / sent=5）；
+  - `renderer` 套件 PASS；
+  - `reader` 套件 PASS（13 states）；
+- Node 测试 89/89 保持通过（pure 48 个测试，含新增 13 个 planUserRich 单测 + reader 14 个 + 安装脚本 27 个）；
+- 最终构建/检查为前台执行：`npm run build -- --check` exit 0、`node --check lib/client.js` exit 0、`git diff --check` exit 0；测试结束无遗留悬挂进程与端口。
 
 ## 接管
 

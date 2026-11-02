@@ -141,6 +141,29 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoSbRich p { margin: .3em 0; }
 .dshAnnoSbRich :first-child { margin-top: 0; }
 .dshAnnoSbRich :last-child { margin-bottom: 0; }
+/* ---------- sent-message question quote blocks ----------
+   A located !id! “quote” row (plus the user's comment after it) renders as a
+   blockquote-like card without any blockquote marker characters: the left
+   border wraps both the weak-coloured origin and the normal-coloured comment,
+   and both share one left edge (the border + padding live on the block only). */
+/* Match the host's own Markdown blockquote chrome: --dsw-alias-border-l2 is
+   only 10% black in the light theme, while blockquote uses the caption label
+   colour. Same width (2px) and the same 14px content inset, so the origin and
+   the comment keep one shared left edge. */
+.dshAnnoQuoteBlock { border-left: 2px solid var(--dsw-alias-label-caption, #999);
+  padding-left: 14px; margin: .45em 0; }
+.dshAnnoQuoteOrigin { color: var(--dsw-alias-label-secondary, #aaa); }
+/* The official MarkdownText root sets the primary label colour; inherit the
+   weak colour here instead (links/code inside keep their own colours). */
+.dshAnnoQuoteOrigin > div { color: inherit; }
+/* The row tag chip stays the accent colour even inside the weakened origin. */
+.dshAnnoQuoteOrigin .dshAnnoUserTag { color: var(--dshAnnoAccent); }
+.dshAnnoQuoteNote { color: inherit; }
+.dshAnnoQuoteNote > div { color: inherit; }
+.dshAnnoRich .dshAnnoQuoteBlock p:first-child { margin-top: 0; }
+.dshAnnoRich .dshAnnoQuoteBlock p:last-child { margin-bottom: 0; }
+.dshAnnoRich .dshAnnoQuoteOrigin > div > :last-child { margin-bottom: .2em; }
+.dshAnnoRichPart { margin: .45em 0; }
 `;
 function injectStyles() {
   if (document.getElementById(STYLE_ID)) return;

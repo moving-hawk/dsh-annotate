@@ -1,4 +1,4 @@
-# dsh-annotate 重构设计 · v0.17.2
+# dsh-annotate 重构设计 · v0.17.3
 
 本文件描述当前实现，替代旧版本逐节叠加的设计稿；操作说明见 [README](<README.md>)，验证状态见 [SUMMARY](<SUMMARY.md>)。
 
@@ -211,7 +211,7 @@ Web·Linux 只接受 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，且 `Ctrl+/` �
 - 读取 `kind === 'user'` 的节点，按顺序提取 `data.content` 或 `data.blocks` 中 `type|kind === 'text'` 的文本块；
 - 多个文本块以 `\n` 连接；无节点或无文本时返回空字符串并安全降级。
 
-### 10.3 容器契约与 DOM 拓扑
+### 10.3 容器契约、分段规划与追问引用块
 对每一条已发送用户行（`USER_ROW_SELECTOR`）：
 1. **隐藏原生气泡**：定位原气泡 `bubble = row.querySelector('[data-message-bubble]:not([data-dsh-anno-rich])')`，备份原 `style` 属性后设置 `bubble.style.display = 'none'`，并标记 `data-dsh-anno-rich-hidden=""`。原生气泡保持挂载，供既有的 `detectSent()` 与引用反查继续读取。
 2. **创建富文本兄弟容器**：在原气泡后插入（`bubble.parentNode.insertBefore(container, bubble.nextSibling)`）：
@@ -224,7 +224,16 @@ Web·Linux 只接受 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，且 `Ctrl+/` �
    </div>
    ```
    复制原气泡的完整 className（宿主 CSS module 哈希类名，含背景/圆角/内边距与 `white-space:pre-wrap`），保证视觉外观完全一致；通过 `dshAnnoRich` 选择器覆盖宿主对用户气泡的 `white-space: pre-wrap`，恢复为 `white-space: normal`。同时保留代码块内部的 `white-space: pre`。
-3. **行级标记**：在宿主 row 标记 `data-dsh-anno-rich-row="<nodeKey>"`；内部状态 Map 记录 `{row, bubble, container, text, hiddenStyle, nodeKey}`。
+3. **分段规划与追问引用块（`planUserRich`）**：
+   - 用户消息在挂载前由 `planUserRich(raw, itemFor)` 规划渲染结构。通过正则扫描 `!(\d+-\d+)!`，结合 store 查询（`itemFor(id)`）定位已记录的追问。
+   - **定位规则**：先按 `annotationRowText(item)` 原样精确匹配；若未命中则回退至以 token 为起点的 `locateLooseRow` 容错匹配；匹配成功后，通过 `commentAfter` 截取行尾至 Markdown 硬换行、下一条引用或文本末尾的内容作为 comment。
+   - **分段渲染结构**：若消息不含有效引用，保持单根渲染；若包含引用块，则划分为普通文本段（`kind: 'text'`）与引用块（`kind: 'quote'`）。
+     - 文本段生成 `<div class="dshAnnoRichPart" data-dsh-anno-rich-part>`；
+     - 引用块生成 `<div class="dshAnnoQuoteBlock" data-dsh-anno-quote="<id>">`，内部包含弱化色的原文容器 `<div class="dshAnnoQuoteOrigin" data-dsh-anno-quote-origin>` 与正常正文色的注释容器 `<div class="dshAnnoQuoteNote" data-dsh-anno-quote-note>`。
+   - **引用块样式契约**：左侧带 2px 竖线（`border-left: 2px solid var(--dsw-alias-label-caption, #999)`）与 14px 内缩，与宿主 Markdown blockquote 规格一致，竖线统一包裹原文与 comment；原文使用弱化色（`color: var(--dsw-alias-label-secondary, #aaa)`），comment 保持正常正文色；两者左对齐，comment 前不添加任何 `>` 或破折号等前缀。原文内的 `!n-m!` 交互 chip 仍强制保持 accent 强调色。
+   - **独立根挂载与降级**：每个子段落（text part / origin / note）拥有独立的官方 `MarkdownText` React 根。若任一子容器挂载失败或环境缺少渲染器，全消息原子性回退至单一 `.dshAnnoRichFallback` 纯文本容器展示，避免半渲染破损。
+4. **行级标记与签名自愈**：在宿主 row 标记 `data-dsh-anno-rich-row="<nodeKey>"`；内部状态 Map 记录 `{row, bubble, container, text, hiddenStyle, nodeKey, children, signature}`。签名由分段哈希组成，当会话 store 异步加载完成导致追问从普通文本识别为引用块时，签名变化将驱动容器平滑升级为引用块结构。
+5. **交互标签装饰顺序**：容器插入 DOM 后，`decorateUserRichTags` 遍历容器内部（包含各 `.dshAnnoQuoteOrigin` 与文本段），将文本中的 `!n-m!` 转换为可点击跳转与高亮的交互标签。通过 `requestAnimationFrame` 在 React 异步 commit 后的下一帧完成二次装饰。
 
 ### 10.4 换行保留与文本预处理（`markdownKeepBreaks`）
 用户在输入框键入的普通单换行符合聊天直觉，而标准 Markdown 默认会将单换行合并为空格。`markdownKeepBreaks` 运行逐行状态机，在挂载前对原始文本进行保守转换：

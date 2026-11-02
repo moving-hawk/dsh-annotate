@@ -45,6 +45,7 @@ exports.__internals = {
   decorateUserTags: decorateUserTags,
   decorateUserRichTags: decorateUserRichTags,
   syncUserRichRows: syncUserRichRows,
+  planUserRich: planUserRich,
   teardownUserRich: teardownUserRich,
   teardownAllUserRich: teardownAllUserRich,
   markdownKeepBreaks: markdownKeepBreaks,

@@ -479,7 +479,12 @@ function createApp(ctx) {
     try {
       rendered = syncUserRichRows(function(key) {
         return userNodeText(snapshot, key);
-      }, state.sessionId);
+      }, state.sessionId, function(id) {
+        // Store lookup for the question-row plan: a sent message renders its
+        // `!id!` row as a quote block only while the record exists; a missing
+        // record (or a hand-typed literal token) stays plain text.
+        return store.get(id);
+      });
     } catch (error) {
       if (window.console && window.console.warn) {
         window.console.warn('dsh-annotate: sync user rich rows failed', error);

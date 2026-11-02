@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.17.2 sent user message Markdown rendering: synthetic-host black-box suite.
+"""v0.17.3 sent user message Markdown rendering: synthetic-host black-box suite.
 
 The host renders a sent user message as a plain inline text node inside
 `div[data-message-bubble]`; the plugin hides that bubble (keeping it as the
@@ -353,6 +353,152 @@ def run_suite(driver, wait):
                 time.sleep(0.3)
         raise last
 
+    # v0.17.3 question quote blocks. The contract is selector-based:
+    # .dshAnnoQuoteBlock[data-dsh-anno-quote] with a weakened
+    # [data-dsh-anno-quote-origin] and a normal [data-dsh-anno-quote-note].
+    QUOTE_DUMP_DEF = r'''
+window.__quoteDump = function(rich){
+  if(!rich) return null;
+  const probe=document.createElement('span');
+  probe.style.cssText='position:fixed;left:-9999px;color:var(--dsw-alias-label-secondary, #aaa)';
+  document.body.appendChild(probe);
+  const weakColor=getComputedStyle(probe).color;
+  probe.remove();
+  const rect=(el)=>{const r=el.getBoundingClientRect();
+    return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,
+      width:r.width,height:r.height};};
+  const blocks=[...rich.querySelectorAll('[data-dsh-anno-quote]')].map(b=>{
+    const origin=b.querySelector('[data-dsh-anno-quote-origin]');
+    const note=b.querySelector('[data-dsh-anno-quote-note]');
+    return {id:b.getAttribute('data-dsh-anno-quote'),cls:b.className,
+      childCount:b.children.length,rect:rect(b),
+      borderLeftWidth:parseFloat(getComputedStyle(b).borderLeftWidth)||0,
+      paddingLeft:parseFloat(getComputedStyle(b).paddingLeft)||0,
+      origin:origin?{cls:origin.className,text:origin.textContent,
+        inner:origin.innerText,
+        color:getComputedStyle(origin).color,
+        textColor:(()=>{const el=origin.querySelector('p, div');
+          return el?getComputedStyle(el).color:null;})(),
+        paddingLeft:parseFloat(getComputedStyle(origin).paddingLeft)||0,
+        rect:rect(origin),katex:origin.querySelectorAll('.katex').length,
+        mdCode:origin.querySelectorAll('.md-code-block').length,
+        pre:origin.querySelectorAll('pre').length,
+        codes:[...origin.querySelectorAll('pre code')].map(c=>c.textContent),
+        tags:[...origin.querySelectorAll('[data-dsh-anno-user-tag]')].map(t=>({
+          id:t.getAttribute('data-dsh-anno-user-tag'),
+          tagAttr:t.getAttribute('data-dsh-anno-tag'),
+          visible:t.getClientRects().length>0,cls:t.className}))}:null,
+      note:note?{cls:note.className,text:note.textContent,
+        color:getComputedStyle(note).color,
+        textColor:(()=>{const el=note.querySelector('p, div');
+          return el?getComputedStyle(el).color:null;})(),
+        paddingLeft:parseFloat(getComputedStyle(note).paddingLeft)||0,
+        rect:rect(note),katex:note.querySelectorAll('.katex').length,
+        mdCode:note.querySelectorAll('.md-code-block').length}:null};
+  });
+  const tagCount=rich.querySelectorAll('[data-dsh-anno-quote-note]').length;
+  return {weakColor:weakColor,blocks:blocks,quoteCount:blocks.length,
+    noteCount:tagCount,
+    parts:[...rich.querySelectorAll('[data-dsh-anno-rich-part]')].map(p=>({
+      text:p.textContent,cls:p.className})),
+    directChildren:[...rich.children].map(c=>({
+      tag:c.tagName.toLowerCase(),cls:c.className,
+      quote:c.hasAttribute('data-dsh-anno-quote'),
+      part:c.hasAttribute('data-dsh-anno-rich-part')})),
+    text:rich.textContent};
+};
+'''
+
+    def quote_helper():
+        js(QUOTE_DUMP_DEF)
+        return True
+
+    def quote_dump(row_key):
+        row = js('return document.querySelector(\'#transcript '
+                 '[data-chat-flow-kind="user"][data-chat-node-key="' +
+                 row_key + '"]\');')
+        return js('return window.__quoteDump('
+                  'arguments[0].querySelector(".dshAnnoRich"));', row)
+
+    def check_quote_block(dump, anno_id, label, expect_note=True,
+                          expect_katex_origin=0, expect_code=False):
+        """Shared v0.17.3 quote-block invariants for one block in a message."""
+        block = None
+        for entry in (dump or {}).get('blocks', []):
+            if entry['id'] == anno_id:
+                block = entry
+                break
+        check('quote %s: block for %s exists' % (label, anno_id),
+              block is not None, {'blocks': [e['id'] for e in
+                                            (dump or {}).get('blocks', [])]})
+        origin = block['origin']
+        note = block['note']
+        check('quote %s: origin and comment children present' % label,
+              origin is not None and (note is not None if expect_note
+                                      else note is None),
+              {'origin': origin is not None, 'note': note is not None,
+               'childCount': block['childCount']})
+        check('quote %s: block has exactly the origin+comment children' % label,
+              block['childCount'] == (2 if expect_note else 1),
+              block['childCount'])
+        check('quote %s: wrapped by a left border/padding' % label,
+              block['borderLeftWidth'] > 0 and block['paddingLeft'] > 0,
+              {'borderLeftWidth': block['borderLeftWidth'],
+               'paddingLeft': block['paddingLeft']})
+        check('quote %s: left rule spans origin and comment' % label,
+              block['rect']['top'] <= origin['rect']['top'] + 0.5 and
+              block['rect']['bottom'] >= note['rect']['bottom'] - 0.5
+              if expect_note else
+              block['rect']['top'] <= origin['rect']['top'] + 0.5 and
+              block['rect']['bottom'] >= origin['rect']['bottom'] - 0.5,
+              {'block': block['rect'], 'origin': origin['rect'],
+               'note': note['rect'] if note else None})
+        check('quote %s: origin uses the weakened label colour' % label,
+              origin is not None and origin['color'] == dump['weakColor'],
+              {'origin': origin['color'] if origin else None,
+               'weak': dump['weakColor']})
+        check('quote %s: visible origin text uses the weakened colour' % label,
+              origin is not None and origin['textColor'] is not None and
+              origin['textColor'] == dump['weakColor'],
+              {'textColor': origin['textColor'] if origin else None,
+               'weak': dump['weakColor']})
+        if expect_note:
+            check('quote %s: comment keeps the normal text colour' % label,
+                  note is not None and note['color'] != origin['color'], note)
+            check('quote %s: visible comment text keeps the normal colour' % label,
+                  note is not None and note['textColor'] is not None and
+                  note['textColor'] == note['color'] and
+                  note['textColor'] != dump['weakColor'],
+                  {'textColor': note['textColor'] if note else None,
+                   'noteColor': note['color'] if note else None,
+                   'weak': dump['weakColor']})
+            check('quote %s: origin and comment left edges align' % label,
+                  note is not None and
+                  abs(origin['rect']['left'] - note['rect']['left']) < 1,
+                  {'originLeft': origin['rect']['left'],
+                   'noteLeft': note['rect']['left']})
+            check('quote %s: origin and comment share padding-left' % label,
+                  abs(origin['paddingLeft'] - note['paddingLeft']) < 0.5,
+                  {'origin': origin['paddingLeft'],
+                   'note': note['paddingLeft']})
+            check('quote %s: comment has no marker prefix' % label,
+                  note is not None and not note['text'].lstrip().startswith(
+                      ('—', '-', '>', '|')), note['text'] if note else None)
+        if expect_katex_origin:
+            check('quote %s: quote math rendered in origin' % label,
+                  origin is not None and origin['katex'] >= 1,
+                  origin['katex'] if origin else None)
+        if expect_code:
+            check('quote %s: multi-line quote keeps its code text' % label,
+                  origin is not None and
+                  'function square(x)' in origin['text'] and
+                  'const b = 2;' in origin['text'],
+                  origin['text'] if origin else None)
+            check('quote %s: multi-line quote keeps its line breaks' % label,
+                  origin is not None and '\n' in origin['inner'],
+                  origin['inner'] if origin else None)
+        return block
+
     # ---------------------------------------------------------------- phase 0
     driver.get(URL)
     wait.until(lambda d: d.find_element(By.ID, 'status').text.startswith(
@@ -364,8 +510,8 @@ def run_suite(driver, wait):
  rich:document.querySelectorAll('.dshAnnoRich').length,
  errors:window.fixtureEvidence.errors,violations:window.fixtureEvidence.violations,
  network:window.fixtureEvidence.networkAttempts,sent:window.fixtureEvidence.sent.length};''')
-    check('ready v0.17.2', 'READY v0.17.2' in ready['status'], ready['status'])
-    check('version 0.17.2', ready['version'] == '0.17.2', ready['version'])
+    check('ready v0.17.3', 'READY v0.17.3' in ready['status'], ready['status'])
+    check('version 0.17.3', ready['version'] == '0.17.3', ready['version'])
     check('initial fixture clean', initial['rows'] == 0 and initial['rich'] == 0 and
           initial['sent'] == 0 and initial['errors'] == [] and
           initial['violations'] == [] and initial['network'] == [], initial)
@@ -559,6 +705,181 @@ return t?{text:t.innerText,katex:t.querySelectorAll('.katex').length,
           plain_tip['rich'] == 0, plain_tip)
     hide_tip()
 
+    # ------------------------- phase 4b: v0.17.3 question quote blocks
+    quote_helper()
+    quote_evidence = {'version': state['version'], 'cases': {}, 'checks': []}
+
+    # 1) The already-sent math reference (user-4): one quote block, weakened
+    #    origin, normal comment, left rule and aligned left edges.
+    scroll_into_view(js('return document.querySelector(\'#transcript '
+                        '[data-chat-flow-kind="user"][data-chat-node-key="user-4"]\');'))
+    wait_fonts_ready()
+    single = quote_dump('user-4')
+    single_block = check_quote_block(single, question_a['id'], 'single',
+                                     expect_katex_origin=1)
+    check('quote single: message has exactly one quote block',
+          single['quoteCount'] == 1, single['quoteCount'])
+    single_note = single_block['note']['text']
+    check('quote single: comment text starts with the typed comment, no prefix',
+          single_note.lstrip().startswith('COMMENT 含') and
+          not single_note.lstrip().startswith(('—', '-', '>', '|')),
+          single_note)
+    check('quote single: comment formula rendered',
+          single_block['note']['katex'] >= 1, single_block['note']['katex'])
+    single_tags = [tag for tag in single_block['origin']['tags']
+                   if tag['visible']]
+    check('quote single: !id! chip stays visible inside origin',
+          len(single_tags) == 1 and single_tags[0]['id'] == question_a['id'],
+          single_block['origin']['tags'])
+    check('quote single: origin and comment are in origin-before-comment order',
+          single_block['origin']['rect']['top'] <=
+          single_block['note']['rect']['top'] + 0.5, single_block)
+    quote_evidence['cases']['single'] = {'key': 'user-4',
+                                         'anno': question_a['id'],
+                                         'dump': single}
+    observe('quote-single', screenshot=True, extra={'quote': single})
+
+    # The plain-comment reference (user-5) must show the typed comment verbatim:
+    # no KaTeX duplication and no marker glyph in front of it.
+    plain_quote = quote_dump('user-5')
+    plain_block = check_quote_block(plain_quote, question_b['id'], 'plain')
+    check('quote plain: message has exactly one quote block',
+          plain_quote['quoteCount'] == 1, plain_quote['quoteCount'])
+    check('quote plain: comment textContent equals the typed comment',
+          plain_block['note']['text'].strip() == COMMENT_PLAIN,
+          plain_block['note']['text'])
+    check('quote plain: comment renders no math',
+          plain_block['note']['katex'] == 0, plain_block['note']['katex'])
+    check('quote plain: origin carries the quoted text and the !id! chip',
+          'Alpha' in plain_block['origin']['text'] and
+          any(tag['visible'] for tag in plain_block['origin']['tags']),
+          plain_block['origin'])
+    scroll_into_view(js('return document.querySelector(\'#transcript '
+                        '[data-chat-flow-kind="user"][data-chat-node-key="user-5"]\');'))
+    wait_fonts_ready()
+    quote_evidence['cases']['plain_comment'] = {
+        'key': 'user-5', 'anno': question_b['id'], 'dump': plain_quote}
+
+    # 2) A whole-code selection sent as a quote: multi-line origin keeps the
+    #    code block and a normal-coloured comment follows it.
+    code_element = driver.find_element(By.CSS_SELECTOR, '#source-1 pre code')
+    code_body = code_element.get_attribute('textContent')
+    question_c = create_question(code_element, 0, len(code_body))
+    set_draft('!' + question_c['id'] + '! CODE_COMMENT')
+    wait.until(lambda d: len(js('return window.fixtureState().occurrences')) == 1)
+    send(5)
+    wait.until(lambda d: (item(question_c['id']) or {}).get('note') ==
+               'CODE_COMMENT')
+    wait.until(lambda d: (item(question_c['id']) or {}).get('sentAt') is not None)
+    rich_wait('user-6', require=('tag',))
+    time.sleep(0.5)
+    scroll_into_view(js('return document.querySelector(\'#transcript '
+                        '[data-chat-flow-kind="user"][data-chat-node-key="user-6"]\');'))
+    wait_fonts_ready()
+    code_quote = quote_dump('user-6')
+    code_block = check_quote_block(code_quote, question_c['id'], 'code',
+                                   expect_code=True)
+    stored_c = item(question_c['id']) or {}
+    check('quote code: stored quote is the verbatim code selection',
+          stored_c.get('anchor', {}).get('quote') == code_body.strip(),
+          stored_c.get('anchor', {}).get('quote'))
+    # The rendered paragraph trims continuation indentation (Markdown), but the
+    # text of every selected line must survive, in the original order.
+    code_lines = [line.strip() for line in code_body.split('\n') if line.strip()]
+    line_positions = [code_block['origin']['text'].find(line) for line in code_lines]
+    check('quote code: quote keeps the selected code lines verbatim and in order',
+          -1 not in line_positions and
+          line_positions == sorted(line_positions),
+          {'lines': code_lines, 'positions': line_positions})
+    check('quote code: projected quote contains no fence characters',
+          '```' not in code_block['origin']['text'] and
+          '~~~' not in code_block['origin']['text'],
+          code_block['origin']['text'])
+    check('quote code: comment text equals CODE_COMMENT',
+          code_block['note']['text'].strip() == 'CODE_COMMENT',
+          code_block['note']['text'])
+    quote_evidence['cases']['multi_line_code'] = {
+        'key': 'user-6', 'anno': question_c['id'], 'dump': code_quote}
+    observe('quote-multiline-code', screenshot=True, extra={'quote': code_quote})
+
+    # 3) One message with two references -> two blocks in message order.
+    after_paragraph = js("return [...document.querySelectorAll('#source-1 p')]"
+                         ".find(p=>p.textContent.includes('After code final'));")
+    question_d = create_question(plain_paragraph, 0, 5)
+    question_e = create_question(after_paragraph, 0, 5)
+    set_draft('!' + question_d['id'] + '! D_ONE\n!' + question_e['id'] + '! E_TWO')
+    wait.until(lambda d: len(js('return window.fixtureState().occurrences')) == 2)
+    send(6)
+    wait.until(lambda d: (item(question_d['id']) or {}).get('note') == 'D_ONE')
+    wait.until(lambda d: (item(question_e['id']) or {}).get('note') == 'E_TWO')
+    rich_wait('user-7', require=('tag',))
+    time.sleep(0.5)
+    scroll_into_view(js('return document.querySelector(\'#transcript '
+                        '[data-chat-flow-kind="user"][data-chat-node-key="user-7"]\');'))
+    wait_fonts_ready()
+    two_quotes = quote_dump('user-7')
+    check('quote two: message has exactly two quote blocks',
+          two_quotes['quoteCount'] == 2,
+          [entry['id'] for entry in two_quotes['blocks']])
+    check('quote two: blocks follow the message order',
+          [entry['id'] for entry in two_quotes['blocks']] ==
+          [question_d['id'], question_e['id']],
+          [entry['id'] for entry in two_quotes['blocks']])
+    check('quote two: blocks are laid out top to bottom',
+          two_quotes['blocks'][0]['rect']['top'] <=
+          two_quotes['blocks'][1]['rect']['top'] + 0.5,
+          [entry['rect'] for entry in two_quotes['blocks']])
+    d_block = check_quote_block(two_quotes, question_d['id'], 'two-d')
+    e_block = check_quote_block(two_quotes, question_e['id'], 'two-e')
+    check('quote two: first comment matches the typed text',
+          d_block['note']['text'].strip() == 'D_ONE', d_block['note']['text'])
+    check('quote two: second comment matches the typed text',
+          e_block['note']['text'].strip() == 'E_TWO', e_block['note']['text'])
+    quote_evidence['cases']['two_references'] = {
+        'key': 'user-7', 'annos': [question_d['id'], question_e['id']],
+        'dump': two_quotes}
+    observe('quote-two-references', screenshot=True, extra={'quote': two_quotes})
+
+    # 4) A reference sent without a comment -> origin only, no comment node.
+    question_f = create_question(plain_paragraph, 0, 5)
+    set_draft('!' + question_f['id'] + '!')
+    wait.until(lambda d: len(js('return window.fixtureState().occurrences')) == 1)
+    send(7)
+    wait.until(lambda d: (item(question_f['id']) or {}).get('sentAt') is not None)
+    rich_wait('user-8', require=('tag',))
+    time.sleep(0.5)
+    no_comment = quote_dump('user-8')
+    no_comment_block = check_quote_block(
+        no_comment, question_f['id'], 'no-comment', expect_note=False)
+    check('quote no-comment: exactly one block and zero comment nodes',
+          no_comment['quoteCount'] == 1 and no_comment['noteCount'] == 0,
+          {'blocks': no_comment['quoteCount'], 'notes': no_comment['noteCount']})
+    check('quote no-comment: origin still carries the !id! chip',
+          any(tag['visible'] for tag in no_comment_block['origin']['tags']),
+          no_comment_block['origin']['tags'])
+    quote_evidence['cases']['no_comment'] = {
+        'key': 'user-8', 'anno': question_f['id'], 'dump': no_comment}
+
+    # 5) Messages without a reference keep the previous single-root Markdown.
+    for normal_key in ('user-2', 'user-3'):
+        normal = quote_dump(normal_key)
+        check('quote normal %s: no quote block' % normal_key,
+              normal['quoteCount'] == 0, normal['quoteCount'])
+        check('quote normal %s: no rich part wrapper' % normal_key,
+              normal['parts'] == [], normal['parts'])
+        check('quote normal %s: single root structure preserved' % normal_key,
+              len(normal['directChildren']) == 1 and
+              not normal['directChildren'][0]['quote'] and
+              not normal['directChildren'][0]['part'],
+              normal['directChildren'])
+
+    sent_total = len(js('return window.fixtureEvidence.sent;'))
+    quote_evidence['sentTotal'] = sent_total
+    quote_evidence['checks'] = [entry for entry in checks
+                                if entry['name'].startswith('quote ')]
+    (ROOT / 'evidence' / 'quote.json').write_text(
+        json.dumps(quote_evidence, ensure_ascii=False, indent=2))
+
     # ------------------------------------------------------ phase 5: sidebar
     driver.find_element(By.ID, 'open-sidebar').click()
     wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoSbTab')) == 3)
@@ -601,8 +922,8 @@ return t?{text:t.innerText,katex:t.querySelectorAll('.katex').length,
     observe('user-markdown-03-sidebar', screenshot=True)
 
     # --------------------------------------------------- phase 6: self-heal
-    check('four sent rows / four containers before self-heal',
-          js('return document.querySelectorAll(".dshAnnoRich").length') == 4,
+    check('%d sent rows / %d containers before self-heal' % (sent_total, sent_total),
+          js('return document.querySelectorAll(".dshAnnoRich").length') == sent_total,
           js('return document.querySelectorAll(".dshAnnoRich").length'))
 
     js('''const row=document.querySelector('#transcript [data-chat-flow-kind="user"]'
@@ -614,7 +935,7 @@ window.__richProbe=rich;rich.setAttribute('data-identity-probe','user-2');''')
         time.sleep(0.145)
     check('>=3s of ticks keep the same rich element (no flicker)',
           all(sample['same'] and sample['probe'] and sample['rowRich'] == 1 and
-              sample['page'] == 4 for sample in stable_samples),
+              sample['page'] == sent_total for sample in stable_samples),
           {'samples': len(stable_samples),
            'bad': [sample for sample in stable_samples
                    if not (sample['same'] and sample['probe'])]})
@@ -682,8 +1003,9 @@ return !!(rich&&rich.getClientRects().length>0&&
           rebuilt_row['richCount'] == 1 and rebuilt_row['rich']['katex'] >= 2,
           {'richCount': rebuilt_row['richCount'],
            'katex': rebuilt_row['rich']['katex']})
-    check('row rebuild keeps four page containers',
-          js('return document.querySelectorAll(".dshAnnoRich").length') == 4, None)
+    check('row rebuild keeps %d page containers' % sent_total,
+          js('return document.querySelectorAll(".dshAnnoRich").length') ==
+          sent_total, None)
 
     js('''const row=document.querySelector('#transcript [data-chat-flow-kind="user"]'
   +'[data-chat-node-key="user-2"]');const rich=row.querySelector('.dshAnnoRich');
@@ -694,7 +1016,7 @@ window.__richProbe2=rich;rich.setAttribute('data-identity-probe2','user-2');''')
         time.sleep(0.145)
     check('>=3s after healing the element identity is stable again',
           all(sample['same'] and sample['probe'] and sample['rowRich'] == 1 and
-              sample['page'] == 4 for sample in stable_after),
+              sample['page'] == sent_total for sample in stable_after),
           {'samples': len(stable_after),
            'bad': [sample for sample in stable_after
                    if not (sample['same'] and sample['probe'])]})
@@ -703,8 +1025,8 @@ window.__richProbe2=rich;rich.setAttribute('data-identity-probe2','user-2');''')
  .map(r=>({key:r.getAttribute('data-chat-node-key'),
            rich:r.querySelectorAll('.dshAnnoRich').length}));''')
     check('every sent row has exactly one container after healing',
-          all(entry['rich'] == 1 for entry in per_row) and len(per_row) == 4,
-          per_row)
+          all(entry['rich'] == 1 for entry in per_row) and
+          len(per_row) == sent_total, per_row)
 
     # --------------------------- phase 7: row without a snapshot user node
     js('''const transcript=document.getElementById('transcript');
@@ -724,7 +1046,8 @@ stack.append(bubble);row.append(stack);transcript.append(row);''')
           unbacked['richRowAttr'] is None and unbacked['bubble']['rects'] > 0 and
           unbacked['bubble']['display'] != 'none', unbacked)
     check('no-snapshot row adds no container and no page error',
-          js('return document.querySelectorAll(".dshAnnoRich").length') == 4 and
+          js('return document.querySelectorAll(".dshAnnoRich").length') ==
+          sent_total and
           js('return window.fixtureEvidence.errors.length') == 0,
           js('return window.fixtureEvidence.errors;'))
     js('''const row=document.querySelector('#transcript [data-chat-flow-kind="user"]'
@@ -736,9 +1059,11 @@ return {rich:document.querySelectorAll('.dshAnnoRich').length,
  richRows:document.querySelectorAll('[data-dsh-anno-rich-row]').length,
  hidden:document.querySelectorAll('[data-dsh-anno-rich-hidden]').length,
  sent:window.fixtureEvidence.sent};''')
-    check('dispose precondition: four containers / four hidden bubbles',
-          before_dispose['rich'] == 4 and before_dispose['richRows'] == 4 and
-          before_dispose['hidden'] == 4, before_dispose)
+    check('dispose precondition: %d containers / %d hidden bubbles' %
+          (sent_total, sent_total),
+          before_dispose['rich'] == sent_total and
+          before_dispose['richRows'] == sent_total and
+          before_dispose['hidden'] == sent_total, before_dispose)
     driver.find_element(By.ID, 'dispose').click()
     wait.until(lambda d: d.execute_script(
         'return window.fixtureEvidence.disposed;') is True)
@@ -749,6 +1074,8 @@ return {rich:document.querySelectorAll('.dshAnnoRich').length,
  richRows:document.querySelectorAll('[data-dsh-anno-rich-row]').length,
  hidden:document.querySelectorAll('[data-dsh-anno-rich-hidden]').length,
  richAttr:document.querySelectorAll('[data-dsh-anno-rich]').length,
+ quotes:document.querySelectorAll('[data-dsh-anno-quote]').length,
+ parts:document.querySelectorAll('[data-dsh-anno-rich-part]').length,
  bubbles:[...document.querySelectorAll(
   '#transcript [data-chat-flow-kind="user"][data-chat-node-key] [data-message-bubble]')]
   .map(b=>({display:getComputedStyle(b).display,rects:b.getClientRects().length,
@@ -760,6 +1087,9 @@ return {rich:document.querySelectorAll('.dshAnnoRich').length,
           disposed_dom['rich'] == 0 and disposed_dom['richRows'] == 0 and
           disposed_dom['hidden'] == 0 and disposed_dom['richAttr'] == 0,
           {k: disposed_dom[k] for k in ('rich', 'richRows', 'hidden', 'richAttr')})
+    check('dispose removes every quote block and rich part',
+          disposed_dom['quotes'] == 0 and disposed_dom['parts'] == 0,
+          {'quotes': disposed_dom['quotes'], 'parts': disposed_dom['parts']})
     check('dispose restores the host bubbles visibly',
           all(bubble['display'] != 'none' and bubble['rects'] > 0
               for bubble in disposed_dom['bubbles']), disposed_dom['bubbles'])
@@ -796,8 +1126,8 @@ def run_degraded(driver, wait):
     wait.until(lambda d: d.find_element(By.ID, 'status').text.startswith(
         ('READY', 'FAILED')))
     ready = observe('user-markdown-06-degraded-ready')
-    check('degraded boot still READY v0.17.2',
-          'READY v0.17.2' in ready['status'], ready['status'])
+    check('degraded boot still READY v0.17.3',
+          'READY v0.17.3' in ready['status'], ready['status'])
     check('degraded boot exposes the fixture switch',
           js('return window.fixtureNoMarkdown===true') and
           js('return window.fixtureEvidence.noMarkdown===true') and
@@ -846,6 +1176,38 @@ return {key:row.getAttribute('data-chat-node-key'),
           degraded['errors'] == [] and degraded['violations'] == [] and
           degraded['network'] == [],
           {k: degraded[k] for k in ('errors', 'violations', 'network')})
+    # A reference-shaped message must stay one fallback plain-text container
+    # with no quote blocks when the official Markdown renderer is missing.
+    ref_raw = (' !9-1! “文前 $x^2+y^2=z^2$”\n'
+               ' COMMENT 含 $\\frac{1}{2}$')
+    injected = js('return window.fixtureInjectUserMessage('
+                  '"user-degraded-ref", arguments[0]);', ref_raw)
+    check('degraded reference-like injection accepted',
+          injected.get('ok') is True, injected)
+    wait.until(lambda d: d.execute_script(
+        'const r=document.querySelector(\'#transcript [data-chat-flow-kind="user"]'
+        '[data-chat-node-key="user-degraded-ref"]\');'
+        'return !!r&&r.querySelector(".dshAnnoRich");'))
+    time.sleep(0.6)
+    degraded_ref = js('''
+const row=document.querySelector('#transcript [data-chat-flow-kind="user"][data-chat-node-key="user-degraded-ref"]');
+const rich=row.querySelector('.dshAnnoRich');
+return {fallback:!!rich&&rich.classList.contains('dshAnnoRichFallback'),
+ text:rich?rich.textContent:null,
+ quoteCount:row.querySelectorAll('[data-dsh-anno-quote]').length,
+ partCount:row.querySelectorAll('[data-dsh-anno-rich-part]').length,
+ katex:rich?rich.querySelectorAll('.katex').length:null,
+ richCount:row.querySelectorAll('.dshAnnoRich').length,
+ errors:window.fixtureEvidence.errors};''')
+    check('degraded reference message is one plain fallback container',
+          degraded_ref['fallback'] and degraded_ref['richCount'] == 1 and
+          degraded_ref['text'] == ref_raw and degraded_ref['katex'] == 0,
+          degraded_ref)
+    check('degraded reference message renders no quote block',
+          degraded_ref['quoteCount'] == 0 and degraded_ref['partCount'] == 0,
+          degraded_ref)
+    check('degraded reference message adds no error',
+          degraded_ref['errors'] == [], degraded_ref['errors'])
     driver.find_element(By.ID, 'open-sidebar').click()
     wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoSbTab')) == 3)
     check('degraded boot keeps the rest of the plugin working (sidebar)',
@@ -895,7 +1257,7 @@ LEGACY_GET_ROW = ('return document.querySelector(\'#transcript '
 
 
 def run_legacy_fence_after(driver, wait):
-    """v0.17.2 after regression for the legacy `1. ``` ` sent message.
+    """v0.17.3 after regression for the legacy `1. ``` ` sent message.
 
     The user's already-sent message text (list marker and fence opener on the
     same line) is injected through the fixture helper and must now render as
@@ -911,9 +1273,9 @@ def run_legacy_fence_after(driver, wait):
       errors:window.fixtureEvidence.errors,
       violations:window.fixtureEvidence.violations,
       network:window.fixtureEvidence.networkAttempts};''')
-    check('legacy after: ready v0.17.2', 'READY v0.17.2' in ready['status'],
+    check('legacy after: ready v0.17.3', 'READY v0.17.3' in ready['status'],
           ready['status'])
-    check('legacy after: version 0.17.2', ready['version'] == '0.17.2',
+    check('legacy after: version 0.17.3', ready['version'] == '0.17.3',
           ready['version'])
     check('legacy after: fixture safety counters empty',
           ready['errors'] == [] and ready['violations'] == [] and
