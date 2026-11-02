@@ -13,11 +13,11 @@ document.addEventListener('copy',event=>{const selected=window.getSelection()?.t
 window.__ModuleLoader__={create(o){window.fixtureModules=o.staticModules;record.expectedBootStops++;throw new Error('FixtureStop: module capture only; DSH boot denied');},load(entry){window.fixturePlugin=entry.factory(id=>{if(!window.fixtureModules[id])throw new Error('Unmapped require:'+id);return window.fixtureModules[id];});}};
 try{
  await import('/official/assets/index--TtJvO-i.js');
- const modules=window.fixtureModules, React=modules.react, h=React.createElement, {createRoot}=modules['react-dom/client'];
+ const modules=window.fixtureModules, primitives=modules['@deepseek-ai/dsh-client-ui-primitives'], React=modules.react, h=React.createElement, {createRoot}=modules['react-dom/client'];
  const text='Alpha beta prose target.\n\n文前 $x^2+y^2=z^2$ 文后。\n\n$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$\n\n```javascript\nfunction square(x) {\n  const b = 2;\n  return x * x + b;\n}\n```\n\nAfter code final paragraph.\n\n## Markdown 标记段\n\n**粗体** 与 *斜体* 与 ~~删除~~ 与 `行内代码` 与 [链接](https://example.com/docs)。\n\n- 列表一\n- 列表二\n\n> 引用行 **粗体引用**';
  const labels={code:{copyLabel:'复制代码',copiedLabel:'已复制'},footnotes:'脚注'};
  const sourceRoot=createRoot(document.getElementById('source-1'));let sourceRevision=0;
- function renderSource(){sourceRoot.render(h(modules['@deepseek-ai/dsh-client-ui-primitives'].MarkdownText,{key:sourceRevision,text,streaming:false,labels}));}
+ function renderSource(){sourceRoot.render(h(primitives.MarkdownText,{key:sourceRevision,text,streaming:false,labels}));}
  renderSource();
  const remount=document.createElement('button');remount.id='remount-source';remount.textContent='重挂合成正文';remount.onclick=()=>{sourceRevision++;renderSource();};document.querySelector('header').append(remount);
  const nodes=new Map([['source-1',{kind:'assistant-step',data:{status:'settled',turn:1,blocks:[{kind:'reasoning',text:'REASONING_MUST_NOT_APPEAR'},{kind:'text',text}]}}]]);
@@ -42,13 +42,41 @@ try{
  function openSidebar(){const Component=slots.get('sidebar.right.pane.tab|dsh-annotate/history');if(!Component)throw new Error('Sidebar slot missing');sidebarRoot??=createRoot(document.getElementById('sidebar'));sidebarRoot.render(h(Component));}
  document.getElementById('open-sidebar').onclick=openSidebar;
  const replyButton=document.createElement('button');replyButton.id='synthetic-reply';replyButton.textContent='添加合成回复引用';replyButton.onclick=()=>{const key='reply-2',reply='SYNTHETIC_REPLY !2-1!';nodes.set(key,{kind:'assistant-step',location:{turn:2},data:{status:'settled',turn:2,blocks:[{kind:'text',text:reply}]}});snapshot.order.push(key);const row=document.createElement('div');row.id=key;row.dataset.chatFlowKind='assistant-step';row.dataset.chatNodeKey=key;row.dataset.chatTurn='2';row.textContent=reply;document.getElementById('transcript').append(row);};document.querySelector('header').append(replyButton);
- document.getElementById('send').onclick=async()=>{let value=draft.value;for(const o of occurrences.slice().sort((a,b)=>b.offset-a.offset)){const serialized=await source.codec.serialize(o.ref);if(typeof serialized!=='string')throw new Error('codec returned non-string for '+o.ref);record.serialized??=[];record.serialized.push({ref:o.ref,text:serialized});value=value.slice(0,o.offset)+serialized+value.slice(o.offset+o.length);}record.sent.push(value);const turn=record.sent.length+1,key='user-'+turn;nodes.set(key,{kind:'user',location:{turn},data:{content:[{type:'text',text:value}]}});snapshot.order.push(key);const row=document.createElement('div');row.dataset.chatFlowKind='user';row.dataset.chatNodeKey=key;row.dataset.chatTurn=String(turn);const p=document.createElement('p');p.textContent=value;row.append(p);document.getElementById('transcript').append(row);occurrences=[];setDraft('');};
+ // Real host DOM for one sent user message (dsh-client-ui-chat UserText):
+ // [data-chat-flow-kind="user"][data-chat-node-key] > div (userStack) >
+ // div[data-message-bubble][data-text-interaction-source] > inline text node.
+ // UserText renders a bare text node, never a <p> wrapper.
+ function createUserStack(raw){const stack=document.createElement('div');stack.className='fixture-user-stack';const bubble=document.createElement('div');bubble.className='fixture-bubble';bubble.setAttribute('data-message-bubble','');bubble.setAttribute('data-text-interaction-source','');bubble.append(document.createTextNode(raw));stack.append(bubble);return stack;}
+ function createUserRow(key,raw,turn){const row=document.createElement('div');row.dataset.chatFlowKind='user';row.dataset.chatNodeKey=key;row.dataset.chatTurn=String(turn);row.append(createUserStack(raw));return row;}
+ function fixtureUserRows(){return [...document.querySelectorAll('#transcript [data-chat-flow-kind="user"][data-chat-node-key]')];}
+ function fixtureUserRow(key){return fixtureUserRows().find(r=>r.dataset.chatNodeKey===key)??null;}
+ // Raw text always comes from the chat snapshot: decoration is irreversible in DOM.
+ function fixtureUserSnapshotText(key){const node=nodes.get(key);if(!node||node.kind!=='user')return null;const parts=(node.data&&(node.data.content||node.data.blocks))||[];return parts.filter(p=>p&&(p.type==='text'||p.kind==='text')).map(p=>p.text||'').join('\n');}
+ // Simulate the host React re-committing this row's bubble content: a fresh
+ // userStack/bubble + inline text node. Row attributes and the snapshot stay.
+ function remountUserBubble(key){const targets=key?[fixtureUserRow(key)]:fixtureUserRows(),rows=[];for(const row of targets){if(!row){rows.push({key,ok:false,reason:'no user row'});continue;}const k=row.dataset.chatNodeKey,raw=fixtureUserSnapshotText(k);if(raw===null){rows.push({key:k,ok:false,reason:'no snapshot user node'});continue;}row.replaceChildren(createUserStack(raw));rows.push({key:k,ok:true,text:raw});}return {ok:rows.length>0&&rows.every(r=>r.ok),count:rows.length,rows};}
+ // Simulate list virtualisation remounting the whole row: new row, same key,
+ // same turn, same snapshot node, same position in the transcript.
+ function rebuildUserRow(key){const targets=key?[fixtureUserRow(key)]:fixtureUserRows(),rows=[];for(const row of targets){if(!row){rows.push({key,ok:false,reason:'no user row'});continue;}const k=row.dataset.chatNodeKey,raw=fixtureUserSnapshotText(k);if(raw===null){rows.push({key:k,ok:false,reason:'no snapshot user node'});continue;}row.replaceWith(createUserRow(k,raw,row.dataset.chatTurn||'1'));rows.push({key:k,ok:true,text:raw});}return {ok:rows.length>0&&rows.every(r=>r.ok),count:rows.length,rows};}
+ window.fixtureUserRebuild={remountBubble:remountUserBubble,rebuildRow:rebuildUserRow,keys:()=>fixtureUserRows().map(r=>r.dataset.chatNodeKey),snapshotText:fixtureUserSnapshotText};
+ const remountUserButton=document.createElement('button');remountUserButton.id='remount-user-bubble';remountUserButton.textContent='重挂用户气泡';remountUserButton.onclick=()=>{remountUserBubble();};
+ const rebuildUserButton=document.createElement('button');rebuildUserButton.id='rebuild-user-row';rebuildUserButton.textContent='重建用户行';rebuildUserButton.onclick=()=>{rebuildUserRow();};
+ document.querySelector('header').append(remountUserButton,rebuildUserButton);
+ document.getElementById('send').onclick=async()=>{let value=draft.value;for(const o of occurrences.slice().sort((a,b)=>b.offset-a.offset)){const serialized=await source.codec.serialize(o.ref);if(typeof serialized!=='string')throw new Error('codec returned non-string for '+o.ref);record.serialized??=[];record.serialized.push({ref:o.ref,text:serialized});value=value.slice(0,o.offset)+serialized+value.slice(o.offset+o.length);}record.sent.push(value);const turn=record.sent.length+1,key='user-'+turn;nodes.set(key,{kind:'user',location:{turn},data:{content:[{type:'text',text:value}]}});snapshot.order.push(key);document.getElementById('transcript').append(createUserRow(key,value,turn));occurrences=[];setDraft('');};
  window.fixtureRunShortcut=(target)=>{if(!shortcutCommand)return {status:'missing',reason:'not registered'};const result=shortcutCommand.resolve({target:target||{}});if(result&&result.status==='handled'&&typeof result.run==='function')result.run();return {status:result&&result.status||'none',reason:result&&result.reason||''};};
  document.getElementById('dispose').onclick=()=>{for(const fn of effects.reverse())fn();sidebarRoot?.unmount();nativeRoot?.unmount();record.disposed=true;document.getElementById('status').textContent='DISPOSED';};
  // Expose read-only measurements / deliberate codec probes, never a production context.
  window.fixtureState=()=>({store:JSON.parse(localStorage.getItem('dsh-annotate/v1/synthetic-app')||'{"items":[]}'),draft:draft.value,occurrences,record});
  const probes=document.createElement('button');probes.id='probe-note-codec';probes.textContent='检查私有笔记 codec';probes.onclick=async()=>{record.noteCodec=await source.codec.serialize('N1-1');record.noteClipboard=source.codec.clipboardText('N1-1');document.getElementById('evidence').textContent=JSON.stringify({noteCodec:record.noteCodec,noteClipboard:record.noteClipboard});};document.querySelector('header').append(probes);
  await import('/plugin.js');
+ // Degradation boot switch (?nomarkdown=1): drop the official primitives module
+ // from the synthetic module loader before the plugin receives its context, so
+ // markdownMount()/reader cannot resolve MarkdownText and must degrade to host
+ // plain text without throwing. The fixture keeps its own local primitives
+ // reference above, so the rest of the page (assistant source, composer, ...)
+ // still works. Task-3 uses this to prove the fallback path.
+ const noMarkdown=new URL(location.href).searchParams.get('nomarkdown')==='1';window.fixtureNoMarkdown=noMarkdown;
+ if(noMarkdown){delete window.fixtureModules['@deepseek-ai/dsh-client-ui-primitives'];record.noMarkdown=true;}
  window.fixturePlugin.apply(ctx);
  document.getElementById('status').textContent='READY v'+document.documentElement.dataset.dshAnnotateVersion+' / '+(nativeMode?'public registry + fake host':'fallback mouseup')+' / synthetic only';
 }catch(e){record.errors.push(String(e));document.getElementById('status').textContent='FAILED: '+e;}

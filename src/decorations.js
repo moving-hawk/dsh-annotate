@@ -121,6 +121,17 @@ function decorateReplyTags(row, store) {
 function decorateUserTags(row, store) {
   decorateTokens(row, store, true);
 }
+// The Markdown container of a sent user message is plugin-owned, but its text
+// nodes are rendered by the host React tree. Decorate just that subtree so a
+// freshly mounted bubble gets its `!n-m!` reference spans in the same pass; the
+// hidden host bubble keeps its own decoration via decorateUserTags().
+function decorateUserRichTags(root, store) {
+  if (!root || !root.querySelectorAll) return;
+  // Cheap short circuit: a Markdown container without a literal token has
+  // nothing to decorate, and this runs for every rendered user message per tick.
+  if ((root.textContent || '').indexOf('!') < 0) return;
+  decorateTokens(root, store, true);
+}
 function unwrapUserRow(row) {
   row.querySelectorAll('span.' + OWN_CLASS + '.dshAnnoUserTag').forEach(function(tag) {
     tag.replaceWith(

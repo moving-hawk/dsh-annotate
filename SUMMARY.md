@@ -1,13 +1,13 @@
 # dsh-annotate 重构验收摘要
 
-- 版本：**0.16.7**；分支：`refactor-reading-annotations`。
+- 版本：**0.17.0**；分支：`refactor-reading-annotations`。
 - 基线：最终 Node 测试 **73/73 通过**（46 个既有纯测试 + 27 个安装脚本测试）；`npm run build`、`npm run check`、`git diff --check` 全部通过。
 - 本次没有安装或切换全局插件，没有读取生产 profile/凭据，没有访问或写入真实会话，没有启动替代 DSH server，也没有运行旧 `test/gui_*.py`。
 - 当前验收对象是**合成 fixture + 严格 fake ctx + 真实 Firefox/官方 renderer**，不是 `http://127.0.0.1:3080` 的端到端 GUI。fake host 只承担环境准备和可观察适配，不是真实 Lexical。
 
 ## 已完成的独立检查
 
-1. 阅读最终 `src/`、`README`、`DESIGN`、`test/refactor-gui-*.py`、`test/fixtures/` 与公开 input/snapshot 契约，按 v0.16.1 的“追问静默创建、`!Nn-m!` 笔记索引复制、侧栏右键预览、升序历史、双击下划线删除”流程改写验收；v0.16.2 用同一代码重跑 app/copy/rich/reader fixtures，reader 增加 04b 侧栏几何探针（30vh 高度上限、避输入框、侧栏面板居中）；v0.16.3 在 app suite 增加 toast 几何断言（锚定 pending 单击/已发送双击提示、上方优先、不压输入框、视口内、滚动跟随）；v0.16.4 增加 reader 虚线下划线样式断言与跨段单浮窗（union）几何断言；v0.16.5 将 reader 虚线下划线颜色改为 DSH 业务蓝 token，并增加 computed `textDecorationColor` 蓝通道断言；v0.16.6 只增加跨平台 Node 安装/卸载工具链，插件运行时行为与 v0.16.5 相同，新增 test/install.test.mjs；v0.16.7 增加 reply tag 自愈回归（拆分 text node、settle、无可观测变更的安全网）；renderer/DOM probe 本轮无新证据，沿用 v0.16.1 结果。
+1. 阅读最终 `src/`、`README`、`DESIGN`、`test/refactor-gui-*.py`、`test/fixtures/` 与公开 input/snapshot 契约，按 v0.16.1 的“追问静默创建、`!Nn-m!` 笔记索引复制、侧栏右键预览、升序历史、双击下划线删除”流程改写验收；v0.16.2 用同一代码重跑 app/copy/rich/reader fixtures，reader 增加 04b 侧栏几何探针（30vh 高度上限、避输入框、侧栏面板居中）；v0.16.3 在 app suite 增加 toast 几何断言（锚定 pending 单击/已发送双击提示、上方优先、不压输入框、视口内、滚动跟随）；v0.16.4 增加 reader 虚线下划线样式断言与跨段单浮窗（union）几何断言；v0.16.5 将 reader 虚线下划线颜色改为 DSH 业务蓝 token，并增加 computed `textDecorationColor` 蓝通道断言；v0.16.6 只增加跨平台 Node 安装/卸载工具链，插件运行时行为与 v0.16.5 相同，新增 test/install.test.mjs；v0.16.7 增加 reply tag 自愈回归（拆分 text node、settle、无可观测变更的安全网）；v0.17.0 增加已发送用户消息、侧栏及悬停的 Markdown / 公式富文本渲染与自愈套件（`test/refactor-gui-user-markdown.py`），验证公式（KaTeX）、富文本、引用保持、按需渲染、自愈与降级；renderer/DOM probe 沿用既有证据。
 2. 使用系统 Firefox 159.0、Selenium 4.47.0、系统 geckodriver；所有 HOME/profile/TMPDIR/cache/日志/截图都位于工作区被忽略目录，并在 Selenium 启动后断言 `moz:profile` 仍在工作区内。
 3. 白名单静态服务只绑定 `127.0.0.1:38173`；原始官方 shell 在创建共享模块表时被预期 `FixtureStop` 截断，不进入 DSH 应用启动。原始 `MarkdownText`、React、KaTeX/CSS/字体只从本机官方安装路径只读加载。
 4. 所有网络 API 拒绝并记录，CSP `connect-src 'none'`；测试结束断言没有 fetch/XHR/WebSocket/EventSource 尝试、没有 CSP violation，也没有页面错误/未处理 rejection。
@@ -20,6 +20,7 @@
 
 | 验收层 | 结果 | 内容与结构化证据 |
 |---|---|---|
+| 用户消息 Markdown 与公式富文本 | 78 项检查通过 | 发送纯 Markdown（行内 $E=mc^2$、独立 $\int_0^1 x^2\,dx$、粗体/行内代码/js 围栏代码块/软换行保留）；纯文本不丢字；引用消息（带 `!n-m!` 交互标签、hover 仅 comment 且公式渲染、侧栏按需渲染 quote/note、纯文本保持原样）；气泡重挂/行重建 ≤2s 内恢复（元素身份稳定）；无 snapshot 节点优雅降级为宿主纯文本；`?nomarkdown=1` 降级为 `.dshAnnoRichFallback`；dispose 移除容器并恢复宿主原气泡；[JSON](<.screenshots/refactor/evidence/user-markdown.json>)、[截图 1: 公式](<.screenshots/refactor/user-markdown-01-formula.png>)、[截图 2: 引用](<.screenshots/refactor/user-markdown-02-reference.png>)、[截图 3: 侧栏](<.screenshots/refactor/user-markdown-03-sidebar.png>) |
 | Reader 真正官方渲染 | 13 状态通过 | 正文过滤、限定 source、移出不关/外部输入、Esc/拖动/右键、640px 宽 + 30vh 高度上限、正文避输入框自动选位、拖动后仍不遮输入框、侧栏面板内水平居中/跟随条目（04b 探针，忽略输入框）、`::highlight(dsh-annotate-reader)` 为业务蓝 `--dsw-alias-state-business-primary`（fixture computed `rgb(65,118,230)` = #4176e6，主题浅色 #7aaaff/深色 #4176e6）的 underline+dashed、1.5px/offset 2px、背景透明无填充色、缺源提示、异步 Shiki Range、3 roots 全部 unmount；[JSON](<.screenshots/refactor/evidence/reader.json>) |
 | 官方 renderer + 合成 snapshot | 1 份渲染证据通过 | 真实 `MarkdownText`/KaTeX/Shiki，官方 boot 被预期截断，资源仅本地；[JSON](<.screenshots/refactor/evidence/renderer.json>) |
 | 安装/卸载工具链（node:test） | 27 cases 通过 | profile 解析/未知参数/--help、DSH_BIN 与 PATH 查找、spawn argv（空格路径单 argv）、selectBundle 幂等、失败路径 exit code、uninstall 非致命、install.sh 包装器、Windows 引号纯函数；工作区临时 DSH_HOME + 假 dsh，不读写 `~/.dsh`；[测试](<test/install.test.mjs>) |
@@ -30,8 +31,9 @@
 | 快捷键注册（fixture 桩） | app 两套各 1 次注册通过 | `dsh-annotate.history` 只 `ctx.inject(['shortcuts'])` 一次；断言 6 个默认档位与 `desktop/web mac/win=Cmd/Ctrl+Alt+Shift+A`、`web:linux=Ctrl+Shift+.`；`resolve({target})` 返回 handled 且 `run()` 经 `openTabFromTarget('dsh-annotate-history', target)` 打开批注 tab 并实时计数；[fallback JSON](<.screenshots/refactor/evidence/app-fallback.json>)、[native JSON](<.screenshots/refactor/evidence/app-native.json>) |
 | 官方代码 DOM 语言元数据 | 可选 probe 通过 | 记录 Shiki `data-code-block-banner` infostring；[code-dom.txt](<.screenshots/refactor/evidence/code-dom.txt>) |
 
-### v0.16.1–v0.16.7 流程覆盖点
+### v0.16.1–v0.17.0 流程覆盖点
 
+- v0.17.0 用户消息 Markdown 渲染：覆盖发送包含行内公式 $E=mc^2$、独立公式 $$\int_0^1 x^2\,dx$$、粗体、行内代码、js 围栏代码块及单换行的用户消息；断言生成 `.dshAnnoRich`（`[data-dsh-anno-rich]`）容器且原 `[data-message-bubble]` 隐藏（`display: none` / `data-dsh-anno-rich-hidden`）；`.dshAnnoRich .katex` ≥ 2、`.katex-display` 正常渲染；`strong`、行内 `code`、`pre code` 格式及代码块内部换行完全匹配；单换行按硬换行渲染（包含 `<br>`）；纯文本消息不增删字符；引用消息在富文本气泡中保持可点击的 `.dshAnnoUserTag` 交互标签；原文标记 hover 时浮窗仅显示 comment，comment 中的数学公式经 KaTeX 正常渲染，纯文本 comment 保持既有 innerText 断言不变；侧栏批注历史条目对含有 Markdown/公式的 quote 与 note 启用 `RichMarkdown`，纯文本条目不生成 `.markdown` 容器；自愈测试：模拟宿主气泡重挂或整行重建后，≤2s（实测 ≤1 个 tick 周期约 900ms）内恢复唯一富文本容器，且在 ≥3s 的连续周期内容器 DOM 身份稳定、无重复或闪烁；降级与清理：无 snapshot 节点时回退为宿主纯文本；无官方渲染器时降级为 `.dshAnnoRichFallback` 纯文本展示；fixture 卸载插件后所有富文本容器完全移除、原宿主气泡恢复显示。
 - 点「追问」：只建记录并打原文标记；draft 不变、无 occurrence、无 focus、无 insertReference，**没有任何 `.dshAnnoToast`**，body 不含「已创建追问」。
 - 侧栏右键：直接打开 `.dshAnnoReader` 预览该条原文；不出现 `.dshAnnoMenu`/`.dshAnnoMenuRow`，不触发 `.dshAnnoFlash` 跳原文；Esc 关闭，同一条目再次右键可 toggle 关闭。
 - `!Nn-m!` 笔记索引：手打到输入框后新建**当前提问轮**追问，token 改写为新编号 chip，笔记正文紧跟 chip 成为 comment；原笔记记录与正文不变。发送后从已发送消息回填 comment；`!N9-9!` 等无效索引保持纯文本，不建记录、不成 chip、不改 draft。
@@ -49,6 +51,11 @@
 
 ## 明确局限
 
+- **合成 fixture 不是 3080 真实 GUI 端到端验收**：测试使用合成宿主与严格 fake ctx，没有真实 session、真实 RPC 通信、生产模型响应、分页加载或跨会话持久化。
+- **未安装生产 profile**：本轮未向生产 profile（如 `~/.dsh/`）安装插件，验证均在工作区沙箱与隔离 fixture 中进行。
+- **隐藏原气泡导致 `@` chip 与 extraBlocks 不可见**：用户消息渲染通过隐藏宿主原 bubble 并在其后挂载兄弟容器实现，富文本内容仅基于 snapshot 纯文本块构建，当前版本无法透传原生气泡内部的 `@` session 引用 chip 与 extraBlocks。
+- **渲染器依赖宿主环境**：富文本及公式依赖宿主官方提供的 `@deepseek-ai/dsh-client-ui-primitives`（KaTeX/Shiki）。在缺少该模块时自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
+- **自愈时效**：宿主完全重渲染或 DOM 变动后的自愈依赖 900ms 的周期 `tick`，自愈在 ≤1 个 tick 周期内完成。
 - 未做 `3080` 生产鉴权或真实会话测试；没有真实发送、模型响应、RPC 或宿主 input adapter 验证。官方 Chat host、多插件竞争、真实布局冲突均不能由 fake ctx 证明。
 - 侧栏右键现在**预览原文而不是菜单**；此前的「引用 / 跳到输入框 / 阅读原文」菜单入口不在本版本 UI 中，测试不再覆盖这些已移除的入口。reader 在真实宿主的放置/布局、侧栏滚动和真实多会话快照未做端到端验证（fixture 只覆盖合成面板的几何探针）。
 - 笔记索引复制：fixture 的 `insertText()` 与 Lexical 真实坐标/事务仍不是同一实现；无 `insertText` 时的 setDraft 兜底只验证文本、occurrence 与编号，不证明真实光标/选区/撤销。若宿主在发送前未扫描 `.N` token，codec 的 note 复制路径虽在 fixture 的独立 probe 中可用，但本轮正式断言走的是 scan→chip 路径。
@@ -85,4 +92,4 @@
 
 源码与构建说明见 [README](<README.md>)，模块/契约见 [DESIGN](<DESIGN.md>)。本轮未安装、未切换全局插件，也未修改生产 profile；用户审查生成物后自行选择目标 profile 手动安装。
 
-源码测试入口：[reader](<test/refactor-gui-reader.py>)、[app / fallback 与 public registry fake host](<test/refactor-gui-app.py>)、[copy/paste](<test/refactor-gui-copy.py>)、[公式代码引用重装饰](<test/refactor-gui-rich.py>)、[官方 renderer](<test/refactor-gui-renderer.py>)、[只读 DOM probe](<test/refactor-gui-dom.py>)、[静态白名单 server](<test/refactor-gui-server.py>)。
+源码测试入口：[reader](<test/refactor-gui-reader.py>)、[app / fallback 与 public registry fake host](<test/refactor-gui-app.py>)、[copy/paste](<test/refactor-gui-copy.py>)、[公式代码引用重装饰](<test/refactor-gui-rich.py>)、[用户消息 Markdown 渲染](<test/refactor-gui-user-markdown.py>)、[官方 renderer](<test/refactor-gui-renderer.py>)、[只读 DOM probe](<test/refactor-gui-dom.py>)、[静态白名单 server](<test/refactor-gui-server.py>)。

@@ -23,6 +23,8 @@ observations = []
 
 # v0.16.7 reply-tag self-heal: restore a rendered tag as two adjacent text
 # nodes, or as one solid literal token, exactly like a host re-commit would.
+# Both wipes measure the post-wipe state in the SAME execute_script that drops
+# the tag: a second round-trip could race the 900ms self-heal tick.
 SPLIT_WIPE = """
 const row = document.querySelector(arguments[0]);
 const id = arguments[1];
@@ -36,8 +38,13 @@ const parent = tag.parentNode;
 parent.insertBefore(left, tag);
 parent.insertBefore(right, tag);
 parent.removeChild(tag);
+const remaining = [...row.querySelectorAll('span.dshAnnoReplyTag')];
 return {ok:true, text:row.textContent,
-        tags:row.querySelectorAll('.dshAnnoReplyTag').length,
+        tags:remaining.length,
+        tagCount:remaining.filter(t=>t.getAttribute('data-dsh-anno-reply')===id).length,
+        tagIds:remaining.map(t=>t.getAttribute('data-dsh-anno-reply')),
+        tagText:remaining.length?remaining[0].textContent:null,
+        streaming:!!(row.hasAttribute('data-streaming')||row.querySelector('[data-streaming]')),
         nodes:[...parent.childNodes].filter(n=>n.nodeType===3).map(n=>n.nodeValue)};
 """
 
@@ -47,8 +54,32 @@ const id = arguments[1];
 const tag = row && row.querySelector('span.dshAnnoReplyTag[data-dsh-anno-reply="' + id + '"]');
 if (!tag) return {ok:false, reason:'no reply tag'};
 tag.replaceWith(document.createTextNode('!' + id + '!'));
+const remaining = [...row.querySelectorAll('span.dshAnnoReplyTag')];
 return {ok:true, text:row.textContent,
-        tags:row.querySelectorAll('.dshAnnoReplyTag').length};
+        tags:remaining.length,
+        tagCount:remaining.filter(t=>t.getAttribute('data-dsh-anno-reply')===id).length,
+        tagIds:remaining.map(t=>t.getAttribute('data-dsh-anno-reply')),
+        tagText:remaining.length?remaining[0].textContent:null,
+        streaming:!!(row.hasAttribute('data-streaming')||row.querySelector('[data-streaming]'))};
+"""
+
+# 49-unobservable-edit: corrupt the tag's text node and read it back inside one
+# execute_script. A second call to heal_state() would race the tick that heals
+# the deliberately broken token, which is exactly what the assertion checks the
+# plugin must NOT observe synchronously.
+UNOBSERVABLE_EDIT = """
+const row = document.querySelector(arguments[0]);
+const id = arguments[1];
+const tag = row && row.querySelector('span.dshAnnoReplyTag[data-dsh-anno-reply="' + id + '"]');
+if (!tag || !tag.firstChild) return {ok:false, reason:'no reply tag text'};
+tag.firstChild.nodeValue = '!' + id + '!';
+const tags = [...row.querySelectorAll('span.dshAnnoReplyTag')];
+const own = tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===id);
+return {ok:true, text:row.textContent,
+        tagCount:own.length,
+        tagIds:tags.map(t=>t.getAttribute('data-dsh-anno-reply')),
+        tagText:own.length?own[0].textContent:null,
+        streaming:!!(row.hasAttribute('data-streaming')||row.querySelector('[data-streaming]'))};
 """
 
 with firefox('app-' + mode) as driver:
@@ -358,7 +389,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
             ('READY', 'FAILED')))
         ready = observe('00-ready')
         assert 'READY' in ready['body'], ready['body']
-        assert ready['version'] == '0.16.7', ready['version']
+        assert ready['version'] == '0.17.0', ready['version']
         assert ready['fixture']['errors'] == [], ready['fixture']['errors']
         assert ready['fixture']['shortcut']['registered'] == 1, ready['fixture']['shortcut']
         assert ready['fixture']['shortcut']['deps'] == [['shortcuts']], ready['fixture']['shortcut']
@@ -805,10 +836,16 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         assert baseline['heal']['tagCount'] == 1, baseline
 
         # A. The host restores the token as two adjacent text nodes (`!5` + `-1!`).
+        # SPLIT_WIPE returns the post-wipe state from the same execute_script as
+        # the removal; never measure it again in a second call (tick race).
         lost = split_wipe('#reply-2', reply_id)
-        assert lost['ok'] and lost['tags'] == 0, lost
-        broken = record_extra('45-split-wipe', 'heal',
-                              heal_state('#reply-2', reply_id))
+        assert lost['ok'] and lost['tags'] == 0 and lost['tagCount'] == 0, lost
+        broken = record_extra('45-split-wipe', 'heal', {
+            'tagCount': lost['tagCount'],
+            'tags': lost['tagIds'],
+            'text': lost['text'],
+            'streaming': lost['streaming'],
+            'tagText': lost['tagText']})
         assert broken['heal']['tagCount'] == 0, broken
         split_started = time.monotonic()
         wait_for_tag('#reply-2', reply_id, 1.5)
@@ -843,10 +880,15 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         assert streaming_on['streaming'] and streaming_on['tagCount'] == 1, streaming_on
         driver.execute_script(
             'document.querySelector("#reply-2").removeAttribute("data-streaming");')
+        # The settled wipe and its post-wipe measurement are one round-trip.
         settled = solid_wipe('#reply-2', reply_id)
-        assert settled['ok'] and settled['tags'] == 0, settled
-        settle_wiped = record_extra('47-settle-wipe', 'heal',
-                                    heal_state('#reply-2', reply_id))
+        assert settled['ok'] and settled['tags'] == 0 and settled['tagCount'] == 0, settled
+        settle_wiped = record_extra('47-settle-wipe', 'heal', {
+            'tagCount': settled['tagCount'],
+            'tags': settled['tagIds'],
+            'text': settled['text'],
+            'streaming': settled['streaming'],
+            'tagText': settled['tagText']})
         assert settle_wiped['heal']['tagCount'] == 0, settle_wiped
         settle_started = time.monotonic()
         wait_for_tag('#reply-2', reply_id, 1.5)
@@ -875,13 +917,15 @@ for (let i = 0; i < 3; i++) {
             '.filter(r=>r.getAttribute("data-chat-node-key").startsWith("heal-extra-"))'
             '.every(r=>r.hasAttribute("data-dsh-anno-stamp"));'))
         time.sleep(0.8)
-        driver.execute_script(
-            'const tag=document.querySelector("#reply-2 span.dshAnnoReplyTag");'
-            'if (tag && tag.firstChild) tag.firstChild.nodeValue = "!" + arguments[0] + "!";',
-            reply_id)
-        hidden = record_extra('49-unobservable-edit', 'heal',
-                              heal_state('#reply-2', reply_id))
-        assert hidden['heal']['tagText'] and hidden['heal']['tagText'].startswith('!'), hidden
+        # Corrupt the tag text and read it back atomically: the plugin must not
+        # observe a characterData edit inside its own span, and a second call
+        # would race the tick that eventually heals it.
+        edited = record_extra('49-unobservable-edit', 'heal',
+                              driver.execute_script(UNOBSERVABLE_EDIT, '#reply-2',
+                                                    reply_id))
+        assert edited['heal']['ok'], edited
+        assert edited['heal']['tagText'] and \
+            edited['heal']['tagText'].startswith('!'), edited
         safety_started = time.monotonic()
         WebDriverWait(driver, 6).until(lambda d: (
             tag_count('#reply-2', reply_id) == 1 and

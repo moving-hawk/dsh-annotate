@@ -1,4 +1,4 @@
-# dsh-annotate 重构设计 · v0.16.7
+# dsh-annotate 重构设计 · v0.17.0
 
 本文件描述当前实现，替代旧版本逐节叠加的设计稿；操作说明见 [README](<README.md>)，验证状态见 [SUMMARY](<SUMMARY.md>)。
 
@@ -13,6 +13,8 @@
 | [selection](<src/selection.js>) | canonical 文本投影、DOM→Markdown、TeX 原子与代码围栏、锚点 |
 | [decorations](<src/decorations.js>) | 定位、重叠聚类、两类并存、标记拆装与用户消息引用 |
 | [reader](<src/reader.js>) | snapshot 正文、官方 Markdown、窗口与资源生命周期 |
+| [rich](<src/rich.js>) | 官方 MarkdownText 挂载、换行保持、按需判定、ErrorBoundary、渲染器缓存 |
+| [userrich](<src/userrich.js>) | 用户气泡富渲染状态机、DOM 容器契约与自愈 |
 | [app](<src/app.js>) | 选择动作、侧栏、草稿 chip、发送/回填、历史、跳转、快捷键 |
 | [client](<src/client.js>) | loader 导出与 apply/dispose 接线 |
 
@@ -195,8 +197,65 @@ Web·Linux 只接受 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，且 `Ctrl+/` �
 - 位置按 `[sessionId, posKey]` 存在 `dsh-annotate/v2/reader-positions`（正文 `doc:id`，侧栏 `side:id`）。首次自动定位；记住的位置在重开时沿用并重新钳制；侧栏未拖动时 resize 保持水平居中，拖动后与正文一样保持左边缘。
 - 移出不关闭；Esc、再次右键同一来源、浮窗内右键关闭。hide/dispose 必须 unmount React root、移除键盘/resize/drag listener、disconnect 局部 observer、cancel rAF，并清除 CSS Highlight；dispose 同时释放样式。
 
-## 10. 已知边界
+## 10. 用户消息与富文本渲染
 
+宿主对已发送用户消息（`[data-chat-flow-kind="user"]`）通过 `conversation.user.text` 工厂 slot 渲染为纯文本节点（`primitives.UserMessageBubble`），且不带独立 wrapper span。本节描述插件将用户消息、侧栏及浮窗按 Markdown 渲染的设计契约与生命周期。
+
+### 10.1 为什么采用 DOM 后处理而不是替换 Factory
+宿主对 factory slot 采用严格的排他性注册策略：`slots.registerFactory` 对已被宿主注册的同名 slot 抛出 `"already has a definition"` 异常，插件在运行时无法覆盖或接管 `conversation.user.text`。因此，插件采用与正文标记一致的 DOM 后处理方案：保留宿主原生 bubble 作为权威纯文本底座，在其旁边注入插件托管的兄弟容器挂载官方渲染器。
+
+### 10.2 数据来源：严格读取 Chat Snapshot
+用户消息的原始 Markdown 文本**严禁从 DOM 的 `textContent` 读取**。因为插件在初次挂载后已将文本中的 `!n-m!` 标记替换为 `span.dshAnnoUserTag` 元素，渲染后的 DOM 结构不再可逆；且宿主 UserText 会按自身规则折叠空白或替换 `@` 引用 chip。
+因此，文本必须通过 `uiConversation.binding(sid).target('chat').getSnapshot()`（封装为 `chatSnapshot()`）获取会话快照，再经纯函数 `userNodeText(snapshot, key)` 读取原始节点数据：
+- 容错解析 `snapshot.nodes`（Map 或普通对象均可）；
+- 读取 `kind === 'user'` 的节点，按顺序提取 `data.content` 或 `data.blocks` 中 `type|kind === 'text'` 的文本块；
+- 多个文本块以 `\n` 连接；无节点或无文本时返回空字符串并安全降级。
+
+### 10.3 容器契约与 DOM 拓扑
+对每一条已发送用户行（`USER_ROW_SELECTOR`）：
+1. **隐藏原生气泡**：定位原气泡 `bubble = row.querySelector('[data-message-bubble]:not([data-dsh-anno-rich])')`，备份原 `style` 属性后设置 `bubble.style.display = 'none'`，并标记 `data-dsh-anno-rich-hidden=""`。原生气泡保持挂载，供既有的 `detectSent()` 与引用反查继续读取。
+2. **创建富文本兄弟容器**：在原气泡后插入（`bubble.parentNode.insertBefore(container, bubble.nextSibling)`）：
+   ```html
+   <div class="dshAnnoRich <原 bubble.className 完整复制>"
+        data-dsh-annotate=""
+        data-dsh-anno-rich=""
+        data-dsh-anno-rich-for="<nodeKey>"
+        data-text-interaction-source="">
+   </div>
+   ```
+   复制原气泡的完整 className（宿主 CSS module 哈希类名，含背景/圆角/内边距与 `white-space:pre-wrap`），保证视觉外观完全一致；通过 `dshAnnoRich` 选择器覆盖宿主对用户气泡的 `white-space: pre-wrap`，恢复为 `white-space: normal`。同时保留代码块内部的 `white-space: pre`。
+3. **行级标记**：在宿主 row 标记 `data-dsh-anno-rich-row="<nodeKey>"`；内部状态 Map 记录 `{row, bubble, container, text, hiddenStyle, nodeKey}`。
+
+### 10.4 换行保留与文本预处理（`markdownKeepBreaks`）
+用户在输入框键入的普通单换行符合聊天直觉，而标准 Markdown 默认会将单换行合并为空格。`markdownKeepBreaks` 运行逐行状态机，在挂载前对原始文本进行保守转换：
+1. **CRLF 归一化**：将 `\r\n` 统一转换为 `\n`。
+2. **代码块与公式块保护**：
+   - 识别围栏代码块（``` 或 ~~~，容忍 ≤3 空格缩进）及其闭合；
+   - 识别 `$$` 独立公式块及其闭合；未闭合的 `$$` 块作保守处理（视为持续处于公式模式，后续行不追加硬换行，防止破坏 TeX 语法）；
+   - 识别 4 空格或制表符缩进的代码行；
+   - 识别 GFM 表格分隔行及表格行；
+   - 上述代码、公式、表格内部的文本严格原样保留，绝不追加空格。
+3. **硬换行追加**：仅对普通非空文本行、且下一行非空时，在行尾追加两个半角空格（Markdown 标准硬换行）。
+4. **HTML 标签转义**：由于官方 `MarkdownText` 设置了 `omitHtml: true`（防范 XSS），正文中形如 `<Tag>` 的输入会被解析为 HTML 节点并被丢弃。因此在行内代码和公式之外，将非 autolink 的 `<` 转义为 `\<`，防止用户输入内容丢失。
+
+### 10.5 渲染器挂载与错误隔离
+- **官方渲染器复用**：`markdownMount(container, text, opts)` 通过 `require('react-dom/client').createRoot` 与 `require('@deepseek-ai/dsh-client-ui-primitives').MarkdownText` 挂载官方组件，标签统一设为 `{code: {copyLabel: '复制', copiedLabel: '已复制'}, footnotes: '脚注'}`，`omitHtml: true`。同一 container 内部复用 React root 执行 re-render。
+- **模块探测与缓存**：首次加载时解析模块并缓存结果；缺少模块时 `console.warn` 一次，后续调用不再重复尝试。
+- **ErrorBoundary 兜底**：使用类组件 `RichBoundary` 包裹 `MarkdownText`。若 React commit 阶段因语法异常抛错，捕获并回退至显示 `.dshAnnoRichFallback` 纯文本，避免整树崩溃。
+
+### 10.6 交互标签、自愈与清理机制
+- **引用标签二次装饰**：富文本容器 commit 完成后，`decorateUserRichTags(root, store)` 快速检查文本中是否包含 `!`，若包含则执行 `decorateTokens(root, store, true)` 将其中的 `!n-m!` 装饰为可点击标签。由于 React 异步 commit，通过 `scheduleRichDecorate()`（`requestAnimationFrame`）确保在 commit 后的下一帧完成二次装饰。
+- **自愈（≤1 个 tick 周期）**：宿主重渲染可能重新挂载原生气泡或移除插件容器。每 900ms 的 `tick` 遍历用户行执行 `syncUserRichRows`：若发现状态失步（如原生 bubble 恢复可见、容器脱离 DOM、文本变动），立即执行重建；若状态一致则跳过，无多余 DOM 操作。
+- **MutationObserver 忽略自渲染**：DOM 监听器在处理 childList 变更时，若 `mutation.target` 属于 `[data-dsh-anno-rich]` 内部，直接 `continue` 跳过，避免 React/KaTeX/Shiki 的内部 DOM 变更引发级联重新装饰与死循环。
+- **跳转与引用过滤**：`referenceEntries(id)` 增加 `!el.getClientRects || el.getClientRects().length > 0` 过滤条件，防止点击原文上标跳转时命中已被隐藏的原生 bubble 内的不可见标签。
+- **侧栏与悬停按需渲染**：侧栏（`HistoryBody`）与悬停浮窗（`showTip`）调用 `looksLikeMarkdown(raw)`：仅当文本包含 `$`, 反引号, `**`, `__`, `~~`, 行首 `#`, `- `, `1. `, `>`, `|`, `[..](..)` 等 Markdown 特征时，才使用 `RichMarkdown` 或挂载 React 容器；纯文本继续保留原有的紧凑截断节点与 innerText 契约。浮窗隐藏时（`hideTip`）主动调用 `markdownUnmount` 释放 React root。
+- **会话切换与 Dispose**：会话切换（`bindSession`）时先执行 `teardownAllUserRich()` 清理旧会话容器；插件销毁（`dispose`）时依次调用 `teardownAllUserRich()` 与 `disposeMarkdownRoots()`，恢复原生 bubble 的原始 `style` 属性与 `display`，移除隐藏标记，彻底释放所有 React 根。
+
+## 11. 已知边界
+
+- **隐藏原生气泡导致 `@` chip 与 extraBlocks 不可见**：插件将原生 `[data-message-bubble]` 设为 `display: none` 并由富文本兄弟容器接管展示，富文本内容仅基于 snapshot 中提取的纯文本文本块构建。因此原生宿主气泡内部渲染的 `@` session 引用 chip、附加块（extraBlocks）等非文本子组件在当前版本不可见。
+- **渲染器依赖宿主环境**：公式（KaTeX）与代码块高亮（Shiki）依赖宿主 `@deepseek-ai/dsh-client-ui-primitives` 模块。在缺少该模块的环境中，插件自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
+- **自愈延迟**：宿主完全重渲染或重挂 bubble 后的自愈依赖 900ms 的周期 `tick`，最长自愈延迟在 ≤1 个 tick 周期内。
 - **comment 只能在发送后回填**：宿主没有发送前拦截/提交钩子。pending 不显示 comment（侧栏只列编号与原文，hover 显示「待发送」），发送前写的文字不会进入记录；回填依赖用户消息节点进入 snapshot，最坏情况重试后仍为空。
 - **删除/重排依赖整份草稿重写**：`setDraft` 会让光标落到末尾，并把 chip 当普通引用重建；宿主可能把引用节点降级为纯文本，无法保留自定义格式。冻结阶段（`adjudicating`/`submitting`/`sending`）跳过草稿改写，此时从侧栏或双击下划线删除记录可能留下不再成 chip 的纯文本 token。
 - **不兼容旧编号**：只识别 canonical 编号，旧 `tNcM`/纯数字编号记录被 `load` 过滤，没有迁移；旧「批注 block」草稿也不再清理。canonical 编号的旧记录按新规则读取。
@@ -207,7 +266,7 @@ Web·Linux 只接受 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，且 `Ctrl+/` �
 - **reader 只读已加载 snapshot**：未加载分页或已删除来源显示不可用；异步 Shiki 重建只覆盖当前 source。
 - **测试边界**：fixture 是合成 host（严格 fake ctx 与最小宿主服务桩、静态白名单 server），不能证明真实 Lexical/IME/光标、真实多插件 owner 仲裁、分页/折叠、RPC、模型响应或生产 profile 安装；不是 `3080` 的端到端验收。
 
-## 11. 安全验证约束
+## 12. 安全验证约束
 
 本轮仅在工作区的合成 fixture 中加载官方共享模块。静态 server 不是 DSH server，没有生产鉴权或真实 session；CSP 禁止连接网络，fetch/XHR/WebSocket/EventSource 额外拒绝并记录。官方 shell 在共享模块创建入口被预期 `FixtureStop` 截断，其余异常与该预期停止分别记账。
 

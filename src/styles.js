@@ -103,6 +103,44 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
    bottom-centered when it has none; it never covers the composer. */
 .dshAnnoToast { position: fixed; z-index: 1390; padding: 7px 12px; pointer-events: none;
   max-width: min(360px, calc(100vw - 16px)); white-space: normal; overflow-wrap: anywhere; }
+/* ---------- official Markdown inside plugin-owned containers ----------
+   The sent user bubble's container copies the host bubble class, and that class
+   sets \`white-space:pre-wrap\`. The doubled class beats it regardless of the
+   <style> injection order. A blanket \`.dshAnnoRich *\` rule is avoided on
+   purpose: it would outrank the official code-block line rule
+   (white-space:pre) and collapse code indentation. */
+.dshAnnoRich.dshAnnoRich { white-space: normal; text-align: start; min-width: 0;
+  overflow-wrap: anywhere; }
+.dshAnnoRich.dshAnnoRich p { margin: .35em 0; }
+.dshAnnoRich.dshAnnoRich :is(h1, h2, h3, h4) { margin: .5em 0 .3em; }
+.dshAnnoRich.dshAnnoRich ul, .dshAnnoRich.dshAnnoRich ol { margin: .35em 0; padding-left: 1.4em; }
+.dshAnnoRich.dshAnnoRich blockquote { margin: .35em 0; }
+.dshAnnoRich.dshAnnoRich pre { margin: .45em 0; white-space: pre; word-break: normal;
+  overflow-wrap: normal; }
+.dshAnnoRich.dshAnnoRich > div > :first-child, .dshAnnoRich.dshAnnoRich > :first-child {
+  margin-top: 0; }
+.dshAnnoRich.dshAnnoRich > div > :last-child, .dshAnnoRich.dshAnnoRich > :last-child {
+  margin-bottom: 0; }
+.dshAnnoRich [data-code-block-banner] { display: none; }
+.dshAnnoRich .md-code-block {
+  --dsl-code-block-background: var(--dsw-alias-markdown-code-block, color-mix(in srgb, currentColor 6%, transparent));
+  --dsl-code-block-content-font: var(--dsw-font-markdown-code-block, 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace);
+  background: var(--dsl-code-block-background);
+  border: 1px solid var(--dsw-alias-border-l2, #8884); border-radius: 6px; }
+.dshAnnoRich .katex-display { overflow-x: auto; overflow-y: hidden; }
+/* A missing/broken official renderer still shows the original text. */
+.dshAnnoRichFallback.dshAnnoRichFallback { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Hover note: the header stays a plain text prefix, the note body is Markdown. */
+.dshAnnoTipRich.dshAnnoTipRich p { margin: .3em 0; }
+.dshAnnoTipRich.dshAnnoTipRich :first-child { margin-top: 0; }
+.dshAnnoTipRich.dshAnnoTipRich :last-child { margin-bottom: 0; }
+.dshAnnoTipRich.dshAnnoTipRich { max-height: 240px; overflow: auto; }
+/* Sidebar history entries: a rendered quote/comment scrolls inside its card. */
+.dshAnnoSbItemQuote.dshAnnoSbRich, .dshAnnoSbItemNote.dshAnnoSbRich {
+  max-height: 140px; overflow: auto; white-space: normal; }
+.dshAnnoSbRich p { margin: .3em 0; }
+.dshAnnoSbRich :first-child { margin-top: 0; }
+.dshAnnoSbRich :last-child { margin-bottom: 0; }
 `;
 function injectStyles() {
   if (document.getElementById(STYLE_ID)) return;

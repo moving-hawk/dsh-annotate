@@ -7,7 +7,7 @@ var OWN_CLASS = 'dshAnnoOwn';
 var ROW_SELECTOR = '[data-chat-flow-kind="assistant"][data-chat-node-key],' +
     '[data-chat-flow-kind="assistant-step"][data-chat-node-key]';
 var USER_ROW_SELECTOR = '[data-chat-flow-kind="user"]';
-var PLUGIN_VERSION = '0.16.7';
+var PLUGIN_VERSION = '0.17.0';
 var HISTORY_ID = 'dsh-annotate/history';
 var HISTORY_KIND = 'dsh-annotate-history';
 
@@ -222,6 +222,34 @@ function userQuestionEntries(snapshot, id) {
         return {key: key, text: text, turn: node.location && node.location.turn || 0};
       })
       .filter(Boolean);
+}
+
+// Raw text of one user node in the public chat snapshot. The plugin decorates
+// the user bubble's DOM (`!n-m!` becomes a span), so the rendered DOM is not
+// reversible: the sent message must always be read from here. Tolerates a Map or
+// a plain object for `nodes`, a missing node and both content shapes.
+function userNodeText(snapshot, key) {
+  if (!snapshot || !key) return '';
+  var nodes = snapshot.nodes;
+  if (!nodes) return '';
+  var node = null;
+  if (typeof nodes.get === 'function')
+    node = nodes.get(key);
+  else if (Object.prototype.hasOwnProperty.call(nodes, key))
+    node = nodes[key];
+  if (!node || node.kind !== 'user' || !node.data) return '';
+  var blocks = Array.isArray(node.data.content) ?
+      node.data.content :
+      (Array.isArray(node.data.blocks) ? node.data.blocks : []);
+  return blocks
+      .filter(function(block) {
+        return block && (block.type === 'text' || block.kind === 'text') &&
+            typeof block.text === 'string';
+      })
+      .map(function(block) {
+        return block.text;
+      })
+      .join('\n');
 }
 
 // ============================== §2 store ==============================

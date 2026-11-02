@@ -1,4 +1,4 @@
-# dsh-annotate · v0.16.7
+# dsh-annotate · v0.17.0
 
 在 DSH Web 助手正文上追问、记私人笔记，或把局部选区按 Markdown 复制。原文保留标记；引用可回到原文，右键可并排阅读原始 Markdown 正文。
 
@@ -54,6 +54,19 @@ comment 的终止判据是：**行尾两个连续空格**、下一个 `!n-m!` �
 - chip 右上角的 × 会删除这条追问记录并移除 chip，已输入的文字保留；对已发送追问只移除草稿引用，记录保留。
 - 引用笔记：手打笔记索引 `!N2-1!` 会把它变成当前提问轮的追问 chip，**笔记正文作为 comment** 跟在引用行后发送；原笔记保持不变。手打已发送追问的旧编号 `!2-1!` 则不同：生成的是当前轮新追问，comment 仍由你写在 chip 后面的文字决定，不会带旧 comment。
 
+### 用户消息的 Markdown 渲染
+
+所有已发送的用户消息气泡默认按 Markdown 渲染，呈现与助手回复一致的排版体验：
+
+- **公式与富文本**：支持行内公式 `$…$`、独立公式块 `$$…$$`（由宿主官方 KaTeX 渲染）、`**粗体**`、`*斜体*`、`~~删除~~`、行内代码 `code`、超链接 `[标题](url)`，以及带有语法高亮的围栏代码块（支持 ``` 与 ~~~ 两种围栏语言标注，代码块内换行原样保持）。
+- **保留换行**：普通正文单换行默认保留（通过行尾双空格转为 Markdown 硬换行，代码块、`$$` 公式与缩进代码内部不受影响）；普通文本中包含的 `<tag>` 会做实体转义，防止被 `omitHtml` 过滤。
+- **引用行保持交互**：包含 `!n-m! “原文”` 的引用行同样正常渲染，其中的 `!n-m!` 保持为独立可点击的交互标签，左键可跳回原文并高亮闪烁，右键可呼出 reader。
+- **侧栏与悬停按需渲染**：侧栏「批注历史」条目与原文标记的悬停浮窗（tooltip）在检测到引用或 comment 包含 Markdown 或公式语法时，同样按需启用富文本渲染；纯文本内容继续保持原样纯文本与截断展示（悬停浮窗仍仅展示 comment，不重复整条用户提问）。
+- **降级与已知边界**：
+  - 插件通过隐藏宿主原有的纯文本气泡（`display: none`），并在其后插入相同气泡样式的富文本容器完成渲染；受此机制限制，原宿主气泡特有的 `@` session 引用 chip 与 extraBlocks 在当前版本不可见；
+  - 宿主重新渲染（如流式输出结束、切换会话等）导致 DOM 节点重建时，插件在 ≤1 个 tick（约 900ms）内自动感知并自愈；
+  - 公式与代码高亮依赖宿主公开提供的 KaTeX 与 Shiki；若宿主运行环境缺少官方渲染模块或渲染报错，会自动降级为保留原始换行的纯文本（`.dshAnnoRichFallback`），保证正文内容完整呈现。
+
 ### 侧栏「批注历史」
 
 侧栏有三个 tab，条目分组显示、组可折叠；历史 tab 按轮次升序（小轮在上），组内编号升序：
@@ -101,7 +114,7 @@ comment 的终止判据是：**行尾两个连续空格**、下一个 `!n-m!` �
 
 ## 源码与构建
 
-源码分为 [core](<src/core.js>)、[styles](<src/styles.js>)、[selection](<src/selection.js>)、[decorations](<src/decorations.js>)、[reader](<src/reader.js>)、[app](<src/app.js>)、[client](<src/client.js>)。固定顺序拼接为单一 loader 产物 [client bundle](<lib/client.js>)，不引入 bundler 依赖。
+源码分为 [core](<src/core.js>)、[styles](<src/styles.js>)、[selection](<src/selection.js>)、[decorations](<src/decorations.js>)、[reader](<src/reader.js>)、[rich](<src/rich.js>)、[userrich](<src/userrich.js>)、[app](<src/app.js>)、[client](<src/client.js>)。固定顺序拼接为单一 loader 产物 [client bundle](<lib/client.js>)，不引入 bundler 依赖。
 
 ```bash
 npm run build   # 生成 lib/client.js
@@ -170,6 +183,7 @@ PYTHONDONTWRITEBYTECODE=1 python test/refactor-gui-app.py
 PYTHONDONTWRITEBYTECODE=1 python test/refactor-gui-app.py --native
 PYTHONDONTWRITEBYTECODE=1 python test/refactor-gui-copy.py
 PYTHONDONTWRITEBYTECODE=1 python test/refactor-gui-rich.py
+PYTHONDONTWRITEBYTECODE=1 python test/refactor-gui-user-markdown.py
 # 可选：读取官方最终 Shiki DOM 的语言元数据
 PYTHONDONTWRITEBYTECODE=1 python test/refactor-gui-dom.py
 ```

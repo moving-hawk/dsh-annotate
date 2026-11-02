@@ -30,6 +30,7 @@ function createApp(ctx) {
     tickTimer: 0,
     chipDock: null,
     chipDockTimer: 0,
+    richFrame: 0,
     commentBackfill: null,
     disposers: [],
     disposed: false,
@@ -109,13 +110,21 @@ function createApp(ctx) {
     }));
     interactionRegistered = true;
   }
-  function userQuestions(id) {
+  // Public Conversation Chat snapshot for the bound session. User messages are
+  // rendered as plain text by the host, and the plugin's own `!n-m!` spans make
+  // the DOM irreversible, so every user-message text read goes through here.
+  function chatSnapshot() {
+    if (!state.sessionId) return null;
     try {
-      var snapshot = ctx.uiConversation.binding(state.sessionId).target('chat').getSnapshot();
-      return userQuestionEntries(snapshot, id);
+      var binding = ctx.uiConversation.binding(state.sessionId);
+      var target = binding && binding.target('chat');
+      return target && target.getSnapshot() || null;
     } catch (_) {
-      return [];
+      return null;
     }
+  }
+  function userQuestions(id) {
+    return userQuestionEntries(chatSnapshot(), id);
   }
   // ---------- annotation id changes (delete / turn move) ----------
   // The draft is one text document plus atomic chip occurrences, so a rewrite of
@@ -456,10 +465,43 @@ function createApp(ctx) {
       row.setAttribute(STAMP_ATTR, rowStamp(row, items, digest));
       row.setAttribute(DIGEST_ATTR, digest);
     }
-    var userRows = document.querySelectorAll(USER_ROW_SELECTOR);
-    for (var u = 0; u < userRows.length; u++) {
+    decorateUserRows();
+  }
+
+  // Sent user messages: first make sure every host bubble has its Markdown
+  // container (one snapshot read per pass, never per row), then decorate the
+  // reference tokens inside each container, then keep the hidden host bubble's
+  // own decorations - detectSent() and the reference popups still read it.
+  function decorateUserRows() {
+    if (state.disposed) return;
+    var snapshot = chatSnapshot();
+    var rendered = 0;
+    try {
+      rendered = syncUserRichRows(function(key) {
+        return userNodeText(snapshot, key);
+      }, state.sessionId);
+    } catch (error) {
+      if (window.console && window.console.warn) {
+        window.console.warn('dsh-annotate: sync user rich rows failed', error);
+      }
+    }
+    var richRoots = document.querySelectorAll('[data-dsh-anno-rich]');
+    for (var r = 0; r < richRoots.length; r++) {
       try {
-        decorateUserTags(userRows[u], store);
+        decorateUserRichTags(richRoots[r], store);
+      } catch (error) {
+        if (window.console && window.console.warn) {
+          window.console.warn('dsh-annotate: decorate user rich row failed', error);
+        }
+      }
+    }
+    // React commits a createRoot().render() asynchronously, so the tag pass
+    // above may run before the Markdown DOM exists; one frame later it is there.
+    if (rendered) scheduleRichDecorate();
+    var rows = document.querySelectorAll(USER_ROW_SELECTOR);
+    for (var i = 0; i < rows.length; i++) {
+      try {
+        decorateUserTags(rows[i], store);
       } catch (error) {
         if (window.console && window.console.warn) {
           window.console.warn('dsh-annotate: decorate user row failed', error);
@@ -468,10 +510,23 @@ function createApp(ctx) {
     }
   }
 
-  function decorateUserRows() {
-    if (state.disposed) return;
-    var rows = document.querySelectorAll(USER_ROW_SELECTOR);
-    for (var i = 0; i < rows.length; i++) decorateUserTags(rows[i], store);
+  // The Markdown containers are React-owned: a just-committed tree has no
+  // reference spans until one more pass. Cheap enough to run once per frame for
+  // the (rare) tick that mounted a bubble.
+  function scheduleRichDecorate() {
+    if (state.richFrame || state.disposed) return;
+    if (typeof window.requestAnimationFrame !== 'function') return;
+    state.richFrame = window.requestAnimationFrame(function() {
+      state.richFrame = 0;
+      if (state.disposed) return;
+      var roots = document.querySelectorAll('[data-dsh-anno-rich]');
+      for (var i = 0; i < roots.length; i++) {
+        try {
+          decorateUserRichTags(roots[i], store);
+        } catch (_) {
+        }
+      }
+    });
   }
 
   function scheduleDecorate() {
@@ -766,7 +821,13 @@ function createApp(ctx) {
       window.clearTimeout(state.tipHideTimer);
       state.tipHideTimer = 0;
     }
-    if (state.tip && state.tip.parentNode) state.tip.parentNode.removeChild(state.tip);
+    if (state.tip) {
+      // A Markdown note owns a React root inside the tooltip; the root has to be
+      // unmounted even though the host node is about to be removed.
+      var rich = state.tip.querySelectorAll('[data-dsh-anno-tip-rich]');
+      for (var i = 0; i < rich.length; i++) markdownUnmount(rich[i]);
+      if (state.tip.parentNode) state.tip.parentNode.removeChild(state.tip);
+    }
     state.tip = null;
     state.tipKey = '';
     state.tipId = null;
@@ -867,7 +928,21 @@ function createApp(ctx) {
       // note, or the comment a sent question received. The whole user message
       // is not repeated here (the sidebar keeps the full history).
       var noteText = String(item.note || '').trim();
-      if (isNote(item))
+      if (noteText && looksLikeMarkdown(noteText)) {
+        // The header stays a plain text prefix (existing innerText contracts
+        // keep matching); only the note body is rendered as Markdown.
+        var head = (isNote(item) ? '笔记 ' : '追问 ') + id + ' · ';
+        var rich = document.createElement('div');
+        rich.className = 'dshAnnoTipRich dshAnnoRich';
+        rich.setAttribute('data-dsh-anno-tip-rich', '');
+        if (markdownMount(rich, noteText, {variant: 'compact'})) {
+          note.textContent = head;
+          note.appendChild(rich);
+        } else {
+          // No official renderer: degrade to the plain text we always showed.
+          note.textContent = head + noteText;
+        }
+      } else if (isNote(item))
         note.textContent = '笔记 ' + id + ' · ' + (noteText || '（无专属注释）');
       else if (!item.sentAt)
         note.textContent = '追问 ' + id + ' · 待发送';
@@ -1011,6 +1086,11 @@ function createApp(ctx) {
     return Array
         .from(document.querySelectorAll(
             '[data-dsh-anno-user-tag="' + id + '"],[data-dsh-anno-reply="' + id + '"]'))
+        // The hidden host bubble of a sent user message keeps the old reference
+        // spans for detectSent(); it must never be a jump target.
+        .filter(function(el) {
+          return !el.getClientRects || el.getClientRects().length > 0;
+        })
         .filter(function(el) {
           return el.closest('[data-conversation-session]')
                      ?.getAttribute('data-conversation-session') === state.sessionId;
@@ -1418,8 +1498,14 @@ function createApp(ctx) {
       var isEditing = editing !== null && editing.id === item.id;
       var note = isNote(item);
       var sent = isQuestion(item) && item.sentAt != null;
-      var quote = truncate(normalizeText(item.anchor && item.anchor.quote), 220);
+      var quoteRaw = String(item.anchor && item.anchor.quote || '');
+      var quote = truncate(normalizeText(quoteRaw), 220);
       var noteText = String(item.note || '').trim();
+      // Markdown is an enhancement of the detail view: plain prose keeps the
+      // existing truncated text node (and its innerText contract), only text
+      // that actually looks like Markdown is rendered by the official renderer.
+      var quoteRich = !isEditing && looksLikeMarkdown(quoteRaw);
+      var noteRich = !isEditing && noteText !== '' && looksLikeMarkdown(noteText);
       var overlaps = overlapsFor(item);
       var actions = [];
       if (note) {
@@ -1517,12 +1603,17 @@ function createApp(ctx) {
               },
                 '取消')));
       } else {
-        children.push(
+        children.push(quoteRich ?
+            h('div', {key: 'quote', className: 'dshAnnoSbItemQuote dshAnnoSbRich is-rich'},
+              h(RichMarkdown, {text: quoteRaw, variant: 'compact'})) :
             h('div', {key: 'quote', className: 'dshAnnoSbItemQuote'}, '“' + quote + '”'));
         // A pending question shows only its id and source excerpt; its comment
         // is whatever the user writes under the reference in the composer.
         if (noteText && (note || sent)) {
-          children.push(h('div', {key: 'note', className: 'dshAnnoSbItemNote'}, noteText));
+          children.push(noteRich ?
+              h('div', {key: 'note', className: 'dshAnnoSbItemNote dshAnnoSbRich is-rich'},
+                h(RichMarkdown, {text: noteText, variant: 'compact'})) :
+              h('div', {key: 'note', className: 'dshAnnoSbItemNote'}, noteText));
         }
       }
       if (overlaps.length) {
@@ -2456,6 +2547,9 @@ function createApp(ctx) {
   function bindSession(force) {
     var sid = currentSessionId();
     if (!force && sid === state.sessionId) return;
+    // The previous session's Markdown containers React roots must go before its
+    // rows are re-decorated; the next pass rebuilds them for the new session.
+    teardownAllUserRich();
     state.sessionId = sid;
     clearClusters();
     state.decorateEpoch += 1;
@@ -2530,6 +2624,13 @@ function createApp(ctx) {
     var sessionChanged = false;
     for (var i = 0; i < mutations.length; i++) {
       var mutation = mutations[i];
+      // The Markdown container is a React subtree owned by the official
+      // renderer: KaTeX/Shiki commit their own nodes there, and none of those
+      // mutations are a page render the annotation layer must react to. The
+      // 900ms tick still re-runs the tag pass, so self-healing is unaffected.
+      if (mutation.target && mutation.target.nodeType === 1 && mutation.target.closest &&
+          mutation.target.closest('[data-dsh-anno-rich]'))
+        continue;
       if (mutation.type === 'characterData') {
         if (!mutation.target.parentElement?.closest('.' + OWN_CLASS)) external = true;
         continue;
@@ -2954,6 +3055,12 @@ function createApp(ctx) {
     if (chipScanTimer) window.clearTimeout(chipScanTimer);
     if (state.decorateTimer) window.clearTimeout(state.decorateTimer);
     if (state.toastTimer) window.clearTimeout(state.toastTimer);
+    if (state.richFrame && typeof window.cancelAnimationFrame === 'function')
+      window.cancelAnimationFrame(state.richFrame);
+    state.richFrame = 0;
+    // Restore the host user bubbles before the reference spans are unwrapped:
+    // afterwards no .dshAnnoRich container and no display:none bubble is left.
+    teardownAllUserRich();
     for (var i = 0; i < state.disposers.length; i++) {
       try {
         state.disposers[i]();
@@ -2972,6 +3079,7 @@ function createApp(ctx) {
     }
     rowStreaming.clear();
     document.querySelectorAll(USER_ROW_SELECTOR).forEach(unwrapUserRow);
+    disposeMarkdownRoots();
     document.documentElement.removeAttribute('data-dsh-annotate-version');
     var style = document.getElementById(STYLE_ID);
     if (style && style.parentNode) style.parentNode.removeChild(style);
