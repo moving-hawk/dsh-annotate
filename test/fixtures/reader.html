@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>isolated annotation reader fixture</title>
-<link rel="stylesheet" href="/official/theme.css"><link rel="stylesheet" href="/official/assets/vendor-DV2921Zo.css"><link rel="stylesheet" href="/official/assets/index-Jtzf36XE.css">
+<link rel="stylesheet" href="/official/theme.css"><link rel="stylesheet" href="/official/assets/vendor.css"><link rel="stylesheet" href="/official/assets/index.css">
 <style>body{padding:24px;background:#f7f8fa}#root{display:none}main{max-width:900px;margin:auto}button{padding:8px;margin:8px;border:1px solid #aab;border-radius:6px;background:white}#status{white-space:pre-wrap}#outside{margin-top:460px;padding:16px;border:1px solid #aab}textarea{display:block;width:95%;height:50px;background:white}[data-composer-seat]{position:fixed;bottom:0;height:90px;background:#eef1f5;width:90%;padding:10px;box-sizing:border-box}</style></head>
 <body><div id="root"></div><main><h1>Reader 独立合成 fixture</h1><pre id="status">Loading...</pre><div><button id="open-prose">打开正文</button><button id="open-math">打开公式</button><button id="open-code">打开代码</button><button id="open-missing">未加载正文</button><button id="dispose">卸载 reader</button></div><div id="outside">浮窗外部（移出不关闭）</div><div data-composer-seat><textarea id="draft" aria-label="合成草稿">合成草稿</textarea></div></main>
 <script>
@@ -17,7 +17,7 @@ window.__ModuleLoader__={create(o){window.fixtureModules=o.staticModules;record.
 <script src="/source/core.js"></script><script src="/source/selection.js"></script><script src="/source/reader.js"></script>
 <script type="module">
 try{
- await import('/official/assets/index--TtJvO-i.js');
+ await import('/official/assets/index.js');
  const modules=window.fixtureModules;
  const React=modules.react;
  const nodes=new Map([

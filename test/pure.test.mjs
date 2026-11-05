@@ -28,7 +28,7 @@ const api = new Function([
     selectionContent, longestBacktickRun, inlineCodeFence, inlineWraps, blockChain,
     blockPrefix, blockContext, renderSegments, blockSeparator, anchorFromRange,
     visibleAnnotations, markdownKeepBreaks, normalizeLegacyFences,
-    planUserRich
+    planUserRich, userRichHasNativeContent, renderUserRich
   };`
 ].join('\n'))();
 
@@ -743,4 +743,132 @@ test('planUserRich handles a second reference without a comment', () => {
                    ['4-1', '5-1']);
   assert.deepEqual(quoteSegments(plan).map(block => block.comment),
                    ['A_CM', '']);
+});
+
+// Unknown reference tokens are not resolved rows, but they are still literal
+// message text: the scanner must advance separately from the output boundary,
+// or everything before the unknown token is swallowed once a later known row
+// renders. Regression for the confirmed v0.17.3 field bug.
+test('planUserRich keeps text and an unknown token before a known row', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const raw = 'PREFIX  \n !9-9! ' + api.annotationRowText(item) + 'CMT';
+  const plan = planFor(raw, [item]);
+  assert.equal(plan.quoted, true);
+  assert.deepEqual(plan.segments.map(segment => segment.kind), ['text', 'quote']);
+  assert.equal(plan.segments[0].text, 'PREFIX  \n !9-9! ');
+  assert.equal(quoteSegments(plan)[0].comment, 'CMT');
+});
+
+test('planUserRich keeps several unknown tokens before a known row', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const raw = 'PREFIX !8-8! !9-9! ' + api.annotationRowText(item) + 'CMT';
+  const plan = planFor(raw, [item]);
+  assert.equal(plan.segments[0].kind, 'text');
+  assert.equal(plan.segments[0].text, 'PREFIX !8-8! !9-9! ');
+  assert.equal(quoteSegments(plan).length, 1);
+});
+
+test('planUserRich keeps an unknown token glued to a known row', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const raw = 'HEAD !9-9!' + api.annotationRowText(item) + 'CMT';
+  const plan = planFor(raw, [item]);
+  assert.deepEqual(plan.segments.map(segment => segment.kind), ['text', 'quote']);
+  assert.equal(plan.segments[0].text, 'HEAD !9-9!');
+});
+
+test('planUserRich keeps an unknown token between two known rows', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const row = api.annotationRowText(item);
+  const plan = planFor('A ' + row + 'C1 中间 !9-9! ' + row + 'C2', [item]);
+  assert.deepEqual(plan.segments.map(segment => segment.kind),
+                   ['text', 'quote', 'text', 'quote']);
+  assert.equal(plan.segments[0].text, 'A ');
+  assert.equal(plan.segments[2].text, ' !9-9! ');
+  assert.deepEqual(quoteSegments(plan).map(block => block.comment), ['C1 中间', 'C2']);
+});
+
+test('planUserRich keeps an unknown token after a known row as tail text', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const row = api.annotationRowText(item);
+  const plan = planFor(row + 'CMT TAIL !9-9! END', [item]);
+  assert.deepEqual(plan.segments.map(segment => segment.kind), ['quote', 'text']);
+  assert.equal(quoteSegments(plan)[0].comment, 'CMT TAIL');
+  assert.equal(plan.segments[1].text, ' !9-9! END');
+});
+
+test('planUserRich keeps unknown tokens across repeated known rows', () => {
+  const item = questionItem('4-1', 'Alpha');
+  const row = api.annotationRowText(item);
+  const plan = planFor(row + 'C1 !9-9! ' + row + 'C2', [item]);
+  assert.deepEqual(plan.segments.map(segment => segment.kind),
+                   ['quote', 'text', 'quote']);
+  assert.equal(plan.segments[1].text, ' !9-9! ');
+});
+
+// The host bubble can own native controls; the Markdown sibling must skip such
+// messages instead of hiding the bubble, otherwise reference chips/extraBlocks
+// lose their interaction. The attachment row is a bubble sibling and is not
+// part of this decision.
+test('userRichHasNativeContent detects reference chips and extra-block toggles', () => {
+  const chip = el('button', {'data-ref-chip': 'session'}, ['合成会话']);
+  assert.equal(api.userRichHasNativeContent(el('div', {}, [chip])), true);
+  const extra = el('div', {}, [el('button', {}, ['extra block']), el('pre', {}, ['{}'])]);
+  assert.equal(api.userRichHasNativeContent(el('div', {}, [extra])), true);
+  assert.equal(api.userRichHasNativeContent(el('div', {}, [el('span', {}, ['plain'])])), false);
+  assert.equal(api.userRichHasNativeContent(null), false);
+});
+
+// The loose fallback must stay anchored to the token it was invoked for: a
+// plain mention of the same id must not reach a later real row and swallow the
+// text between them (same content-preservation class as the unknown-token bug).
+test('planUserRich does not let an ordinary id mention swallow a later row', () => {
+  const item = questionItem('2-1', 'Alpha');
+  const raw = 'PRE !2-1! ordinary mention KEEP\n' + api.annotationRowText(item) + 'comment';
+  const plan = planFor(raw, [item]);
+  assert.deepEqual(plan.segments.map(segment => segment.kind), ['text', 'quote']);
+  assert.equal(plan.segments[0].text, 'PRE !2-1! ordinary mention KEEP\n');
+  assert.equal(quoteSegments(plan)[0].comment, 'comment');
+});
+
+test('planUserRich does not let a wrong quote swallow a later same-id row', () => {
+  const item = questionItem('2-1', 'Alpha');
+  const raw = 'PRE !2-1! “Beta”\n' + api.annotationRowText(item) + 'comment';
+  const plan = planFor(raw, [item]);
+  assert.deepEqual(plan.segments.map(segment => segment.kind), ['text', 'quote']);
+  assert.equal(plan.segments[0].text, 'PRE !2-1! “Beta”\n');
+  assert.equal(quoteSegments(plan)[0].origin, '!2-1! “Alpha”');
+});
+
+test('planUserRich still accepts a whitespace-normalised adjacent row', () => {
+  const item = questionItem('4-1', 'alpha beta gamma');
+  const plan = planFor(' !4-1! “alpha   beta\ngamma”\nCMT', [item]);
+  assert.equal(plan.quoted, true);
+  assert.equal(quoteSegments(plan)[0].origin, '!4-1! “alpha beta gamma”');
+  assert.equal(quoteSegments(plan)[0].comment, 'CMT');
+});
+
+test('planUserRich still accepts a loose multi-line row with a history marker', () => {
+  const item = questionItem('4-1', '```js\nconst a = 1;\n```\n\n$E=mc^2$',
+                            {previousTags: ['2-1']});
+  const row = api.annotationRowText(item).replace('const a = 1;', 'const   a = 1;');
+  const plan = planFor(' ' + row + 'CMT', [item]);
+  assert.equal(plan.quoted, true);
+  const block = quoteSegments(plan)[0];
+  assert.match(block.origin, /^!4-1! （历史批注：!2-1!）\n\n/);
+  assert.equal(block.comment, 'CMT');
+});
+
+test('renderUserRich leaves a bubble with native controls visible and untouched', () => {
+  const chip = el('button', {'data-ref-chip': 'session'}, ['合成会话']);
+  const bubble = el('div', {'data-message-bubble': ''}, [chip, el('span', {}, ['正文'])]);
+  const row = el('div', {}, [bubble]);
+  // Element.appendChild only links parentElement; renderUserRich's first guard
+  // reads parentNode, so without this the test would return false before the
+  // native-content check ever runs.
+  bubble.parentNode = row;
+  const plan = {segments: [{kind: 'text', text: '正文'}], signature: 'plain', quoted: false};
+  assert.equal(api.renderUserRich(row, bubble, 'session|user-1', 'user-1', '正文', plan), false);
+  assert.equal(bubble.getAttribute('style'), null);
+  assert.equal(bubble.getAttribute('data-dsh-anno-rich-hidden'), null);
+  assert.equal(row.querySelector('[data-dsh-anno-rich]'), null);
 });

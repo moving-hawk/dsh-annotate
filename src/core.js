@@ -117,9 +117,19 @@ function locateLooseRow(messageText, item) {
   if (!pattern) return -1;
   var from = at + token.length;
   var scope = messageText.slice(from, from + 4000);
-  var match = new RegExp(pattern).exec(scope);
+  // Anchor the row at this token: an ordinary mention must not reach a later
+  // row of the same id and swallow the text in between.
+  var lead = /^\s*/.exec(scope)[0];
+  var body = scope.slice(lead.length);
+  // A multi-line row may carry its history marker between the token and the
+  // quote; it still belongs to this token, so skip it before anchoring.
+  var history = /^（历史批注：[^）]{0,200}）\s*/.exec(body);
+  if (history) body = body.slice(history[0].length);
+  var quoteLead = /^“?\s*/.exec(body)[0];
+  body = body.slice(quoteLead.length);
+  var match = new RegExp('^' + pattern).exec(body);
   if (!match) return -1;
-  var cursor = from + match.index + match[0].length;
+  var cursor = from + scope.length - body.length + match[0].length;
   function skipSpace() {
     while (cursor < messageText.length && /\s/.test(messageText[cursor])) cursor += 1;
   }

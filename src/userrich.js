@@ -39,6 +39,13 @@ function userRichContainerOf(row) {
   return row ? row.querySelector('[data-dsh-anno-rich]') : null;
 }
 
+// Keep the host bubble (and its reference chips / extraBlock toggles) whenever
+// it owns native controls; hiding it for Markdown would drop their interaction.
+function userRichHasNativeContent(bubble) {
+  return !!(bubble && bubble.querySelector &&
+      bubble.querySelector('button, [role="button"], [data-ref-chip]'));
+}
+
 // Cheap structural digest: the sync pass compares the plan signature, and a
 // fresh string per tick would be needless work for long messages.
 function userRichDigest(value) {
@@ -80,11 +87,14 @@ function planUserRich(raw, itemFor) {
   var text = String(raw == null ? '' : raw);
   if (!text) return {segments: [{kind: 'text', text: ''}], signature: 'empty', quoted: false};
   var segments = [];
+  // `cursor` is the output boundary, `scan` only the regex position: an
+  // unresolved token must stay literal and must not advance `cursor`.
   var cursor = 0;
+  var scan = 0;
   var quoted = false;
   var pattern = /!(\d+-\d+)!/g;
-  while (cursor <= text.length) {
-    pattern.lastIndex = cursor;
+  while (scan <= text.length) {
+    pattern.lastIndex = scan;
     var match = pattern.exec(text);
     if (!match) break;
     var at = match.index;
@@ -95,12 +105,12 @@ function planUserRich(raw, itemFor) {
       item = null;
     }
     if (!item || !isQuestion(item)) {
-      cursor = at + match[0].length;
+      scan = at + match[0].length;
       continue;
     }
     var located = userRichLocateRow(text, item, at);
     if (!located) {
-      cursor = at + match[0].length;
+      scan = at + match[0].length;
       continue;
     }
     var comment = commentAfter(text, located.commentStart);
@@ -110,7 +120,7 @@ function planUserRich(raw, itemFor) {
       if (first >= 0) blockEnd = located.commentStart + first + comment.length;
     }
     if (blockEnd <= at) {
-      cursor = at + match[0].length;
+      scan = at + match[0].length;
       continue;
     }
     if (at > cursor) {
@@ -120,6 +130,7 @@ function planUserRich(raw, itemFor) {
     segments.push({kind: 'quote', id: item.id, origin: located.origin, comment: comment});
     quoted = true;
     cursor = blockEnd;
+    scan = Math.max(scan, blockEnd);
   }
   if (!quoted)
     return {segments: [{kind: 'text', text: text}], signature: 'plain', quoted: false};
@@ -193,6 +204,7 @@ function mountUserRichSegments(container, segments) {
 // so the visible message never disappears.
 function renderUserRich(row, bubble, key, nodeKey, raw, plan) {
   if (!row || !bubble || !bubble.parentNode) return false;
+  if (userRichHasNativeContent(bubble)) return false;
   teardownUserRich(key);
   var container = document.createElement('div');
   var className = String(bubble.className || '').replace(/\s+/g, ' ').trim();
@@ -296,7 +308,7 @@ function syncUserRichRows(textForRow, fallbackSessionId, itemFor) {
       raw = '';
     }
     var bubble = userRichBubble(row);
-    if (!raw.trim() || !bubble) {
+    if (!raw.trim() || !bubble || userRichHasNativeContent(bubble)) {
       teardownUserRich(key);
       continue;
     }

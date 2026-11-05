@@ -29,6 +29,27 @@ ROUTES['/plugin.js'] = HERE.parent / 'lib/client.js'
 for name in ('core.js', 'selection.js', 'reader.js'):
     ROUTES['/source/' + name] = HERE.parent / 'src' / name
 
+# The installed frontend content-hashes its entry chunks on every upgrade, so a
+# fixture that hardcoded yesterday's hash silently 404s today (and the page
+# reports "Loading..." forever). Fixtures import the stable names below; this
+# table maps each one onto whatever the installed assets directory actually
+# contains, and the two legacy hashes stay as aliases for older scripts.
+def _asset_alias(prefix, suffix):
+    matches = sorted(OFFICIAL.glob(f'{prefix}-*{suffix}'))
+    if len(matches) != 1:
+        raise SystemExit(f'fixture server: expected exactly one {prefix}-*{suffix} in {OFFICIAL}, found {[m.name for m in matches]}')
+    return matches[0]
+
+ASSET_ALIASES = {
+    '/official/assets/index.js': _asset_alias('index', '.js'),
+    '/official/assets/index.css': _asset_alias('index', '.css'),
+    '/official/assets/vendor.js': _asset_alias('vendor', '.js'),
+    '/official/assets/vendor.css': _asset_alias('vendor', '.css'),
+    # Stale hashes baked into the fixtures before this mapping existed.
+    '/official/assets/index--TtJvO-i.js': _asset_alias('index', '.js'),
+    '/official/assets/index-Jtzf36XE.css': _asset_alias('index', '.css'),
+}
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.serve(False)
@@ -44,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
             if not head:
                 self.wfile.write(THEME_CSS)
             return
-        target = ROUTES.get(path)
+        target = ROUTES.get(path) or ASSET_ALIASES.get(path)
         if target is None or '..' in path.split('/') or not target.is_file() or target.is_symlink():
             self.send_error(404)
             return
@@ -65,8 +86,10 @@ class Handler(BaseHTTPRequestHandler):
         print(json.dumps({'request': self.requestline, 'message': fmt % args}), flush=True)
 
 if __name__ == '__main__':
-    server = ThreadingHTTPServer(('127.0.0.1', 38173), Handler)
-    print('STATIC_FIXTURE_READY http://127.0.0.1:38173/fixture/renderer.html', flush=True)
+    import os
+    port = int(os.environ.get('FIXTURE_PORT', '38173'))
+    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    print(f'STATIC_FIXTURE_READY http://127.0.0.1:{port}/fixture/renderer.html', flush=True)
     try:
         server.serve_forever()
     finally:

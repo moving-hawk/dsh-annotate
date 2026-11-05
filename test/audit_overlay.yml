@@ -1,0 +1,27 @@
+# Isolated audit overlay applied after the shipped web profile.
+# audit_host.py copies the local provider outside the dsh-annotate package and
+# substitutes @PLUGIN@ with that absolute path (a module inside the package
+# would be registered as a second Loader source for the same package).
+# It never touches the production profile.
+
+- id: agent-default-model
+  config:
+    provider: audit-local
+    model: audit-local
+
+# No outbound telemetry / analytics / remote surface during the audit.
+- id: product-analytics
+  disabled: true
+- id: desktop-product-telemetry
+  disabled: true
+- id: otel
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+
+- insert:
+    - id: audit-local-provider
+      name: @PLUGIN@
+      config:
+        provider: audit-local
+        model: audit-local

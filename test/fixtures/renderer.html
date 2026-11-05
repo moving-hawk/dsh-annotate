@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>dsh-annotate isolated official renderer fixture</title>
 <link rel="stylesheet" href="/official/theme.css">
-<link rel="stylesheet" href="/official/assets/vendor-DV2921Zo.css">
-<link rel="stylesheet" href="/official/assets/index-Jtzf36XE.css">
+<link rel="stylesheet" href="/official/assets/vendor.css">
+<link rel="stylesheet" href="/official/assets/index.css">
 <style>body{margin:24px;background:#f7f8fa;color:#202124;font-family:system-ui}#root{display:none}main{max-width:900px;margin:auto}#status{white-space:pre-wrap}#rendered{background:white;padding:20px;border:1px solid #ccd2da;border-radius:12px}</style>
 </head><body><div id="root"></div><main><h1>合成隔离 fixture / 官方 MarkdownText</h1><pre id="status">Loading official shared modules...</pre><div id="rendered"></div></main>
 <script>
@@ -19,7 +19,7 @@ window.__ModuleLoader__ = {create(options){window.fixtureModules=options.staticM
 </script>
 <script type="module">
 try {
- await import('/official/assets/index--TtJvO-i.js');
+ await import('/official/assets/index.js');
  const modules=window.fixtureModules;
  if(!modules) throw new Error('Official shared modules were not captured');
  const React=modules.react;
