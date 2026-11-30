@@ -25,6 +25,19 @@ function createChipDock(host, lifetime, removeOccurrence) {
     return 'r' + (occurrence && occurrence.ref || '') + '#' + index;
   }
 
+  function syncChipKind(chip, ref) {
+    if (!chip) return;
+    if (isFormulaId(ref || chipTextId(chip))) {
+      if (chip.getAttribute('data-dsh-anno-chip-kind') !== 'formula') {
+        chip.setAttribute('data-dsh-anno-chip-kind', 'formula');
+      }
+      return;
+    }
+    if (chip.hasAttribute('data-dsh-anno-chip-kind')) {
+      chip.removeAttribute('data-dsh-anno-chip-kind');
+    }
+  }
+
   function chipTextId(chip) {
     if (!chip) return '';
     // Formula ids carry an `F` prefix and note/question ids may carry `N`; the
@@ -150,6 +163,7 @@ function createChipDock(host, lifetime, removeOccurrence) {
     var live = new Set();
     for (var i = 0; i < pairs.length; i++) {
       var chip = pairs[i].chip;
+      syncChipKind(chip, pairs[i].occurrence.ref);
       var rect = chip.getBoundingClientRect();
       if (!rect || !rect.width || !rect.height) continue;
       if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
@@ -187,7 +201,12 @@ function createChipDock(host, lifetime, removeOccurrence) {
     }, {subtree: true, attributes: true, attributeFilter: ['title']});
   }
 
-  function stripTitles() { host.composerChips().forEach(stripChipTitle); }
+  function stripTitles() {
+    host.composerChips().forEach(function(chip) {
+      stripChipTitle(chip);
+      syncChipKind(chip, '');
+    });
+  }
 
   return {start: start, schedule: scheduleChipDock, reset: teardownChipDock, stripTitles: stripTitles};
 }

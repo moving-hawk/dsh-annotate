@@ -1839,6 +1839,77 @@ test('composer chip: the dock reads F-ids from native chip text, not stray digit
       '删除这条追问引用');
 });
 
+test('composer chip: formula chips get data-dsh-anno-chip-kind without touching host children', () => {
+  const harness = chipDockHarness();
+  const svg = element('svg');
+  const label = element('span', {}, [text('F2-1')]);
+  const inner = element('span', {className: 'chip'}, [svg, label]);
+  const formulaChip = harness.attach('F2-1', [inner]);
+
+  const plainSvg = element('svg');
+  const plainLabel = element('span', {}, [text('2-1')]);
+  const plainInner = element('span', {className: 'chip'}, [plainSvg, plainLabel]);
+  const plainChip = harness.attach('2-1', [plainInner]);
+  // Simulate a stale attribute from an earlier formula chip reuse.
+  plainChip.setAttribute('data-dsh-anno-chip-kind', 'formula');
+
+  let writes = 0;
+  const origSetAttribute = formulaChip.setAttribute.bind(formulaChip);
+  formulaChip.setAttribute = (key, value) => {
+    writes += 1;
+    origSetAttribute(key, value);
+  };
+
+  harness.refresh();
+  assert.equal(formulaChip.getAttribute('data-dsh-anno-chip-kind'), 'formula');
+  assert.equal(writes, 1);
+  assert.equal(formulaChip.children.length, 1);
+  assert.equal(formulaChip.children[0], inner);
+  assert.deepEqual(inner.children, [svg, label]);
+
+  assert.equal(plainChip.hasAttribute('data-dsh-anno-chip-kind'), false);
+  assert.equal(plainChip.children.length, 1);
+  assert.deepEqual(plainInner.children, [plainSvg, plainLabel]);
+
+  // A second pass must not rewrite the identical attribute value.
+  harness.refresh();
+  assert.equal(writes, 1);
+});
+
+test('composer chip: stripTitles marks formula chips on first paint before refresh', () => {
+  const harness = chipDockHarness();
+  const formulaInner = element('span', {className: 'chip', title: 'F2-1'}, [element('svg'), element('span', {}, [text('F2-1')])]);
+  const formulaChip = harness.attach('F2-1', [formulaInner]);
+  formulaChip.setAttribute('title', 'F2-1');
+
+  const plainInner = element('span', {className: 'chip', title: '2-1'}, [element('svg'), element('span', {}, [text('2-1')])]);
+  const plainChip = harness.attach('2-1', [plainInner]);
+  plainChip.setAttribute('title', '2-1');
+  plainChip.setAttribute('data-dsh-anno-chip-kind', 'formula');
+
+  harness.dock.stripTitles();
+
+  assert.equal(formulaChip.hasAttribute('title'), false);
+  assert.equal(formulaInner.hasAttribute('title'), false);
+  assert.equal(formulaChip.getAttribute('data-dsh-anno-chip-kind'), 'formula');
+  assert.equal(formulaChip.children.length, 1);
+
+  assert.equal(plainChip.hasAttribute('title'), false);
+  assert.equal(plainInner.hasAttribute('title'), false);
+  assert.equal(plainChip.hasAttribute('data-dsh-anno-chip-kind'), false);
+  assert.equal(plainChip.children.length, 1);
+});
+
+test('styles: formula composer chips swap the SVG icon for a cyan ∑ via CSS', () => {
+  const css = source('styles');
+  assert.match(css,
+      /\[data-composer-chip="annotate"\]\[data-dsh-anno-chip-kind="formula"\]\s*>\s*span\s*\{[^}]*color:\s*var\(--dshAnnoFormula\)\s*!important;/);
+  assert.match(css,
+      /\[data-composer-chip="annotate"\]\[data-dsh-anno-chip-kind="formula"\]\s+svg\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.match(css,
+      /\[data-composer-chip="annotate"\]\[data-dsh-anno-chip-kind="formula"\]\s*>\s*span::before\s*\{[^}]*content:\s*'∑';[^}]*color:\s*var\(--dshAnnoFormula\);/);
+});
+
 test('formula chip id: native text is authoritative after the in-place renderer is gone', () => {
   assert.equal(formulaChipId(element('span', {text: '!F2-1!'})), 'F2-1');
   // The retired plugin marker no longer exists; `1-2` must not become an id.

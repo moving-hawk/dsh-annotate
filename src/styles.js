@@ -216,9 +216,19 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
   pointer-events: auto; cursor: pointer; opacity: .8; }
 .dshAnnoChipDel:hover, .dshAnnoChipDel:focus-visible { opacity: 1; border-color: currentColor;
   color: var(--dsw-alias-label-primary, #e6e6e6); }
-/* ---------- composer formula chips: native text ----------
-   The input keeps the host's untouched native Fn-m chip. Display math for a
-   formula reference is rendered in the ! / !F completion popup instead. */
+/* ---------- composer formula chips: native text + math icon ----------
+   The input keeps the host's untouched Lexical subtree; an attribute on the
+   outer chip swaps the default session SVG icon for a cyan ∑ via CSS. */
+[data-composer-chip="annotate"][data-dsh-anno-chip-kind="formula"] > span {
+  color: var(--dshAnnoFormula) !important;
+}
+[data-composer-chip="annotate"][data-dsh-anno-chip-kind="formula"] svg {
+  display: none !important;
+}
+[data-composer-chip="annotate"][data-dsh-anno-chip-kind="formula"] > span::before {
+  content: '∑'; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  font: 600 13px/1 KaTeX_Main, 'Times New Roman', serif; color: var(--dshAnnoFormula);
+}
 /* The bubble is positioned by JS (left/top) next to its trigger element, or
    bottom-centered when it has none; it never covers the composer. */
 .dshAnnoToast { position: fixed; z-index: 1390; padding: 7px 12px; pointer-events: none;

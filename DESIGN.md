@@ -277,7 +277,7 @@
 
 ### 11.5 `!` / `!F` 补全中的行间公式与原生输入芯片
 
-- **输入栏保持原生短芯片**：`[data-composer-chip="annotate"]` 内不挂载任何插件容器，也不写 `data-dsh-anno-formula-chip`；`createChipDock(host, lifetime, removeOccurrence)` 只负责按 `occurrenceId` 定位 body 级 `×` 按钮。芯片编号从原生文本以 `/(F\d+-\d+|N?\d+-\d+)/` 解析（修复旧实现不认 `F` 前缀的问题），公式芯片删除按钮的 `aria-label` 为「移除这条公式引用」。
+- **输入栏保持原生短芯片**：`[data-composer-chip="annotate"]` 内不挂载任何插件容器，也不写 `data-dsh-anno-formula-chip`；`createChipDock(host, lifetime, removeOccurrence)` 只负责按 `occurrenceId` 定位 body 级 `×` 按钮，并通过外层属性 `data-dsh-anno-chip-kind="formula"`（在 `refreshChipDock` 与 `stripTitles` 中同步，零触碰宿主 React Portal 子树）配合 CSS 隐藏默认会话 SVG 图标、用 `::before` 展示 `∑` 数学符号与公式青蓝色（`var(--dshAnnoFormula)`），以区分普通批注芯片。芯片编号从原生文本以 `/(F\d+-\d+|N?\d+-\d+)/` 解析（修复旧实现不认 `F` 前缀的问题），公式芯片删除按钮的 `aria-label` 为「移除这条公式引用」。
 - **浮层内行间公式**：候选 `kind === 'formula'` 且 `item.tex` 非空时，左侧第 1 列仍是 `span.dshAnnoBangPickerToken`（`!Fn-m!`），第 2 列渲染 `div.dshAnnoBangPickerFormula[data-dsh-anno-picker-formula="1"]`，通过宿主官方 Markdown/KaTeX 调用 `markdownMount(el, '$$\n' + tex + '\n$$', {variant: 'compact'})`；返回 `false` 或渲染器缺失时降级为纯文本 label，仍可辨认。含公式候选的弹窗加 `.has-formula`，宽度放宽到 `420px`（仍受 `calc(100vw - 16px)` 约束）。
 - **提示行**：`candidate.inDraft` 时显示 `✓ 已在草稿中`（有 `lead` 时拼接 ` · lead`），否则显示 `item.lead`，都没有时显示「行间公式」。
 - **版式与横向滚动**：`.dshAnnoBangPickerFormula` 左对齐、`min-width: 0`、`overflow-x: auto`、`overflow-y: hidden`、`scrollbar-width: thin`，超长公式出现 4px 细滚动条（`::-webkit-scrollbar-thumb` 取公式主题色 35% 混合）；同时用 `!important` 消除 KaTeX `.katex-display` 的居中/外边距（`margin/padding: 0`、`text-align: left`）并令 `.katex`/`.katex-html` 左对齐，公式贴左且无左侧多余 margin。该滚动条区域不拦截 `mousedown` 默认行为，且拖动期间的 `focusout` 不关闭浮层；其余区域继续 `preventDefault` 以保住输入框焦点与光标。
