@@ -1,13 +1,21 @@
 // ============================== §0 pure helpers ==============================
 var STYLE_ID = 'dsh-annotate-style';
 var STORE_PREFIX = 'dsh-annotate/v1/';
-var READER_POS_KEY = 'dsh-annotate/v1/reader-positions';
 var FORK_CUT_KEY = 'dsh-annotate/v1/fork-cuts';
 var OWN_CLASS = 'dshAnnoOwn';
 var ROW_SELECTOR = '[data-chat-flow-kind="assistant"][data-chat-node-key],' +
     '[data-chat-flow-kind="assistant-step"][data-chat-node-key]';
-var USER_ROW_SELECTOR = '[data-chat-flow-kind="user"]';
-var PLUGIN_VERSION = '0.17.3';
+// A durable user message is either a normal transcript row ("user") or a
+// steering row ("steering", sent while a turn is still running). Both carry a
+// `data-chat-node-key` and are readable through the chat snapshot.
+var USER_ROW_SELECTOR =
+    '[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]';
+// Send-receipt text lives in durable rows plus the local echoes the host mounts
+// before the durable node exists. Echoes have no `data-chat-flow-kind`, so they
+// need their own selectors for detectSent()'s DOM fallback.
+var USER_TEXT_SELECTOR = USER_ROW_SELECTOR +
+    ',[data-submission-echo],[data-pending-steering]';
+var PLUGIN_VERSION = '0.18.2';
 var HISTORY_ID = 'dsh-annotate/history';
 var HISTORY_KIND = 'dsh-annotate-history';
 
@@ -44,6 +52,277 @@ function isNote(item) {
 function isQuestion(item) {
   return !!item && !isNote(item);
 }
+function isUserRowKind(kind) {
+  return kind === 'user' || kind === 'steering';
+}
+
+// Public chat nodes carry `location.turn` as a TurnLocation object; fixtures
+// and older hosts may carry the number directly. Normalize both to a number.
+function userNodeTurn(node) {
+  var turn = node && node.location && node.location.turn;
+  if (typeof turn === 'number') return turn;
+  return turn && typeof turn.turn === 'number' ? turn.turn : 0;
+}
+
+// Cheap structural digest for render-signature comparisons. Kept in the pure
+// layer because both the decoration stamp and the sent-bubble plan use it.
+function textDigest(value) {
+  var text = String(value == null ? '' : value);
+  var hash = 5381;
+  for (var i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
+  return text.length + ':' + hash;
+}
+
+// ========================= formula clips: pure ==========================
+// A formula clip mirrors the annotation tag shape with an `F` prefix:
+// F<turn>-<index> (turn/index >= 1), referenced as !F2-1!. Only display
+// formulas written by the assistant are numbered; user messages and reasoning
+// blocks never reach this layer.
+var FORMULA_ID_RE = /^F[0-9]+-[0-9]+$/;
+var FORMULA_TEX_LIMIT = 4000;
+var FORMULA_LEAD_LIMIT = 360;
+var FORMULA_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
+var HOVER_CONTEXT_LIMIT_KEY = 'dsh-annotate/v1/hover-context-limit';
+var HOVER_CONTEXT_PRESETS = [80, 180, 360];
+var HOVER_CONTEXT_DEFAULT = 180;
+var HOVER_CONTEXT_MIN = 40;
+var HOVER_CONTEXT_MAX = 600;
+
+/** @param {any} [storage] @returns {number} */
+function readHoverContextLimit(storage) {
+  var ref = storage;
+  if (!ref && typeof localStorage !== 'undefined') ref = localStorage;
+  if (!ref || typeof ref.getItem !== 'function') return HOVER_CONTEXT_DEFAULT;
+  try {
+    var raw = ref.getItem(HOVER_CONTEXT_LIMIT_KEY);
+    if (raw == null || raw === '') return HOVER_CONTEXT_DEFAULT;
+    var parsed = Number(raw);
+    if (Number.isSafeInteger(parsed) && parsed >= HOVER_CONTEXT_MIN && parsed <= HOVER_CONTEXT_MAX)
+      return parsed;
+  } catch (_) {
+  }
+  return HOVER_CONTEXT_DEFAULT;
+}
+
+/** @param {number|string} limit @param {any} [storage] @returns {number} */
+function writeHoverContextLimit(limit, storage) {
+  var parsed = Number(limit);
+  var clamped = isFinite(parsed) ?
+      Math.max(HOVER_CONTEXT_MIN, Math.min(HOVER_CONTEXT_MAX, Math.round(parsed))) :
+      HOVER_CONTEXT_DEFAULT;
+  var ref = storage;
+  if (!ref && typeof localStorage !== 'undefined') ref = localStorage;
+  if (ref && typeof ref.setItem === 'function') {
+    try {
+      ref.setItem(HOVER_CONTEXT_LIMIT_KEY, String(clamped));
+    } catch (_) {
+    }
+  }
+  return clamped;
+}
+
+/** @param {string} text @param {number} limit @returns {string} */
+function truncateMathSafe(text, limit) {
+  var str = normalizeText(text);
+  if (!str) return '';
+  var cap = Number(limit);
+  if (!(cap > 0)) return '';
+  if (str.length <= cap) return str;
+  var cut = Math.max(0, Math.floor(cap) - 1);
+  var re = /\$[^$\n]+\$|\\\([^\n]+?\\\)/g;
+  var match;
+  while ((match = re.exec(str)) !== null) {
+    if (match.index >= cut) break;
+    if (match.index < cut && cut < match.index + match[0].length) {
+      cut = match.index;
+      break;
+    }
+  }
+  var prefix = str.slice(0, cut).replace(/\s+$/, '');
+  return prefix ? prefix + '…' : '';
+}
+
+/** @param {unknown} id @returns {boolean} */
+function isFormulaId(id) {
+  if (typeof id !== 'string' || !FORMULA_ID_RE.test(id)) return false;
+  var parts = id.slice(1).split('-');
+  return parseInt(parts[0], 10) >= 1 && parseInt(parts[1], 10) >= 1;
+}
+
+// Inline code is opaque: `$$` / `\[` inside a backtick span is not a formula.
+// The mask keeps the line length so every later index still points at the
+// original text.
+function maskInlineFormulaCode(line) {
+  var text = String(line == null ? '' : line);
+  var out = '', i = 0;
+  while (i < text.length) {
+    if (text.charAt(i) !== '`') {
+      out += text.charAt(i);
+      i += 1;
+      continue;
+    }
+    var run = 0;
+    while (text.charAt(i + run) === '`') run += 1;
+    var marker = new Array(run + 1).join('`');
+    var close = text.indexOf(marker, i + run);
+    if (close < 0) {
+      out += text.slice(i);
+      break;
+    }
+    out += new Array(close + run - i + 1).join(' ');
+    i = close + run;
+  }
+  return out;
+}
+
+function formulaEscapedAt(text, index) {
+  var count = 0;
+  for (var i = index - 1; i >= 0 && text.charAt(i) === '\\'; i--) count += 1;
+  return count % 2 === 1;
+}
+
+function formulaIndexOfUnescaped(text, needle, from) {
+  var at = String(text).indexOf(needle, from);
+  while (at >= 0) {
+    if (!formulaEscapedAt(text, at)) return at;
+    at = String(text).indexOf(needle, at + needle.length);
+  }
+  return -1;
+}
+
+// Earliest unescaped display delimiter on one masked line: `$$` or `\[`.
+function firstFormulaDelimiter(masked) {
+  var dollar = formulaIndexOfUnescaped(masked, '$$', 0);
+  var bracket = formulaIndexOfUnescaped(masked, '\\[', 0);
+  if (dollar < 0 && bracket < 0) return null;
+  if (bracket < 0 || (dollar >= 0 && dollar < bracket)) return {token: '$$', index: dollar};
+  return {token: '\\[', index: bracket};
+}
+
+// Prefix prose before a same-line formula; earlier formulas on that line are
+// not prose and must not become the next formula's lead.
+function formulaLeadPrefix(line, index) {
+  var prefix = String(line == null ? '' : line).slice(0, Math.max(0, index))
+      .replace(/\$\$[\s\S]*?\$\$/g, ' ')
+      .replace(/\\\[[\s\S]*?\\\]/g, ' ');
+  return formulaLeadSummary(prefix);
+}
+
+// Short human summary of the ordinary text line directly above a formula.
+function formulaLeadSummary(line) {
+  var math = [];
+  var text = String(line == null ? '' : line).replace(/\$[^$\n]+\$|\\\([^\n]+?\\\)/g, function(segment) {
+    var index = math.length;
+    math.push(segment);
+    return '\uE000M' + index + '\uE001';
+  });
+  text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+             .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+             .replace(/<[^>]*>/g, ' ')
+             .replace(/^\s*(?:>+\s*)+/, '')
+             .replace(/^\s*#{1,6}\s+/, '')
+             .replace(/^\s*(?:[-*+]|\d+\.)\s+/, '')
+             .replace(/[*_~]+/g, '')
+             .replace(/`+/g, '')
+             .replace(/\uE000M(\d+)\uE001/g, function(_, idx) {
+               return math[Number(idx)] || '';
+             })
+             .replace(/\s+/g, ' ')
+             .trim();
+  return truncateMathSafe(text, FORMULA_LEAD_LIMIT);
+}
+
+/**
+ * Extract the display formulas of one Markdown reply in document order.
+ * Recognized forms: a ```math / ~~~math fence, `$$ ... $$` (single line or a
+ * block) and `\[ ... \]`. Inline `$...$`, `\(...\)`, non-math code fences and
+ * inline code spans never contribute.
+ * @param {string} markdownText
+ * @returns {{tex: string, lead: string}[]}
+ */
+function extractDisplayFormulas(markdownText) {
+  var source = String(markdownText == null ? '' : markdownText).replace(/\r\n?/g, '\n');
+  var lines = source.split('\n');
+  var formulas = [];
+  var lead = '';
+
+  function rememberLead(line) {
+    var summary = formulaLeadSummary(maskInlineFormulaCode(line));
+    if (summary) lead = summary;
+  }
+  function pushFormula(rawTex) {
+    var tex = String(rawTex == null ? '' : rawTex).trim();
+    if (!tex) return;
+    if (tex.length > FORMULA_TEX_LIMIT) tex = tex.slice(0, FORMULA_TEX_LIMIT);
+    formulas.push({tex: tex, lead: lead});
+  }
+
+  var i = 0;
+  while (i < lines.length) {
+    var line = lines[i];
+    var fence = FORMULA_FENCE_OPEN.exec(line);
+    if (fence) {
+      var marker = fence[1].charAt(0);
+      var length = fence[1].length;
+      var info = fence[2].trim().toLowerCase();
+      var closePattern = new RegExp(
+          '^ {0,3}' + (marker === '`' ? '`' : '~') + '{' + length + ',}\\s*$');
+      var body = [], j = i + 1;
+      while (j < lines.length && !closePattern.test(lines[j])) {
+        body.push(lines[j]);
+        j += 1;
+      }
+      if (info === 'math' || /^math\s/.test(info)) pushFormula(body.join('\n'));
+      i = j + 1;
+      continue;
+    }
+    var masked = maskInlineFormulaCode(line);
+    var cursor = 0, blockConsumed = false, foundOnLine = false;
+    while (cursor < masked.length) {
+      var next = firstFormulaDelimiter(masked.slice(cursor));
+      if (!next) break;
+      var index = cursor + next.index;
+      var after = index + next.token.length;
+      var close = formulaIndexOfUnescaped(masked, next.token === '$$' ? '$$' : '\\]', after);
+      if (close >= 0) {
+        var prefix = formulaLeadPrefix(line, index);
+        if (prefix) lead = prefix;
+        pushFormula(line.slice(after, close));
+        foundOnLine = true;
+        cursor = close + next.token.length;
+        continue;
+      }
+      // A lone opener starts a multi-line block; it ends at the next line
+      // containing the unescaped closing delimiter.
+      var parts = [line.slice(after)], end = i + 1, closedAt = -1;
+      var closer = next.token === '$$' ? '$$' : '\\]';
+      while (end < lines.length) {
+        var at = formulaIndexOfUnescaped(lines[end], closer, 0);
+        if (at >= 0) {
+          parts.push(lines[end].slice(0, at));
+          closedAt = end;
+          break;
+        }
+        parts.push(lines[end]);
+        end += 1;
+      }
+      var prefixBlock = formulaLeadPrefix(line, index);
+      if (prefixBlock) lead = prefixBlock;
+      if (closedAt >= 0) {
+        pushFormula(parts.join('\n'));
+        foundOnLine = true;
+        i = closedAt;
+      } else {
+        i = lines.length - 1;
+      }
+      blockConsumed = true;
+      break;
+    }
+    if (!blockConsumed && !foundOnLine) rememberLead(line);
+    i += 1;
+  }
+  return formulas;
+}
 
 // The single source of truth for the text a question contributes to a sent
 // message. Both the send codec and extractSentComment() use this row shape.
@@ -72,6 +351,14 @@ function annotationRowText(item) {
   return '!' + item.id + '! “' + quote + '”' + history + '\n';
 }
 
+// The host `serializeDraftPrompt()` trims the whole message's leading and
+// trailing whitespace. A row that ends the message therefore loses its canonical
+// trailing newline(s), so matching must also try the newline-free form. This is
+// still a byte-exact row match, not the regex fallback.
+function annotationRowExact(item) {
+  return annotationRowText(item).replace(/\n+$/, '');
+}
+
 function byCreation(a, b) {
   return (a.createdAt || 0) - (b.createdAt || 0) || (a.c || 0) - (b.c || 0) ||
       (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
@@ -93,17 +380,71 @@ function whitespacePattern(value) {
       .join('\\s+');
 }
 
-// After a located row, the comment runs until a Markdown hard break (two or
-// more spaces before a newline/end), the next !n-m! reference, or EOF. The
-// terminating spaces are never part of the comment.
+// Keep the legacy hard-break offsets, but only look for a blank paragraph
+// boundary after the comment starts: leading blank lines are row padding.
+function annotationCommentBoundary(tail) {
+  var hardBreak = tail.search(/ {2,}(?=\n|$)/);
+  var lead = /^\s*/.exec(tail)[0].length;
+  var blankLine = tail.slice(lead).search(/\r?\n[ \t]*\r?\n/);
+  return Math.min(hardBreak < 0 ? tail.length : hardBreak,
+      blankLine < 0 ? tail.length : lead + blankLine);
+}
+
+// After a located row, stop at a hard break, a blank line, the next
+// !n-m! reference, or EOF. The terminator isn't part of the comment.
 function commentAfter(messageText, from) {
   var tail = String(messageText == null ? '' : messageText).slice(from);
-  var end = tail.length;
-  var hardBreak = tail.search(/ {2,}(?=\n|$)/);
-  if (hardBreak >= 0) end = Math.min(end, hardBreak);
+  var end = annotationCommentBoundary(tail);
   var nextRow = tail.search(/!\d+-\d+!/);
   if (nextRow >= 0) end = Math.min(end, nextRow);
   return tail.slice(0, end).trim();
+}
+
+// The draft uses bare clipboard tokens, not serialized quote rows. Only
+// references resolved by itemFor bind text or start the next draft scope.
+// Unknown tokens in a draft remain literal text.
+function parseDraftScopes(draft, itemFor) {
+  var text = String(draft == null ? '' : draft);
+  var re = /!(N?\d+-\d+)!/g, match, from = 0;
+  var result = {entries: [], trailingText: ''};
+  if (typeof itemFor !== 'function') return result;
+  function finish(to, last) {
+    var entry = result.entries[result.entries.length - 1];
+    if (!entry) return;
+    var tail = text.slice(from, to);
+    var end = annotationCommentBoundary(tail);
+    entry.comment = tail.slice(0, end).trim();
+    if (last) result.trailingText = tail.slice(end).trim();
+  }
+  while ((match = re.exec(text)) !== null) {
+    var id = match[1], item = itemFor(id, match.index, re.lastIndex);
+    if (!item) continue;
+    finish(match.index, false);
+    result.entries.push({id: id, type: isNote(item) || id.charAt(0) === 'N' ? 'note' : 'question',
+      comment: ''});
+    from = re.lastIndex;
+  }
+  finish(text.length, true);
+  return result;
+}
+
+// Clipboard projections may contain reference-looking text inside foreign
+// atomic nodes. Keep our own chips and plain tokens, not those inner mentions.
+function composerDraftScopes(draft, itemFor, units) {
+  return parseDraftScopes(draft, function(id, start, end) {
+    if (units.some(function(unit) {
+      return unit.offset < end && unit.offset + unit.length > start &&
+          !(unit.source === 'annotate' && unit.ref === id &&
+            unit.offset === start && unit.offset + unit.length === end);
+    })) return null;
+    return itemFor(id);
+  });
+}
+
+// app-composer currently exposes `schedule`; accept the descriptive name too.
+function scheduleComposerUxScan(composer) {
+  var schedule = composer.scheduleChipScan || composer.schedule;
+  if (typeof schedule === 'function') schedule.call(composer);
 }
 
 // Tolerant fallback when the row was not emitted byte-identically: locate the
@@ -151,8 +492,16 @@ function extractSentComment(messageText, item) {
   var text = String(messageText == null ? '' : messageText);
   if (!text) return '';
   var row = annotationRowText(item);
-  var at = row ? text.indexOf(row) : -1;
-  if (at >= 0) return commentAfter(text, at + row.length);
+  if (!row) return '';
+  var at = text.indexOf(row);
+  var length = row.length;
+  if (at < 0) {
+    // The row ended the message: the host trimmed its trailing newline(s).
+    row = annotationRowExact(item);
+    at = row ? text.indexOf(row) : -1;
+    length = row.length;
+  }
+  if (at >= 0) return commentAfter(text, at + length);
   var loose = locateLooseRow(text, item);
   return loose < 0 ? '' : commentAfter(text, loose);
 }
@@ -204,6 +553,27 @@ function isValidItem(item) {
   if (typeof item.anchor.quote !== 'string' || !item.anchor.quote) return false;
   return true;
 }
+// Host TokenSpan offsets count each reference, quote, or command as one
+// unit. Rebuild that text from the clipboard projection without touching DOM.
+function draftDetectText(draft, units) {
+  if (!units) return null;
+  var cursor = 0, parts = [];
+  units.slice().sort(function(a, b) { return a.offset - b.offset; }).some(function(unit) {
+    var end = unit.offset + unit.length;
+    if (!Number.isSafeInteger(unit.offset) || !Number.isSafeInteger(unit.length) ||
+        unit.offset < cursor || unit.length < 1 || end > draft.length) {
+      cursor = -1;
+      return true;
+    }
+    parts.push(draft.slice(cursor, unit.offset), '\uFFFC');
+    cursor = end;
+    return false;
+  });
+  if (cursor < 0) return null;
+  parts.push(draft.slice(cursor));
+  return parts.join('');
+}
+
 function draftEndSpan(snapshot) {
   var end = String(snapshot.draft || '').length;
   (snapshot.occurrences || []).forEach(function(occurrence) {
@@ -212,24 +582,43 @@ function draftEndSpan(snapshot) {
   return {start: end, end: end, draftRev: snapshot.draftRev};
 }
 
-// Only user nodes in the current bound snapshot qualify as sent questions.
+// Plain text of one user/steering node. The host's MessageItem joins text
+// blocks with '' (not '\n'); mirroring that keeps the row/comment offsets exact.
+function userNodeTextOf(node) {
+  if (!node || !isUserRowKind(node.kind) || !node.data) return '';
+  var blocks = Array.isArray(node.data.content) ?
+      node.data.content :
+      (Array.isArray(node.data.blocks) ? node.data.blocks : []);
+  var parts = [];
+  for (var i = 0; i < blocks.length; i++) {
+    var block = blocks[i];
+    if (block && (block.type === 'text' || block.kind === 'text') &&
+        typeof block.text === 'string')
+      parts.push(block.text);
+  }
+  return parts.join('');
+}
+
+// One node from the public snapshot, tolerating a Map or a plain object.
+function chatSnapshotNode(snapshot, key) {
+  if (!snapshot || !snapshot.nodes || !key) return null;
+  var nodes = snapshot.nodes;
+  if (typeof nodes.get === 'function') return nodes.get(key) || null;
+  return Object.prototype.hasOwnProperty.call(nodes, key) ? nodes[key] : null;
+}
+
+// Only user/steering nodes in the current bound snapshot qualify as sent
+// questions. Steering messages are ordinary user prompts sent during a running
+// turn; they carry the same reference rows and must be detected the same way.
 function userQuestionEntries(snapshot, id) {
   if (!snapshot || !snapshot.nodes || !Array.isArray(snapshot.order)) return [];
   return snapshot.order
       .map(function(key) {
-        var node = snapshot.nodes.get(key);
-        if (!node || node.kind !== 'user' || !node.data) return null;
-        var text = (node.data.content || [])
-                       .filter(function(block) {
-                         return (block.type === 'text' || block.kind === 'text') &&
-                             typeof block.text === 'string';
-                       })
-                       .map(function(block) {
-                         return block.text;
-                       })
-                       .join('\n');
+        var node = chatSnapshotNode(snapshot, key);
+        if (!node || !isUserRowKind(node.kind)) return null;
+        var text = userNodeTextOf(node);
         if (!text.includes('!' + id + '!')) return null;
-        return {key: key, text: text, turn: node.location && node.location.turn || 0};
+        return {key: key, text: text, turn: userNodeTurn(node)};
       })
       .filter(Boolean);
 }
@@ -239,27 +628,186 @@ function userQuestionEntries(snapshot, id) {
 // reversible: the sent message must always be read from here. Tolerates a Map or
 // a plain object for `nodes`, a missing node and both content shapes.
 function userNodeText(snapshot, key) {
-  if (!snapshot || !key) return '';
-  var nodes = snapshot.nodes;
-  if (!nodes) return '';
-  var node = null;
-  if (typeof nodes.get === 'function')
-    node = nodes.get(key);
-  else if (Object.prototype.hasOwnProperty.call(nodes, key))
-    node = nodes[key];
-  if (!node || node.kind !== 'user' || !node.data) return '';
-  var blocks = Array.isArray(node.data.content) ?
-      node.data.content :
-      (Array.isArray(node.data.blocks) ? node.data.blocks : []);
-  return blocks
-      .filter(function(block) {
-        return block && (block.type === 'text' || block.kind === 'text') &&
-            typeof block.text === 'string';
-      })
-      .map(function(block) {
-        return block.text;
-      })
-      .join('\n');
+  return userNodeTextOf(chatSnapshotNode(snapshot, key));
+}
+
+// ==================== formula clips: DOM registry helpers ====================
+// Display formulas that live inside reasoning, tool output, plugin quote cards
+// or plugin overlays are never clipped: they are not the answer's prose. The
+// step-process wrapper itself must NOT exclude anything: in the folded
+// "final answer only" layout an assistant step's reply can sit inside it, and
+// the host projection numbers every assistant/message text block. Excluding the
+// wrapper would drop those formulas from the client count and shift every later
+// id of the turn. Reasoning and tool rows nested in the same fold stay excluded.
+var FORMULA_EXCLUDE_SELECTOR =
+    '[data-variant="think"],[data-chat-group-part="reasoning"],[data-chat-flow-kind="tool"],' +
+    '.dshAnnoQuoteBlock,.dshAnnoTip,.dshAnnoReader';
+
+/** @param {Element|null|undefined} element @returns {string} */
+function formulaSourceTex(element) {
+  if (!element || typeof element.querySelector !== 'function') return '';
+  var source = element.querySelector('annotation[encoding="application/x-tex"]');
+  var tex = source && source.textContent ? String(source.textContent).trim() : '';
+  return tex.length > FORMULA_TEX_LIMIT ? tex.slice(0, FORMULA_TEX_LIMIT) : tex;
+}
+
+/** @param {Element|null|undefined} row @returns {number} */
+function formulaRowTurn(row) {
+  if (!row || typeof row.getAttribute !== 'function') return 0;
+  var direct = Number(row.getAttribute('data-chat-turn'));
+  if (Number.isSafeInteger(direct) && direct > 0) return direct;
+  var holder = typeof row.closest === 'function' ? row.closest('[data-chat-turn]') : null;
+  if (!holder) return 0;
+  var inherited = Number(holder.getAttribute('data-chat-turn'));
+  return Number.isSafeInteger(inherited) && inherited > 0 ? inherited : 0;
+}
+
+// The valid `.katex-display` blocks of one assistant row, in document order.
+function collectRowFormulaElements(row) {
+  if (!row || typeof row.querySelectorAll !== 'function') return [];
+  var elements = row.querySelectorAll('.katex-display');
+  var out = [];
+  for (var i = 0; i < elements.length; i++) {
+    var element = elements[i];
+    if (typeof element.closest === 'function' && element.closest(FORMULA_EXCLUDE_SELECTOR))
+      continue;
+    var tex = formulaSourceTex(element);
+    if (!tex) continue;
+    out.push({element: element, tex: tex});
+  }
+  return out;
+}
+
+/**
+ * Number the settled assistant rows' display formulas per turn, in document
+ * order. `isStreaming` defaults to the shared row test.
+ * @param {Element[]} rows
+ * @param {(row: Element) => boolean} [isStreaming]
+ * @returns {Array<{id: string, turn: number, index: number, sourceTurn: number,
+ *   messageKey: string, tex: string, element: Element}>}
+ */
+function collectDomFormulas(rows, isStreaming) {
+  var out = [];
+  var counters = {};
+  var list = Array.isArray(rows) ? rows : [];
+  for (var i = 0; i < list.length; i++) {
+    var row = list[i];
+    if (!row) continue;
+    var streaming = typeof isStreaming === 'function' ? isStreaming(row) : isStreamingRow(row);
+    if (streaming) continue;
+    var turn = formulaRowTurn(row);
+    if (!turn) continue;
+    var key = typeof row.getAttribute === 'function' ?
+        row.getAttribute('data-chat-node-key') || '' : '';
+    var found = collectRowFormulaElements(row);
+    for (var j = 0; j < found.length; j++) {
+      counters[turn] = (counters[turn] || 0) + 1;
+      var index = counters[turn];
+      out.push({
+        id: 'F' + turn + '-' + index,
+        turn: turn,
+        index: index,
+        sourceTurn: turn,
+        messageKey: key,
+        tex: found[j].tex,
+        element: found[j].element
+      });
+    }
+  }
+  return out;
+}
+
+// Merge the host projection (whole log, including unloaded turns) with the
+// live DOM (exact element + measured TeX). Projection `seq`/`lead` survive;
+// the DOM contributes its element, message key and current TeX.
+/** @param {FormulaProjectionEntry[]|null} projected @param {any[]|null} domEntries
+ * @returns {FormulaRegistry} */
+function buildFormulaMap(projected, domEntries) {
+  var map = new Map();
+  var rows = new Map();
+  function entryOf(source) {
+    return {
+      id: source.id,
+      turn: Number(source.turn) || 0,
+      index: Number(source.index) || 0,
+      sourceTurn: Number(source.turn) || 0,
+      seq: Number.isSafeInteger(source.seq) ? source.seq : undefined,
+      messageSeq: Number.isSafeInteger(source.messageSeq) ? source.messageSeq : undefined,
+      tex: String(source.tex == null ? '' : source.tex),
+      lead: String(source.lead == null ? '' : source.lead),
+      messageKey: '',
+      element: null
+    };
+  }
+  (Array.isArray(projected) ? projected : []).forEach(function(source) {
+    if (!source || !isFormulaId(source.id)) return;
+    map.set(source.id, entryOf(source));
+  });
+  (Array.isArray(domEntries) ? domEntries : []).forEach(function(source) {
+    if (!source || !isFormulaId(source.id)) return;
+    var merged = map.get(source.id) || entryOf(source);
+    merged.tex = String(source.tex == null ? '' : source.tex) || merged.tex;
+    merged.element = source.element || null;
+    merged.messageKey = source.messageKey || '';
+    if (!merged.turn) merged.turn = Number(source.turn) || 0;
+    if (!merged.index) merged.index = Number(source.index) || 0;
+    if (!map.has(source.id)) map.set(source.id, merged);
+    var key = merged.messageKey;
+    if (!key) return;
+    var list = rows.get(key);
+    if (!list) {
+      list = [];
+      rows.set(key, list);
+    }
+    list.push(merged);
+  });
+  return {map: map, rows: rows};
+}
+
+/** Formula entries in citation order (turn, then index). */
+function formulaListOf(map) {
+  var list = map instanceof Map ? Array.from(map.values()) : [];
+  return list.sort(function(a, b) {
+    return (a.turn || 0) - (b.turn || 0) || (a.index || 0) - (b.index || 0);
+  });
+}
+
+// The composer's annotation chips keep their reference in the chip text
+// (`!F2-1!`); some hosts also expose a data attribute. Both are accepted.
+/** @param {Element|null|undefined} element @returns {string} */
+function formulaChipId(element) {
+  if (!element || typeof element.getAttribute !== 'function') return '';
+  var attributes = ['data-dsh-anno-formula-ref',
+    'data-dsh-anno-ref', 'data-ref', 'data-composer-ref', 'data-composer-chip-ref'];
+  for (var i = 0; i < attributes.length; i++) {
+    var value = element.getAttribute(attributes[i]);
+    if (isFormulaId(value)) return value;
+  }
+  var text = element.textContent || '';
+  var match = /(F\d+-\d+)/.exec(text);
+  return match ? match[1] : '';
+}
+
+// Reader payload for one formula clip. `fallbackMarkdown` renders when the
+// target turn is not paged into the chat snapshot.
+function formulaReaderItem(entry) {
+  var tex = String(entry && entry.tex == null ? '' : entry.tex);
+  var fenced = '$$\n' + tex + '\n$$';
+  var lead = String(entry && entry.lead == null ? '' : entry.lead);
+  return {
+    id: entry && entry.id || '',
+    anchor: {
+      messageKey: entry && entry.messageKey || '',
+      sourceTurn: Number(entry && entry.turn) || 0,
+      role: 'assistant',
+      quote: fenced,
+      exact: fenced,
+      kind: 'math',
+      tex: tex,
+      formula: true,
+      fallbackMarkdown: (lead ? lead + '\n\n' : '') + fenced
+    }
+  };
 }
 
 // ============================== §2 store ==============================
@@ -488,8 +1036,8 @@ function createStore() {
         }
       }
       touched[turn] = true;
-      Object.keys(touched).forEach(function(key) {
-        syncCounter(Number(key), false);
+      Object.keys(touched).forEach(function(turnKey) {
+        syncCounter(Number(turnKey), false);
       });
       if (!changed) return false;
       commit();

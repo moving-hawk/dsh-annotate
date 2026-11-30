@@ -1,10 +1,21 @@
 // Factory-local source fragment. Uses only shell-shared React/Markdown modules and
 // the public Conversation Chat snapshot; rendered transcript text is never Markdown.
+function readerFallbackContent(anchor) {
+  if (!anchor || typeof anchor.fallbackMarkdown !== "string") return [];
+  var text = anchor.fallbackMarkdown.trim();
+  if (!text) return [];
+  // A formula clip whose turn is not paged into the snapshot still renders:
+  // the synthetic item carries the complete TeX (plus its lead prose).
+  return [{ key: anchor.messageKey || "formula-fallback", blocks: [{ kind: "text", text: text }] }];
+}
+
 function annotationReaderContent(ctx, sessionId, anchor) {
+  var content;
   try {
     var chat = ctx.uiConversation.binding(sessionId).target("chat").getSnapshot();
     var source = chat && chat.nodes.get(anchor.messageKey);
-    if (!source || !source.data || !Array.isArray(source.data.blocks)) return [];
+    if (!source || !source.data || !Array.isArray(source.data.blocks))
+      return readerFallbackContent(anchor);
     var keys = anchor.sourceTurn && chat.locations
       ? chat.locations.getTurn(anchor.sourceTurn) : [anchor.messageKey];
     var result = [];
@@ -22,10 +33,11 @@ function annotationReaderContent(ctx, sessionId, anchor) {
       if (blocks.length) result.push({ key: key, blocks: blocks });
     }
     // An unloaded/deleted source must not silently preview some other message.
-    return result.some(function (entry) { return entry.key === anchor.messageKey; }) ? result : [];
+    content = result.some(function (entry) { return entry.key === anchor.messageKey; }) ? result : [];
   } catch (_) {
-    return [];
+    content = [];
   }
+  return content.length ? content : readerFallbackContent(anchor);
 }
 
 function createAnnotationReader(options) {
@@ -38,6 +50,9 @@ function createAnnotationReader(options) {
   var storageKey = "dsh-annotate/v2/reader-positions";
   var highlightName = "dsh-annotate-reader";
   var active = null;
+  // Formula containers currently carrying the reader's block marker. Kept as a
+  // flat array so clearing never depends on selector support or a DOM query.
+  var markedMath = [];
   var style = null;
   var disposed = false;
   var positions = {};
@@ -54,8 +69,14 @@ function createAnnotationReader(options) {
       'border:1px solid var(--dsw-alias-border-l2,#555);background:var(--dsw-alias-bg-layer-2,#26262a);',
       'color:var(--dsw-alias-label-primary,#e6e6e6);font:13px/1.6 var(--dsw-font-family,system-ui);',
       'box-shadow:0 8px 28px #0004;}',
-      '.dshAnnoReaderGrip{flex:none;height:12px;cursor:move;touch-action:none;user-select:none;',
+      '.dshAnnoReaderGrip{flex:1 1 auto;height:12px;cursor:move;touch-action:none;user-select:none;',
       'background:repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 6px) center/24px 2px no-repeat;opacity:.35;}',
+      '.dshAnnoReaderHead{flex:none;display:flex;align-items:center;gap:2px;min-height:14px;}',
+      '.dshAnnoReaderClose{flex:none;width:16px;height:14px;padding:0;border:0;border-radius:3px;',
+      'background:transparent;color:inherit;font:600 11px/1 var(--dsw-font-family,system-ui);',
+      'cursor:pointer;opacity:.55;}',
+      '.dshAnnoReaderClose:hover,.dshAnnoReaderClose:focus-visible{opacity:1;',
+      'background:var(--dsw-alias-interactive-bg-hover,#ffffff12);}',
       '.dshAnnoReaderBody{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px 14px;',
       'white-space:normal;overflow-wrap:anywhere;}',
       '.dshAnnoReaderBody [data-code-block-banner]{display:none;}',
@@ -68,11 +89,40 @@ function createAnnotationReader(options) {
       '.dshAnnoReaderBody .md-code-block pre{white-space:pre;word-break:normal;overflow-wrap:normal;}',
       '.dshAnnoReaderBody code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);}',
       '.dshAnnoReaderBody [data-dsh-anno-reader-source]+[data-dsh-anno-reader-source]{margin-top:1em;}',
-      // Reader highlight mirrors the in-message mark's dashed underline, but uses
-      // the business-blue token on purpose: --dsw-alias-brand-primary is a neutral
-      // blue-grey in DSH themes and reads as black. CSS Highlight supports the
-      // longhand text-decoration properties, so inline math/code is underlined
-      // without touching the DOM.
+      // Reader highlight mirrors the in-message mark's dashed underline for
+      // prose and code, but uses the business-blue token on purpose:
+      // --dsw-alias-brand-primary is a neutral blue-grey in DSH themes and reads
+      // as black.
+      //
+      // Formulas are deliberately excluded from the Highlight: a CSS Highlight
+      // underline is painted per text run, so inside KaTeX a display fraction
+      // breaks into uneven short strokes on the numerator, denominator and
+      // scripts. An atomic formula instead gets [data-dsh-anno-reader-math] on
+      // its outer container and this zero-layout-shift block style: the outer
+      // .katex becomes one inline-block and a single ::after line is drawn at
+      // the formula's lowest edge, mirroring the in-message dashed underline.
+      // Without a native \tag the line hangs off the tightened inner .katex;
+      // with a \tag it hangs off the outer .katex-display so the tag keeps its
+      // right-edge alignment and the inner .katex stays block.
+      '.dshAnnoReaderBody .katex[data-dsh-anno-reader-math]{display:inline-block;position:relative;}',
+      '.dshAnnoReaderBody .katex[data-dsh-anno-reader-math]::after{content:"";position:absolute;',
+      'left:0;right:0;bottom:-2px;border-bottom:1.5px dashed var(--dsw-alias-state-business-primary,#5686fe);',
+      'pointer-events:none;}',
+      // DSH hosts set .katex-display { overflow-y: hidden }, so reserve 3px
+      // inside the bottom of marked display math and paint ::after at bottom:0.
+      '.dshAnnoReaderBody .katex-display[data-dsh-anno-reader-math]{position:relative;padding-bottom:3px;}',
+      '.dshAnnoReaderBody .katex-display[data-dsh-anno-reader-math]:not(:has(.tag))>.katex{',
+      'display:inline-block;position:relative;max-width:100%;}',
+      '.dshAnnoReaderBody .katex-display[data-dsh-anno-reader-math]:not(:has(.tag))>.katex::after,',
+      '.dshAnnoReaderBody .katex-display[data-dsh-anno-reader-math]:has(.tag)::after{content:"";',
+      'position:absolute;left:0;right:0;bottom:0;',
+      'border-bottom:1.5px dashed var(--dsw-alias-state-business-primary,#5686fe);pointer-events:none;}',
+      // KaTeX 0.18 names the native tag .katex-tag; older releases use .tag.
+      '.dshAnnoReaderBody .katex-display[data-dsh-anno-reader-math]:has(.katex-tag)>.katex{display:block;}',
+      '.dshAnnoReaderBody .katex-display[data-dsh-anno-reader-math]:has(.katex-tag)>.katex::after{content:none;}',
+      '.dshAnnoReaderBody .katex-display[data-dsh-anno-reader-math]:has(.katex-tag)::after{content:"";',
+      'position:absolute;left:0;right:0;bottom:0;',
+      'border-bottom:1.5px dashed var(--dsw-alias-state-business-primary,#5686fe);pointer-events:none;}',
       '::highlight(dsh-annotate-reader){text-decoration-line:underline;text-decoration-style:dashed;',
       'text-decoration-color:var(--dsw-alias-state-business-primary,#5686fe);',
       'text-decoration-thickness:1.5px;text-underline-offset:2px;background:transparent;color:inherit;}'
@@ -222,6 +272,18 @@ function createAnnotationReader(options) {
 
   function clearHighlight() {
     if (win.CSS && win.CSS.highlights) win.CSS.highlights.delete(highlightName);
+    for (var index = 0; index < markedMath.length; index++) {
+      var element = markedMath[index];
+      if (element && element.removeAttribute)
+        element.removeAttribute("data-dsh-anno-reader-math");
+    }
+    markedMath = [];
+  }
+
+  // ES5-safe variadic Highlight construction: one Highlight can own any number
+  // of prose ranges, which keeps prose on both sides of a formula underlined.
+  function constructHighlight(HighlightCtor, ranges) {
+    return Reflect.construct(HighlightCtor, ranges);
   }
 
   function stopDrag(current) {
@@ -229,6 +291,24 @@ function createAnnotationReader(options) {
     doc.removeEventListener("mousemove", current.drag.move);
     doc.removeEventListener("mouseup", current.drag.up);
     current.drag = null;
+  }
+
+  // One drag binding: the grip is the only handle, and a drag pins the card at
+  // the position it was dropped on so a later resize does not recenter it.
+  function bindGripDrag(card, grip, current) {
+    grip.addEventListener("mousedown", function (event) {
+      if (event.button !== 0) return;
+      event.preventDefault(); event.stopPropagation();
+      stopDrag(current);
+      var start = card.getBoundingClientRect();
+      var offsetX = event.clientX - start.left;
+      var offsetY = event.clientY - start.top;
+      var move = function (next) { fit(current, next.clientX - offsetX, next.clientY - offsetY); };
+      var up = function () { stopDrag(current); current.pinned = true; savePosition(current); };
+      current.drag = { move: move, up: up };
+      doc.addEventListener("mousemove", move);
+      doc.addEventListener("mouseup", up);
+    });
   }
 
   function hide() {
@@ -248,6 +328,10 @@ function createAnnotationReader(options) {
   // Text ranges are reconstructed only inside the original message, so duplicate
   // prose elsewhere in a turn cannot steal the anchor. KaTeX's hidden MathML is
   // excluded; the visible formula remains intact rather than rewritten as text.
+  // Prose pieces between formulas merge into one Range per uninterrupted run, so
+  // a pure-prose selection stays exactly one Range and a "prose + formula +
+  // prose" selection becomes two underlined runs around one un-underlined,
+  // block-highlighted formula.
   function locate(current, scrollToAnchor) {
     if (active !== current) return;
     var source = Array.from(current.body.querySelectorAll("[data-dsh-anno-reader-source]"))
@@ -255,8 +339,9 @@ function createAnnotationReader(options) {
     if (!source) return;
     // Official CodeBlock may replace its plain <pre> with Shiki asynchronously.
     // Rebuild only this source's ranges, at most once per frame; never scroll the
-    // reader again after the user has started reading. CSS Highlight changes no
-    // DOM nodes, so it cannot feed this child/text-only observer back into itself.
+    // reader again after the user has started reading. The observer watches only
+    // childList/characterData, and the formula marker lives on the outer
+    // container, so setting it can never feed the observer back into itself.
     if (!current.observer && win.MutationObserver) {
       current.observer = new win.MutationObserver(function () {
         if (active !== current || current.refreshFrame) return;
@@ -279,18 +364,57 @@ function createAnnotationReader(options) {
     if (match) {
       var start = map.map[match.start];
       var end = map.map[match.end - 1] + 1;
-      var first = map.pieces.find(function (piece) { return piece.start <= start && piece.end > start; });
-      var last = map.pieces.find(function (piece) { return piece.start < end && piece.end >= end; });
-      if (first && last) {
+      var proseRanges = [];
+      var firstNode = null, firstOffset = 0, lastNode = null, lastOffset = 0;
+      var firstIsMath = null;
+      var flushProse = function () {
+        if (!firstNode) return;
         var range = doc.createRange();
-        if (first.atomic) range.setStartBefore(first.node || first.element);
-        else range.setStart(first.node, start - first.start);
-        if (last.atomic) range.setEndAfter(last.node || last.element);
-        else range.setEnd(last.node, end - last.start);
-        if (win.CSS && win.CSS.highlights && win.Highlight) {
-          win.CSS.highlights.set(highlightName, new win.Highlight(range));
+        range.setStart(firstNode, firstOffset);
+        range.setEnd(lastNode, lastOffset);
+        proseRanges.push(range);
+        firstNode = null;
+      };
+      for (var index = 0; index < map.pieces.length; index++) {
+        var piece = map.pieces[index];
+        if (piece.start >= end) continue;
+        if (piece.end <= start) continue;
+        if (piece.atomic) {
+          // A formula ends the current prose run: the underline stops at the
+          // formula edge and the whole formula gets a block marker instead.
+          flushProse();
+          var mathEl = piece.node || piece.element;
+          if (mathEl && mathEl.setAttribute) {
+            mathEl.setAttribute("data-dsh-anno-reader-math", "");
+            markedMath.push(mathEl);
+            if (firstIsMath === null) firstIsMath = true;
+          }
+          continue;
         }
-        target = range;
+        var segStart = Math.max(0, start - piece.start);
+        var segEnd = Math.min(piece.end - piece.start, end - piece.start);
+        if (segEnd <= segStart) continue;
+        if (!firstNode) {
+          firstNode = piece.node;
+          firstOffset = segStart;
+          if (firstIsMath === null) firstIsMath = false;
+        }
+        lastNode = piece.node;
+        lastOffset = segEnd;
+      }
+      flushProse();
+      if (proseRanges.length && win.CSS && win.CSS.highlights && win.Highlight) {
+        win.CSS.highlights.set(highlightName, constructHighlight(win.Highlight, proseRanges));
+      }
+      // Scroll target: the earlier of the first prose run and the first formula
+      // in document order. A pure-formula hit needs no throwaway Range; an
+      // Element exposes getBoundingClientRect() natively.
+      if (proseRanges.length && markedMath.length) {
+        target = firstIsMath ? markedMath[0] : proseRanges[0];
+      } else if (proseRanges.length) {
+        target = proseRanges[0];
+      } else if (markedMath.length) {
+        target = markedMath[0];
       }
     }
     if (scrollToAnchor !== false) {
@@ -312,12 +436,40 @@ function createAnnotationReader(options) {
     var card = doc.createElement("div");
     card.className = "dshAnnoReader";
     card.setAttribute("data-dsh-annotate", "");
+    // Body-portal overlay: macOS Desktop only excludes declared regions, so the
+    // card must opt out of window dragging on its own visible rectangle.
+    card.setAttribute("data-window-drag-exclude", "");
     card.setAttribute("data-dsh-anno-reader", posKey);
+    var head = doc.createElement("div");
+    head.className = "dshAnnoReaderHead";
     var grip = doc.createElement("div");
     grip.className = "dshAnnoReaderGrip";
+    var close = doc.createElement("button");
+    close.type = "button";
+    close.className = "dshAnnoReaderClose";
+    close.setAttribute("data-dsh-anno-reader-close", "");
+    close.setAttribute("aria-label", "关闭原文预览");
+    close.setAttribute("title", "关闭（Esc 或右键浮窗）");
+    close.textContent = "×";
+    // The grip owns dragging; stop the close button's presses before they can
+    // reach the drag handle or the document so a click always means "close".
+    close.addEventListener("mousedown", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    close.addEventListener("pointerdown", function (event) {
+      event.stopPropagation();
+    });
+    close.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      hide();
+    });
+    head.appendChild(grip);
+    head.appendChild(close);
     var body = doc.createElement("div");
     body.className = "dshAnnoReaderBody";
-    card.appendChild(grip);
+    card.appendChild(head);
     card.appendChild(body);
     var current = {card: card, body: body, anchor: anchor, identity: identity, root: null, drag: null};
     active = current;
@@ -350,19 +502,7 @@ function createAnnotationReader(options) {
     card.addEventListener("contextmenu", function (event) {
       event.preventDefault(); event.stopPropagation(); hide();
     });
-    grip.addEventListener("mousedown", function (event) {
-      if (event.button !== 0) return;
-      event.preventDefault(); event.stopPropagation();
-      stopDrag(current);
-      var start = card.getBoundingClientRect();
-      var offsetX = event.clientX - start.left;
-      var offsetY = event.clientY - start.top;
-      var move = function (next) { fit(current, next.clientX - offsetX, next.clientY - offsetY); };
-      var up = function () { stopDrag(current); current.pinned = true; savePosition(current); };
-      current.drag = { move: move, up: up };
-      doc.addEventListener("mousemove", move);
-      doc.addEventListener("mouseup", up);
-    });
+    bindGripDrag(card, grip, current);
 
     var content = annotationReaderContent(ctx, sessionId, anchor);
     function unavailable(message) {

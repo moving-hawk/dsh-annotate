@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    // The build concatenates src/*.js into one factory body; they are classic
+    // scripts sharing one global scope, not ES modules.
+    "moduleDetection": "legacy",
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitThis": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "strictBindCallApply": true,
+    "skipLibCheck": true
+  },
+  "include": ["src/types.d.ts", "src/**/*.js", "index.mjs", "scripts/**/*.mjs"]
+}

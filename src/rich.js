@@ -4,6 +4,14 @@
 // it mounts the official MarkdownText into plugin-owned containers, so a sent
 // user bubble, a history entry and a hover note all show the same rendering as
 // an assistant answer.
+//
+// The bundle's `require` is kept behind an alias: a bare `require("...")` call
+// makes TypeScript treat this concatenated fragment as an ES module (NodeNext
+// infers module-ness from the call), which would split it out of the shared
+// script scope that the real bundle uses. The `typeof` guard also keeps the
+// fragment loadable in the test harness, which evaluates the sources without a
+// CommonJS `require` binding.
+var hostRequire = typeof require === 'function' ? require : null;
 var RICH_LABELS = {code: {copyLabel: '复制', copiedLabel: '已复制'}, footnotes: '脚注'};
 // container -> {root}; a container gets exactly one React root for its lifetime.
 var markdownRoots = new Map();
@@ -27,8 +35,9 @@ function markdownRenderer() {
   markdownRendererCached = true;
   try {
     if (typeof React === 'undefined' || !React || !h) throw new Error('react unavailable');
-    var createRoot = require('react-dom/client').createRoot;
-    var primitives = require('@deepseek-ai/dsh-client-ui-primitives');
+    if (!hostRequire) throw new Error('module loader unavailable');
+    var createRoot = hostRequire('react-dom/client').createRoot;
+    var primitives = hostRequire('@deepseek-ai/dsh-client-ui-primitives');
     var MarkdownText = primitives && primitives.MarkdownText;
     if (typeof createRoot !== 'function' || !MarkdownText)
       throw new Error('official Markdown renderer unavailable');
@@ -54,6 +63,11 @@ function createRichBoundary() {
   RichBoundary.getDerivedStateFromError = function() {
     return {failed: true};
   };
+  /**
+   * `React.Component.call(this, props)` above assigns `this.props`; TS cannot
+   * see through that call, so the instance shape is declared here.
+   * @this {any}
+   */
   RichBoundary.prototype.render = function() {
     if (this.state && this.state.failed) {
       return h(
@@ -197,7 +211,7 @@ function escapeHtmlAngles(line) {
       var rest = line.slice(i);
       var autolink = /^<[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*>/.test(rest) ||
           /^<[^<>\s@]+@[^<>\s]+>/.test(rest);
-      if (!autolink && /^<[A-Za-z!?\/]/.test(rest)) {
+      if (!autolink && /^<[A-Za-z!?/]/.test(rest)) {
         out += '\\<';
         i += 1;
         continue;

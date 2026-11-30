@@ -9,6 +9,12 @@ function unwrapRow(row) {
   row.querySelectorAll('.dshAnnoDisplayTags').forEach(function(group) {
     group.remove();
   });
+  // Source formula badges and their host marker are plugin-owned too: remove
+  // the attribute/class pair so a plain host render is byte-identical again.
+  row.querySelectorAll('.katex-display').forEach(function(element) {
+    element.removeAttribute('data-dsh-anno-formula-id');
+    element.classList.remove('dshAnnoFormulaHost');
+  });
   row.querySelectorAll('span.' + OWN_CLASS + '.dshAnnoMark').forEach(function(mark) {
     mark.replaceWith.apply(mark, Array.from(mark.childNodes));
   });
@@ -25,14 +31,10 @@ function unwrapRow(row) {
     tag.replaceWith(document.createTextNode('!' + tag.getAttribute('data-dsh-anno-reply') + '!'));
   });
 }
-// An incremental host render can leave one visual line split across several
-// adjacent text nodes. A `!n-m!` token spanning that boundary is invisible to a
-// per-node pattern, so merge only the runs that actually hide one - merging
-// adjacent text nodes keeps the rendered text byte-identical.
-function mergeSplitTokens(root) {
-  // Cheap short circuit: rows without a literal token have nothing to merge.
-  var text = root.textContent || '';
-  if (text.indexOf('!') < 0) return;
+// Decoration never rewrites formula/code internals or its own spans. One walker
+// factory keeps that acceptance rule identical for merging and decorating.
+/** @returns {Text[]} */
+function decoratableTextNodes(root) {
   var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: function(node) {
       return node.nodeValue && !node.parentElement.closest('pre,.katex,math,svg,.' + OWN_CLASS) ?
@@ -41,8 +43,18 @@ function mergeSplitTokens(root) {
     }
   });
   var nodes = [], node;
-  while ((node = walker.nextNode())) nodes.push(node);
-  var token = /!(\d+)-(\d+)!/g;
+  while ((node = walker.nextNode())) nodes.push(/** @type {Text} */ (node));
+  return nodes;
+}
+// An incremental host render can leave one visual line split across several
+// adjacent text nodes. A `!n-m!` token spanning that boundary is invisible to a
+// per-node pattern, so merge only the runs that actually hide one - merging
+// adjacent text nodes keeps the rendered text byte-identical.
+function mergeSplitTokens(root) {
+  // Cheap short circuit: rows without a literal token have nothing to merge.
+  if ((root.textContent || '').indexOf('!') < 0) return;
+  var nodes = decoratableTextNodes(root);
+  var token = /!(F?\d+)-(\d+)!/g;
   var i = 0;
   while (i < nodes.length) {
     var first = nodes[i];
@@ -52,7 +64,7 @@ function mergeSplitTokens(root) {
     }
     var run = [first], cursor = first.nextSibling;
     while (cursor && cursor.nodeType === 3 && cursor.nodeValue && run.length < 8) {
-      run.push(cursor);
+      run.push(/** @type {Text} */ (cursor));
       cursor = cursor.nextSibling;
     }
     if (run.length > 1) {
@@ -84,28 +96,25 @@ function mergeSplitTokens(root) {
   }
 }
 
-function decorateTokens(row, store, user) {
+function decorateTokens(row, store, user, formulaLookup) {
   var attr = user ? 'data-dsh-anno-user-tag' : 'data-dsh-anno-reply';
   mergeSplitTokens(row);
-  var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
-    acceptNode: function(node) {
-      return node.nodeValue && !node.parentElement.closest('pre,.katex,math,svg,.' + OWN_CLASS) ?
-          NodeFilter.FILTER_ACCEPT :
-          NodeFilter.FILTER_REJECT;
-    }
-  });
-  var nodes = [], node;
-  while ((node = walker.nextNode())) nodes.push(node);
-  nodes.forEach(function(node) {
-    var pattern = /!(\d+-\d+)!/g, match, last = 0, fragment = document.createDocumentFragment();
+  decoratableTextNodes(row).forEach(function(node) {
+    var pattern = /!(F?\d+-\d+)!/g, match, last = 0, fragment = document.createDocumentFragment();
     while ((match = pattern.exec(node.nodeValue))) {
-      if (!isQuestion(store.get(match[1]))) continue;
+      var id = match[1];
+      var item = store.get(id);
+      var formula = !item && isFormulaId(id) && typeof formulaLookup === 'function' ?
+          formulaLookup(id) : null;
+      if (!isQuestion(item) && !formula) continue;
       fragment.appendChild(document.createTextNode(node.nodeValue.slice(last, match.index)));
       var tag = document.createElement('span');
-      tag.className = OWN_CLASS + (user ? ' dshAnnoUserTag' : ' dshAnnoReplyTag');
-      tag.setAttribute(attr, match[1]);
-      tag.setAttribute('data-dsh-anno-tag', match[1]);
-      tag.textContent = match[1];
+      tag.className = OWN_CLASS + (user ? ' dshAnnoUserTag' : ' dshAnnoReplyTag') +
+          (formula ? ' dshAnnoFormulaRef' : '');
+      tag.setAttribute(attr, id);
+      tag.setAttribute('data-dsh-anno-tag', id);
+      if (formula) tag.setAttribute('data-dsh-anno-formula-ref', id);
+      tag.textContent = id;
       fragment.appendChild(tag);
       last = pattern.lastIndex;
     }
@@ -115,22 +124,22 @@ function decorateTokens(row, store, user) {
     }
   });
 }
-function decorateReplyTags(row, store) {
-  decorateTokens(row, store, false);
+function decorateReplyTags(row, store, formulaLookup) {
+  decorateTokens(row, store, false, formulaLookup);
 }
-function decorateUserTags(row, store) {
-  decorateTokens(row, store, true);
+function decorateUserTags(row, store, formulaLookup) {
+  decorateTokens(row, store, true, formulaLookup);
 }
 // The Markdown container of a sent user message is plugin-owned, but its text
 // nodes are rendered by the host React tree. Decorate just that subtree so a
 // freshly mounted bubble gets its `!n-m!` reference spans in the same pass; the
 // hidden host bubble keeps its own decoration via decorateUserTags().
-function decorateUserRichTags(root, store) {
+function decorateUserRichTags(root, store, formulaLookup) {
   if (!root || !root.querySelectorAll) return;
   // Cheap short circuit: a Markdown container without a literal token has
   // nothing to decorate, and this runs for every rendered user message per tick.
   if ((root.textContent || '').indexOf('!') < 0) return;
-  decorateTokens(root, store, true);
+  decorateTokens(root, store, true, formulaLookup);
 }
 function unwrapUserRow(row) {
   row.querySelectorAll('span.' + OWN_CLASS + '.dshAnnoUserTag').forEach(function(tag) {
@@ -215,6 +224,57 @@ function marker(entry) {
   tag.textContent = entry.anno.id;
   return tag;
 }
+// A source formula badge lives in the same `.dshAnnoDisplayTags` container the
+// annotation markers use, but only when the row has formulas. The badge is not
+// a `.dshAnnoMark`: a formula is not an editable annotation and must never
+// trigger the underline hover/single-click toast.
+function decorateRowFormulas(row, rowFormulas) {
+  if (!row || typeof row.querySelectorAll !== 'function') return;
+  if (isStreamingRow(row)) return;
+  // Idempotent and self-contained: drop this pass's previous markers first so
+  // a direct call cannot leave a stale id on a formula the host re-rendered.
+  row.querySelectorAll('.katex-display[data-dsh-anno-formula-id]').forEach(function(element) {
+    element.removeAttribute('data-dsh-anno-formula-id');
+    element.classList.remove('dshAnnoFormulaHost');
+  });
+  row.querySelectorAll('sup.dshAnnoFormulaTag').forEach(function(tag) {
+    tag.remove();
+  });
+  row.querySelectorAll('.dshAnnoDisplayTags').forEach(function(group) {
+    if (!group.children || !group.children.length) group.remove();
+  });
+  var entries = Array.isArray(rowFormulas) ? rowFormulas : [];
+  for (var i = 0; i < entries.length; i++) {
+    var entry = entries[i];
+    var element = entry && entry.element;
+    if (!element || element.isConnected === false) continue;
+    if (typeof row.contains === 'function' && !row.contains(element)) continue;
+    element.setAttribute('data-dsh-anno-formula-id', entry.id);
+    element.classList.add('dshAnnoFormulaHost');
+    var group = element.querySelector('.dshAnnoDisplayTags');
+    if (!group) {
+      group = document.createElement('span');
+      group.className = OWN_CLASS + ' dshAnnoDisplayTags';
+      element.appendChild(group);
+    }
+    var tag = document.createElement('sup');
+    tag.className = OWN_CLASS + ' dshAnnoTag dshAnnoFormulaTag';
+    tag.textContent = entry.id;
+    tag.setAttribute('data-dsh-anno-tag', entry.id);
+    tag.setAttribute('data-dsh-anno-type', 'formula');
+    tag.setAttribute('data-dsh-anno-marker', '');
+    // Formula badges lead the group so a mixed formula keeps a stable order.
+    if (group.firstChild) group.insertBefore(tag, group.firstChild);
+    else group.appendChild(tag);
+    // KaTeX's native \tag{} number sits vertically centred on the right edge;
+    // lift our badge above it instead of covering the printed number.
+    if (element.querySelector('.katex-tag') || element.querySelector('.tag'))
+      group.classList.add('has-katex-tag');
+    else
+      group.classList.remove('has-katex-tag');
+  }
+}
+
 function decorateRow(row, items) {
   unwrapRow(row);
   if (isStreamingRow(row) || !items.length) return;

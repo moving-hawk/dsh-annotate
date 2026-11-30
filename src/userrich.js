@@ -46,25 +46,26 @@ function userRichHasNativeContent(bubble) {
       bubble.querySelector('button, [role="button"], [data-ref-chip]'));
 }
 
-// Cheap structural digest: the sync pass compares the plan signature, and a
-// fresh string per tick would be needless work for long messages.
-function userRichDigest(value) {
-  var text = String(value == null ? '' : value);
-  var hash = 5381;
-  for (var i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
-  return text.length + ':' + hash;
-}
-
 // Locate one question row inside the raw sent text. The canonical
 // annotationRowText() match is tried first (it is the single source of truth for
-// the row shape), then the tolerant locateLooseRow() fallback anchored at this
-// token position. Returns null when the row cannot be placed, so the token stays
-// literal text.
+// the row shape), then the same row without its trailing newlines (the host
+// trims message-edge whitespace, so a final row loses it), then the tolerant
+// locateLooseRow() fallback anchored at this token position. Returns null when
+// the row cannot be placed, so the token stays literal text.
 function userRichLocateRow(text, item, at) {
   var row = annotationRowText(item);
   if (row && text.slice(at, at + row.length) === row) {
     var exact = row.replace(/\n+$/, '');
     return {exact: true, origin: exact, commentStart: at + row.length, rowEnd: at + exact.length};
+  }
+  var trimmed = row ? annotationRowExact(item) : '';
+  if (trimmed && text.slice(at, at + trimmed.length) === trimmed) {
+    return {
+      exact: true,
+      origin: trimmed,
+      commentStart: at + trimmed.length,
+      rowEnd: at + trimmed.length
+    };
   }
   var loose = locateLooseRow(text.slice(at), item);
   if (loose < 0) return null;
@@ -98,7 +99,7 @@ function planUserRich(raw, itemFor) {
     var match = pattern.exec(text);
     if (!match) break;
     var at = match.index;
-    var item = null;
+    var item;
     try {
       item = itemFor ? itemFor(match[1]) : null;
     } catch (_) {
@@ -137,9 +138,9 @@ function planUserRich(raw, itemFor) {
   if (cursor < text.length) segments.push({kind: 'text', text: text.slice(cursor)});
   var signature = 'quote:' + segments
       .map(function(segment) {
-        if (segment.kind === 'text') return 't' + userRichDigest(segment.text);
-        return 'q' + segment.id + '/' + userRichDigest(segment.origin) + '/' +
-            userRichDigest(segment.comment);
+        if (segment.kind === 'text') return 't' + textDigest(segment.text);
+        return 'q' + segment.id + '/' + textDigest(segment.origin) + '/' +
+            textDigest(segment.comment);
       })
       .join('|');
   return {segments: segments, signature: signature, quoted: true};
@@ -215,7 +216,7 @@ function renderUserRich(row, bubble, key, nodeKey, raw, plan) {
   container.setAttribute('data-text-interaction-source', '');
   var hiddenStyle = bubble.getAttribute('style');
   var children = null;
-  var mounted = false;
+  var mounted;
   try {
     if (plan && plan.quoted) {
       children = mountUserRichSegments(container, plan.segments);
@@ -301,7 +302,7 @@ function syncUserRichRows(textForRow, fallbackSessionId, itemFor) {
     if (!nodeKey) continue;
     var key = userRichSessionKey(row, nodeKey, fallbackSessionId);
     seen.add(key);
-    var raw = '';
+    var raw;
     try {
       raw = String((textForRow ? textForRow(nodeKey) : '') || '');
     } catch (_) {
@@ -312,7 +313,7 @@ function syncUserRichRows(textForRow, fallbackSessionId, itemFor) {
       teardownUserRich(key);
       continue;
     }
-    var plan = null;
+    var plan;
     try {
       plan = planUserRich(raw, itemFor);
     } catch (_) {

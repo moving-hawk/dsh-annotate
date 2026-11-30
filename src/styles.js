@@ -1,18 +1,85 @@
 // Quiet reading chrome; all colors follow the host theme.
-var CSS = `
-:root { --dshAnnoAccent: var(--dsw-alias-brand-primary, #2d99ff); }
+var STYLE_SHEET = `
+:root { --dshAnnoAccent: var(--dsw-alias-brand-primary, #2d99ff);
+  --dshAnnoFormula: var(--dsw-alias-state-info, light-dark(#0d7490, #38bdf8)); }
 [data-dsh-annotate], [data-dsh-annotate] * { box-sizing: border-box; }
 .dshAnnoMark { border-bottom: 1.5px dashed var(--dshAnnoAccent); cursor: pointer; }
 .dshAnnoMark:hover { background: color-mix(in srgb, var(--dshAnnoAccent) 12%, transparent); }
+/* An annotated formula gets one straight dashed underline at its lowest edge,
+   matching the prose visual language. A baseline border on a KaTeX subtree is
+   painted per glyph box, so a fraction's numerator, denominator and scripts
+   receive mismatched short strokes; the outer .katex instead becomes a single
+   inline-block whose bottom edge sits below the whole formula box, and ::after
+   draws that one continuous line. No background/outline/inset shadow remains. */
+.dshAnnoMark.dshAnnoAtomic.katex { display: inline-block; position: relative;
+  border-bottom: 0; text-decoration: none; background: transparent; outline: none; }
+.dshAnnoMark.dshAnnoAtomic.katex::after { content: ''; position: absolute;
+  left: 0; right: 0; bottom: -2px;
+  border-bottom: 1.5px dashed var(--dshAnnoAccent); pointer-events: none; }
+.dshAnnoMark.dshAnnoAtomic.katex:hover {
+  background: color-mix(in srgb, var(--dshAnnoAccent) 12%, transparent); border-radius: 3px; }
+/* DSH hosts set .katex-display { overflow-y: hidden }, so reserve 3px inside
+   the bottom of annotated display math and draw ::after at bottom: 0; negative
+   bottom offsets would be clipped by the host container. */
+.dshAnnoMark.dshAnnoAtomic.katex-display { border-bottom: 0; text-decoration: none;
+  background: transparent; box-shadow: none; padding-bottom: 3px; }
+/* Without a native \tag the inner .katex is tightened to the formula's own
+   width so its ::after line hugs the lowest edge; .katex-display itself stays
+   the centered block, so the formula is still centered on the page. */
+.dshAnnoMark.dshAnnoAtomic.katex-display:not(:has(.tag)) > .katex {
+  display: inline-block; position: relative; max-width: 100%; }
+.dshAnnoMark.dshAnnoAtomic.katex-display:not(:has(.tag)) > .katex::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0;
+  border-bottom: 1.5px dashed var(--dshAnnoAccent); pointer-events: none; }
+/* With a native \tag the inner .katex must stay block so the tag keeps its
+   right-edge alignment; the line is drawn on the outer .katex-display. */
+.dshAnnoMark.dshAnnoAtomic.katex-display:has(.tag)::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0;
+  border-bottom: 1.5px dashed var(--dshAnnoAccent); pointer-events: none; }
+/* KaTeX 0.18 labels the equation number .katex-tag (older releases use .tag).
+   Handle both: a tagged formula keeps a block inner .katex so the number stays
+   right-aligned, and the one underline hangs off the outer .katex-display. */
+.dshAnnoMark.dshAnnoAtomic.katex-display:has(.katex-tag) > .katex { display: block; }
+.dshAnnoMark.dshAnnoAtomic.katex-display:has(.katex-tag) > .katex::after { content: none; }
+.dshAnnoMark.dshAnnoAtomic.katex-display:has(.katex-tag)::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0;
+  border-bottom: 1.5px dashed var(--dshAnnoAccent); pointer-events: none; }
+.dshAnnoMark.dshAnnoAtomic.katex-display:hover {
+  background: color-mix(in srgb, var(--dshAnnoAccent) 8%, transparent); border-radius: 4px; }
+/* A jump flash on a display formula keeps the same soft corner, never a hard
+   rectangle around a tall fraction. */
+.katex-display.dshAnnoFlash { border-radius: 6px; }
 .dshAnnoFlash { background: color-mix(in srgb, var(--dshAnnoAccent) 28%, transparent) !important; }
 sup.dshAnnoTag { color: var(--dshAnnoAccent); font: 600 10px/1 var(--dsw-font-family, system-ui);
   margin-left: 3px; vertical-align: super; white-space: nowrap; user-select: none; cursor: pointer; }
 sup.dshAnnoTag[data-dsh-anno-type="note"] { color: var(--dsw-alias-label-secondary, #aaa); }
 sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoAtomic.katex-display { position: relative; }
-.dshAnnoDisplayTags { position: absolute; right: 0; top: 0; display: inline-flex; gap: 3px;
+.dshAnnoDisplayTags { position: absolute; left: 0; top: 0; display: inline-flex; gap: 3px;
   font-family: var(--dsw-font-family, system-ui); }
 .dshAnnoDisplayTags > sup.dshAnnoTag { position: static; }
+/* Display-formula clips: a soft cyan badge that stays quiet until the reader
+   points at the formula, and a host marker that never looks like a note mark. */
+.katex-display.dshAnnoFormulaHost { position: relative; }
+sup.dshAnnoTag.dshAnnoFormulaTag { color: var(--dshAnnoFormula); opacity: .58; }
+.katex-display.dshAnnoFormulaHost:hover sup.dshAnnoFormulaTag,
+sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
+/* All display-formula badge groups sit inside the top-left corner so every
+   formula aligns identically, avoids KaTeX's right-edge \tag{} number, and
+   cannot be clipped by host .katex-display { overflow-y: hidden }. */
+.dshAnnoDisplayTags.has-katex-tag { top: 0; left: 0; right: auto; }
+/* A formula reference in reply prose or in a sent user message reads as one
+   compact capsule, not as loose text with a bang syntax around it. The doubled
+   class outranks the later .dshAnnoUserTag/.dshAnnoReplyTag colour rules. */
+.dshAnnoFormulaRef, .dshAnnoUserTag.dshAnnoFormulaRef, .dshAnnoReplyTag.dshAnnoFormulaRef {
+  display: inline-block; padding: 0 5px; margin: 0 1px; border-radius: 4px;
+  font-size: .9em; font-weight: 500; color: var(--dshAnnoFormula);
+  background: color-mix(in srgb, var(--dshAnnoFormula) 12%, transparent);
+  text-decoration: none; }
+.dshAnnoFormulaRef:hover, .dshAnnoUserTag.dshAnnoFormulaRef:hover,
+.dshAnnoReplyTag.dshAnnoFormulaRef:hover {
+  background: color-mix(in srgb, var(--dshAnnoFormula) 20%, transparent);
+  text-decoration: none; }
 .dshAnnoUserTag, .dshAnnoReplyTag { color: var(--dshAnnoAccent); cursor: pointer; user-select: none; }
 .dshAnnoUserTag:hover, .dshAnnoReplyTag:hover { text-decoration: underline; }
 .dshAnnoBar, .dshAnnoEditor, .dshAnnoTip, .dshAnnoChooser, .dshAnnoToast {
@@ -38,9 +105,16 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoEditorHint { font-size: 11px; color: var(--dsw-alias-label-tertiary, #888); }
 .dshAnnoTip { position: fixed; z-index: 1350; padding: 8px 10px; width: max-content;
   max-width: min(460px, calc(100vw - 16px)); max-height: 300px; overflow: auto; overscroll-behavior: contain; }
-.dshAnnoTipNote, .dshAnnoTipContext { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dshAnnoTipNote, .dshAnnoTipContext, .dshAnnoTipQuote { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dshAnnoTipContext { margin-top: 8px; border-top: 1px solid var(--dsw-alias-border-l1, #444);
   padding-top: 6px; color: var(--dsw-alias-label-secondary, #aaa); font-size: 12px; }
+.dshAnnoTip.is-formula { width: max-content; max-width: min(460px, calc(100vw - 16px)); }
+.dshAnnoTip.is-outline-preview { width: max-content; max-width: min(460px, calc(100vw - 16px)); }
+.dshAnnoTipLead { min-width: 0; font-size: 12px; color: var(--dsw-alias-label-secondary, #b5b5bc);
+  margin-bottom: 6px; line-height: 1.5; font-weight: 400; overflow-wrap: anywhere; }
+.dshAnnoTipLead p { margin: 0; }
+.dshAnnoTipFormula { overflow-x: auto; overflow-y: hidden; padding: 4px 0;
+  max-width: min(420px, calc(100vw - 48px)); }
 .dshAnnoChooser { position: fixed; z-index: 1378; width: 300px; max-width: calc(100vw - 16px);
   max-height: 300px; overflow: auto; padding: 6px; }
 .dshAnnoChooserHead { padding: 4px 6px; color: var(--dsw-alias-label-secondary, #aaa); font-size: 11px; }
@@ -55,6 +129,17 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoSbList { overflow: auto; padding: 8px 12px 20px; }
 .dshAnnoSbHead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 4px 0 10px;
   border-bottom: 1px solid var(--dsw-alias-border-l1, #444); }
+.dshAnnoSbPref { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 0; border-bottom: 1px solid var(--dsw-alias-border-l1, #444); }
+.dshAnnoSbPrefLabel { color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; white-space: nowrap; }
+.dshAnnoSbPrefGroup { display: inline-flex; align-items: center; gap: 3px; }
+.dshAnnoSbPrefBtn { border: 1px solid var(--dsw-alias-border-l2, #555); border-radius: 4px;
+  background: transparent; color: var(--dsw-alias-label-secondary, #aaa);
+  font: inherit; font-size: 11px; line-height: 1.3; padding: 1px 6px; cursor: pointer;
+  font-variant-numeric: tabular-nums; }
+.dshAnnoSbPrefBtn:hover { background: var(--dsw-alias-interactive-bg-hover, #ffffff12); color: inherit; }
+.dshAnnoSbPrefBtn.is-active { border-color: var(--dshAnnoAccent); color: var(--dshAnnoAccent);
+  background: color-mix(in srgb, var(--dshAnnoAccent) 12%, transparent); }
 .dshAnnoSbTitle { font-size: 13px; }
 .dshAnnoSbVersion, .dshAnnoSbSub, .dshAnnoSbItemMeta { color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; }
 .dshAnnoSbTabs { display: flex; gap: 2px; padding: 8px 0 6px;
@@ -87,6 +172,38 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoSbEditActions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .dshAnnoSbOverlap { margin-top: 6px; color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; }
 .dshAnnoSbEmpty { padding: 24px 4px; color: var(--dsw-alias-label-tertiary, #888); }
+/* Local sidebar search: one quiet line under the tabs, no host chrome. */
+.dshAnnoSbSearch { display: flex; align-items: center; gap: 4px; padding: 6px 0 2px; }
+.dshAnnoSbSearchInput { flex: 1 1 auto; min-width: 0; border: 1px solid var(--dsw-alias-border-l2, #555);
+  border-radius: 4px; background: var(--dsw-alias-bg-layer-1, #1e1e21); color: inherit;
+  font: inherit; font-size: 12px; padding: 4px 7px; }
+.dshAnnoSbSearchInput::placeholder { color: var(--dsw-alias-label-tertiary, #888); }
+.dshAnnoSbSearchInput:focus-visible { outline: 1px solid var(--dshAnnoAccent); outline-offset: 0; }
+.dshAnnoSbSearchClear { border: 0; border-radius: 4px; background: transparent;
+  color: var(--dsw-alias-label-secondary, #aaa); font: inherit; font-size: 13px; line-height: 1;
+  padding: 2px 6px; cursor: pointer; }
+.dshAnnoSbSearchClear:hover { background: var(--dsw-alias-interactive-bg-hover, #ffffff12); color: inherit; }
+.dshAnnoSbSearchMeta { padding: 4px 1px 0; color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; }
+/* Batch-syntax micro hint at the bottom of the current-turn tab. */
+.dshAnnoSbHint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px; margin-top: 14px; padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1, #444);
+  color: var(--dsw-alias-label-tertiary, #888); font-size: 11px; line-height: 1.5; }
+.dshAnnoSbHintText { min-width: 0; overflow-wrap: anywhere; }
+.dshAnnoSbHintCopy { flex: none; border: 1px solid var(--dsw-alias-border-l2, #555);
+  border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary, #aaa);
+  font: inherit; font-size: 11px; padding: 2px 7px; cursor: pointer; }
+.dshAnnoSbHintCopy:hover, .dshAnnoSbHintCopy:focus-visible {
+  border-color: var(--dshAnnoAccent); color: var(--dshAnnoAccent); }
+/* Card affordances: copy the reference token / open the source reader. */
+.dshAnnoSbCopy, .dshAnnoSbRead { font-size: 12px; line-height: 1; }
+.dshAnnoSbCopy:hover, .dshAnnoSbRead:hover { color: var(--dshAnnoAccent); }
+/* Reader title bar close button (Esc and right click stay available too). */
+.dshAnnoReaderClose { flex: none; width: 16px; height: 14px; padding: 0; border: 0;
+  border-radius: 3px; background: transparent; color: inherit;
+  font: 600 11px/1 var(--dsw-font-family, system-ui); cursor: pointer; opacity: .55; }
+.dshAnnoReaderClose:hover, .dshAnnoReaderClose:focus-visible { opacity: 1;
+  background: var(--dsw-alias-interactive-bg-hover, #ffffff12); }
 .dshAnnoChipFlash { background: color-mix(in srgb, var(--dshAnnoAccent) 30%, transparent) !important;
   border-radius: 4px; }
 /* Chip close buttons: a fixed layer above the Lexical contenteditable; only the
@@ -99,6 +216,9 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
   pointer-events: auto; cursor: pointer; opacity: .8; }
 .dshAnnoChipDel:hover, .dshAnnoChipDel:focus-visible { opacity: 1; border-color: currentColor;
   color: var(--dsw-alias-label-primary, #e6e6e6); }
+/* ---------- composer formula chips: native text ----------
+   The input keeps the host's untouched native Fn-m chip. Display math for a
+   formula reference is rendered in the ! / !F completion popup instead. */
 /* The bubble is positioned by JS (left/top) next to its trigger element, or
    bottom-centered when it has none; it never covers the composer. */
 .dshAnnoToast { position: fixed; z-index: 1390; padding: 7px 12px; pointer-events: none;
@@ -158,17 +278,353 @@ sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoQuoteOrigin > div { color: inherit; }
 /* The row tag chip stays the accent colour even inside the weakened origin. */
 .dshAnnoQuoteOrigin .dshAnnoUserTag { color: var(--dshAnnoAccent); }
+.dshAnnoQuoteOrigin .dshAnnoFormulaRef { color: var(--dshAnnoFormula); }
 .dshAnnoQuoteNote { color: inherit; }
 .dshAnnoQuoteNote > div { color: inherit; }
 .dshAnnoRich .dshAnnoQuoteBlock p:first-child { margin-top: 0; }
 .dshAnnoRich .dshAnnoQuoteBlock p:last-child { margin-bottom: 0; }
 .dshAnnoRich .dshAnnoQuoteOrigin > div > :last-child { margin-bottom: .2em; }
 .dshAnnoRichPart { margin: .45em 0; }
+
+/* Use the host's menu material and rail colours, including in body portals.
+   Keep legible fallbacks for hosts that have not published a theme token. */
+.dshAnnoStaging, .dshAnnoBangPicker, .dshAnnoOutline {
+  color-scheme: light;
+  --dshAnnoUiInk: var(--dsw-alias-label-primary, light-dark(#242938, #eceef4));
+  --dshAnnoUiMuted: var(--dsw-alias-label-secondary, light-dark(#4b5568, #b7bfce));
+  --dshAnnoUiTertiary: var(--dsw-alias-label-tertiary, light-dark(#626e81, #a5adbd));
+  --dshAnnoUiPanelTint: var(--dsw-specific-menu, transparent);
+  --dshAnnoUiPanelBase: var(--dsw-alias-bg-base, light-dark(#fff, #1e222b));
+  --dshAnnoUiLine: var(--dsw-alias-border-l1, light-dark(#e4e8ef, #3c424e));
+  --dshAnnoUiTick: var(--dsw-alias-border-l4, light-dark(#8994a5, #788295));
+  /* The one variable a user changes to re-colour turn stars. Brand business
+     blue by default, with the host link colour and a light/dark pair behind it. */
+  --dshAnnoStarBar: var(--dsw-alias-state-business-primary, var(--dsw-alias-link, light-dark(#2563eb, #6ea8fe)));
+  --dshAnnoUiHover: var(--dsw-alias-interactive-bg-hover, light-dark(#2631480f, #ffffff14));
+  --dshAnnoUiSelected: var(--dsw-alias-interactive-bg-hover-accent, var(--dshAnnoUiHover));
+  --dshAnnoUiBlue: var(--dsw-alias-link, light-dark(#2458ad, #9bc2ff));
+  --dshAnnoUiGreen: var(--dsw-alias-state-success-primary, light-dark(#167244, #75df9c));
+  --dshAnnoUiAmber: var(--dsw-alias-state-warn-label, light-dark(#916219, #edbc68));
+  --dshAnnoUiFocus: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--dshAnnoUiBlue)));
+  color: var(--dshAnnoUiInk); font: 12px/1.45 var(--dsw-font-family, system-ui);
+}
+[data-ds-dark-theme] :is(.dshAnnoStaging, .dshAnnoBangPicker, .dshAnnoOutline) { color-scheme: dark; }
+.dshAnnoBangPicker {
+  --dsw-elevation-stroke-color: var(--dshAnnoUiLine);
+  border: 0; border-radius: var(--dsw-radius-lg, 10px);
+  /* Composite the host's translucent menu tint over an opaque theme surface. */
+  background: linear-gradient(var(--dshAnnoUiPanelTint), var(--dshAnnoUiPanelTint)), var(--dshAnnoUiPanelBase);
+  box-shadow: var(--dsw-elevation-panel,
+      0 0 0 1px var(--dshAnnoUiLine), 0 3px 12px light-dark(#26314816, #0005));
+}
+.dshAnnoStaging button, .dshAnnoOutline button {
+  border: 0; border-radius: 4px; background: transparent; color: inherit;
+  padding: 2px 5px; font: inherit; cursor: pointer;
+}
+.dshAnnoStaging button:enabled:hover, .dshAnnoOutline button:hover { background: var(--dshAnnoUiHover); }
+.dshAnnoStaging button:focus-visible, .dshAnnoOutline button:focus-visible {
+  outline: 1px solid var(--dshAnnoUiFocus); outline-offset: -1px;
+}
+.dshAnnoStaging button:disabled { opacity: .55; cursor: default; }
+
+/* Bare chip strip aligned with the composer card: zero shell, no card chrome. */
+.dshAnnoStaging {
+  box-sizing: border-box; flex: none;
+  width: calc(100% - var(--dsh-composer-side-clearance, 16px) * 2);
+  max-width: var(--dsh-composer-card-max-width, 760px);
+  margin: 0 auto -2px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 var(--dsw-radius-xl, 14px) 0;
+  background: transparent; border: 0; box-shadow: none;
+}
+.dshAnnoStagingCapsule {
+  display: inline-flex; align-items: center; flex: none;
+  border: 1px solid color-mix(in srgb, var(--dshAnnoCapsuleTone) 36%, transparent);
+  border-radius: 999px; white-space: nowrap;
+  color: color-mix(in srgb, var(--dshAnnoCapsuleTone) 75%, var(--dshAnnoUiInk));
+  background: var(--dshAnnoCapsuleFill);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.dshAnnoStagingCapsule.is-pending {
+  --dshAnnoCapsuleTone: var(--dshAnnoUiBlue);
+  --dshAnnoCapsuleFill: var(--dsw-alias-state-business-tertiary, light-dark(#e6efff, #34435e));
+}
+.dshAnnoStagingCapsule.is-used {
+  --dshAnnoCapsuleTone: var(--dshAnnoUiGreen);
+  --dshAnnoCapsuleFill: var(--dsw-alias-state-success-tertiary, light-dark(#e6faed, #253e2f));
+}
+.dshAnnoStaging button.dshAnnoStagingInsert {
+  border-radius: 999px 0 0 999px; padding: 1px 4px 1px 7px;
+  font-size: 11px; line-height: 1.45; font-variant-numeric: tabular-nums;
+}
+.dshAnnoStaging button.dshAnnoStagingDelete {
+  flex: none; color: color-mix(in srgb, currentColor 55%, transparent);
+  border-radius: 0 999px 999px 0; padding: 1px 6px 1px 2px; font-size: 11px; line-height: 1.45;
+}
+.dshAnnoStaging button.dshAnnoStagingInsert:enabled:hover,
+.dshAnnoStaging button.dshAnnoStagingDelete:enabled:hover {
+  background: color-mix(in srgb, var(--dshAnnoCapsuleTone) 12%, transparent);
+}
+.dshAnnoStaging button.dshAnnoStagingDelete:enabled:hover {
+  color: var(--dsw-alias-state-error-primary, light-dark(#a82b3a, #ff9296));
+}
+
+/* Inline ! completion; available height is measured at the caret. */
+.dshAnnoBangPicker {
+  position: fixed; z-index: 1450; width: 300px; max-width: calc(100vw - 16px);
+  max-height: min(260px, var(--dshAnnoPickerAvailableHeight, 260px)); overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-width: thin; padding: 4px;
+}
+.dshAnnoBangPickerOption {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline;
+  gap: 1px 8px; padding: 5px 7px; border-radius: var(--dsw-radius-sm, 4px); cursor: pointer;
+}
+.dshAnnoBangPickerOption:hover, .dshAnnoBangPickerOption.is-active { background: var(--dshAnnoUiHover); }
+.dshAnnoBangPickerToken { color: var(--dshAnnoUiBlue); font-family: ui-monospace, monospace; }
+.dshAnnoBangPickerOption.is-batch .dshAnnoBangPickerToken { font-weight: 700; }
+.dshAnnoBangPickerOption.is-note .dshAnnoBangPickerToken { color: var(--dshAnnoUiAmber); }
+.dshAnnoBangPickerOption.is-used .dshAnnoBangPickerToken { color: var(--dshAnnoUiMuted); }
+.dshAnnoBangPickerOption.is-formula .dshAnnoBangPickerToken { color: var(--dshAnnoFormula); }
+.dshAnnoBangPickerLabel, .dshAnnoBangPickerHint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dshAnnoBangPickerHint { grid-column: 2; font-size: 11px; color: var(--dshAnnoUiMuted); }
+.dshAnnoBangPickerHint p, .dshAnnoBangPickerLabel p { display: inline; margin: 0; }
+.dshAnnoBangPickerHint .katex, .dshAnnoBangPickerLabel .katex { font-size: 1em; }
+/* Formula candidates render as left-aligned display math in the second column;
+   the popup widens for them and a long formula scrolls horizontally. */
+.dshAnnoBangPicker.has-formula { width: 420px; max-width: calc(100vw - 16px); }
+.dshAnnoBangPickerOption.is-formula { align-items: center; }
+.dshAnnoBangPickerFormula { min-width: 0; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin; text-align: left; padding: 2px 0; }
+.dshAnnoBangPickerFormula::-webkit-scrollbar { height: 4px; }
+.dshAnnoBangPickerFormula::-webkit-scrollbar-thumb { border-radius: 2px;
+  background: color-mix(in srgb, var(--dshAnnoFormula) 35%, transparent); }
+/* KaTeX display math is centered and carries block margins by default; inside
+   a picker row it must hug the left edge and let the container scroll instead. */
+.dshAnnoBangPickerFormula p { margin: 0 !important; }
+.dshAnnoBangPickerFormula .katex-display { margin: 0 !important; padding: 0 !important;
+  text-align: left !important; overflow: visible !important; }
+.dshAnnoBangPickerFormula .katex-display > .katex { display: inline-block !important;
+  text-align: left !important; white-space: nowrap; }
+.dshAnnoBangPickerFormula .katex-display > .katex > .katex-html {
+  display: inline-block !important; text-align: left !important; }
+
+/* Fixed-pitch navigation aligned with TurnNavigator.module.css.
+   Keep the official rail mounted and measurable for @tanstack/react-virtual
+   so its live <button data-index> marks stay clickable via delegation. */
+[data-dsh-anno-hidden-rail="1"] {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+/* The unanchored body-portal fallback must stay under host overlays (Settings
+   panel z-index 1000, Onboarding 900) and under our own popovers. */
+.dshAnnoOutline { position: fixed; z-index: 20; width: 40px; pointer-events: none; }
+/* Anchored inside [data-conversation-content], same layer as the official rail
+   \`.slot\` (z-index 7): above code-block banners (6), below the composer (9). */
+.dshAnnoOutline.is-anchored { position: absolute; left: 12px; z-index: 7; }
+.dshAnnoOutlineTicks {
+  position: absolute; top: 50%; left: 0; width: 100%; padding: 4px 0; transform: translateY(-50%);
+  max-height: min(max(0px, calc(100vh - 220px)), 420px, 100%);
+  overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; pointer-events: auto;
+}
+.dshAnnoOutlineTicks::-webkit-scrollbar { display: none; }
+.dshAnnoOutline button.dshAnnoOutlineTick {
+  display: flex; align-items: center; gap: 2px; width: 100%; height: 10px;
+  padding: 0; border-radius: var(--dsw-radius-sm, 4px);
+}
+.dshAnnoOutline button.dshAnnoOutlineTick:hover { background: transparent; }
+.dshAnnoOutlineTick::before {
+  content: ''; flex: none; width: 12px; height: 2px; border-radius: 2px;
+  background: var(--dsw-alias-border-l4, var(--dshAnnoUiTick));
+  transition: width 140ms ease, background-color 140ms ease;
+}
+.dshAnnoOutlineTick:hover::before { width: 16px; background: var(--dsw-alias-label-tertiary, var(--dshAnnoUiTertiary)); }
+.dshAnnoOutlineTick.is-active::before { width: 20px; background: var(--dsw-alias-label-primary, var(--dshAnnoUiInk)); }
+.dshAnnoOutlineTick.is-active:hover::before { width: 20px; background: var(--dsw-alias-label-primary, var(--dshAnnoUiInk)); }
+.dshAnnoOutlineTick:focus-visible::before { width: 20px; background: var(--dshAnnoUiFocus); }
+/* A turn the client has not paged in yet: the official \`.markUnloaded\` tick is
+   thinner and dimmer. Hover/active/focus keep their stronger full tick. */
+.dshAnnoOutlineTick.is-unloaded::before { width: 8px; opacity: .6; }
+.dshAnnoOutlineTick.is-unloaded:hover::before { width: 16px; opacity: 1; }
+.dshAnnoOutlineTick.is-unloaded.is-active::before { width: 20px; opacity: 1; background: var(--dsw-alias-label-primary, var(--dshAnnoUiInk)); }
+.dshAnnoOutlineTick.is-unloaded.is-active:hover::before { width: 20px; opacity: 1; background: var(--dsw-alias-label-primary, var(--dshAnnoUiInk)); }
+.dshAnnoOutlineTick.is-unloaded:focus-visible::before { width: 20px; opacity: 1; }
+/* Paging an unloaded turn in: the official \`.markBusy\` pulse. */
+.dshAnnoOutlineTick.is-busy::before { animation: dshAnnoOutlineTickBusy 1s ease-in-out infinite; }
+/* A starred turn keeps the official tick geometry and only swaps the colour to
+   the single star token, so re-colouring bookmarks later is a one-variable edit.
+   The four states stay distinct: default = short tick, active = long ink tick,
+   starred = short star tick, active + starred = long star tick. The active rule
+   would otherwise win by source order and paint the active star white/ink, so
+   the combined rule is declared last and explicitly restates the star colour. */
+.dshAnnoOutlineTick.is-starred::before { background: var(--dshAnnoStarBar); opacity: 1; }
+.dshAnnoOutlineTick.is-starred:hover::before { width: 16px; background: var(--dshAnnoStarBar); }
+.dshAnnoOutlineTick.is-starred:focus-visible::before { background: var(--dshAnnoStarBar); }
+.dshAnnoOutlineTick.is-unloaded.is-starred::before { width: 8px; opacity: 1; }
+.dshAnnoOutlineTick.is-unloaded.is-starred:hover::before { width: 16px; background: var(--dshAnnoStarBar); opacity: 1; }
+.dshAnnoOutlineTick.is-active.is-starred::before { width: 20px; background: var(--dshAnnoStarBar); }
+.dshAnnoOutlineTick.is-active.is-starred:hover::before { width: 20px; background: var(--dshAnnoStarBar); }
+.dshAnnoOutlineDot { flex: none; width: 4px; height: 4px; border-radius: 100%; background: var(--dshAnnoUiKind); }
+.dshAnnoOutline [data-anno-kind="pending"] { --dshAnnoUiKind: var(--dshAnnoUiBlue); }
+.dshAnnoOutline [data-anno-kind="sent"] { --dshAnnoUiKind: var(--dshAnnoUiGreen); }
+.dshAnnoOutline [data-anno-kind="note"] { --dshAnnoUiKind: var(--dsw-alias-state-warn-primary, var(--dshAnnoUiAmber)); }
+.dshAnnoOutlineCard {
+  position: absolute; left: calc(100% + 10px); box-sizing: border-box;
+  width: 280px; max-width: calc(100vw - 64px);
+  padding: 10px 12px; border: 0;
+  border-radius: var(--dsw-radius-lg, 12px);
+  color: var(--dsw-alias-label-primary, var(--dshAnnoUiInk));
+  background: var(--dsw-alias-bg-layer-1, light-dark(#ffffff, #25262b));
+  box-shadow: var(--dsw-elevation-panel,
+      0 0 0 1px var(--dshAnnoUiLine), 0 4px 16px light-dark(#00000018, #00000055));
+  grid-template-rows: auto minmax(0, 1fr); gap: 6px;
+  max-height: min(65vh, 460px, 100%); overflow: hidden; pointer-events: auto;
+  animation: dshAnnoOutlineEnter 120ms ease-out;
+}
+.dshAnnoOutlineHead { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dshAnnoOutline button.dshAnnoOutlineTitle {
+  display: flex; align-items: baseline; gap: 5px;
+  flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0; text-align: start;
+}
+.dshAnnoOutline button.dshAnnoOutlineTitle:hover { background: transparent; }
+.dshAnnoOutlineTurnNo {
+  flex: none; font-size: 11px; line-height: 18px; font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary, var(--dshAnnoUiTertiary));
+}
+.dshAnnoOutlinePrompt {
+  display: block; flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--dsw-font-xs-strong-13, 600 13px/18px var(--dsw-font-family, system-ui));
+  color: var(--dsw-alias-label-primary, var(--dshAnnoUiInk));
+}
+.dshAnnoOutlineControls { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.dshAnnoOutline button.dshAnnoOutlineIconBtn {
+  flex: none; inline-size: 20px; block-size: 20px; padding: 0; border-radius: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--dsw-alias-label-tertiary, var(--dshAnnoUiTertiary));
+  opacity: .65; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.dshAnnoOutline button.dshAnnoOutlineIconBtn:hover,
+.dshAnnoOutline button.dshAnnoOutlineIconBtn:focus-visible {
+  opacity: 1; color: var(--dsw-alias-label-primary, var(--dshAnnoUiInk));
+  background: var(--dshAnnoUiHover);
+}
+.dshAnnoOutline button:is(.dshAnnoOutlineFilter.is-active, .dshAnnoOutlinePin.is-pinned) {
+  opacity: 1; color: var(--dshAnnoUiBlue);
+  background: color-mix(in srgb, var(--dshAnnoUiBlue) 12%, transparent);
+}
+/* The card's star switch: quiet when off, star-tinted while this turn is kept.
+   20x20 matches every other header control. */
+.dshAnnoOutline button.dshAnnoOutlineStar.is-starred {
+  opacity: 1; color: var(--dshAnnoStarBar);
+  background: color-mix(in srgb, var(--dshAnnoStarBar) 12%, transparent);
+}
+.dshAnnoOutline button.dshAnnoOutlineStar.is-starred:hover,
+.dshAnnoOutline button.dshAnnoOutlineStar.is-starred:focus-visible {
+  color: var(--dshAnnoStarBar);
+  background: color-mix(in srgb, var(--dshAnnoStarBar) 18%, transparent);
+}
+.dshAnnoOutlineBody {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scroll-behavior: smooth;
+}
+.dshAnnoOutlineTurn { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dshAnnoOutlineResponse {
+  color: var(--dsw-alias-label-caption, var(--dshAnnoUiMuted));
+  font: var(--dsw-font-xxs-12, 12px/1.45 var(--dsw-font-family, system-ui));
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+.dshAnnoOutlineResponse + .dshAnnoOutlineItems { margin-top: 6px; padding: 0; }
+.dshAnnoOutlineHeading { position: relative; padding-inline-start: 6px; min-width: 0; }
+.dshAnnoOutlineHeading.is-level-2 { margin-inline-start: 10px; }
+.dshAnnoOutlineHeading.is-level-3 { margin-inline-start: 20px; }
+.dshAnnoOutlineHeading.is-active::before {
+  content: ''; position: absolute; inset: 4px auto auto 0; width: 2px; height: 14px;
+  border-radius: 1px; background: var(--dshAnnoUiBlue);
+}
+.dshAnnoOutline button.dshAnnoOutlineHeadingText {
+  display: block; width: 100%; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; text-align: start; padding: 2px 4px;
+  font: var(--dsw-font-xxs-12, 12px/18px var(--dsw-font-family, system-ui));
+  color: var(--dsw-alias-label-secondary, var(--dshAnnoUiMuted));
+}
+.dshAnnoOutlineHeading.is-level-1 .dshAnnoOutlineHeadingText {
+  font-weight: 600; color: var(--dsw-alias-label-primary, var(--dshAnnoUiInk));
+}
+.dshAnnoOutlineHeading.is-active .dshAnnoOutlineHeadingText {
+  color: var(--dsw-alias-label-primary, var(--dshAnnoUiInk));
+}
+/* Follow-up human inputs within the same turn, interleaved with headings. */
+.dshAnnoOutlineUserInput { position: relative; min-width: 0; margin-top: 2px; }
+.dshAnnoOutline button.dshAnnoOutlineUserInputText {
+  display: flex; align-items: baseline; gap: 5px; width: 100%; max-width: 100%;
+  padding: 2px 6px; text-align: start; border-radius: var(--dsw-radius-sm, 4px);
+  font: var(--dsw-font-xxs-12, 12px/18px var(--dsw-font-family, system-ui));
+  color: var(--dsw-alias-label-primary, var(--dshAnnoUiInk));
+  background: color-mix(in srgb, var(--dshAnnoUiBlue) 7%, transparent);
+}
+.dshAnnoOutline button.dshAnnoOutlineUserInputText:hover {
+  background: color-mix(in srgb, var(--dshAnnoUiBlue) 14%, transparent);
+}
+.dshAnnoOutlineUserInputMark {
+  flex: none; font-size: 11px; line-height: 18px;
+  color: var(--dshAnnoUiBlue); opacity: .85;
+}
+.dshAnnoOutlineUserInputLabel {
+  display: block; flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dshAnnoOutlineItems { padding: 2px 4px 3px; }
+.dshAnnoOutlinePills { display: flex; flex-wrap: wrap; gap: 4px; }
+.dshAnnoOutlinePills[hidden] { display: none; }
+.dshAnnoOutline button.dshAnnoOutlineItem {
+  padding: 1px 6px; border-radius: 999px; font: 11px/1.4 ui-monospace, monospace;
+  color: color-mix(in srgb, var(--dshAnnoUiKind) 52%, var(--dshAnnoUiInk));
+  border: 1px solid color-mix(in srgb, var(--dshAnnoUiKind) 40%, transparent);
+  background: color-mix(in srgb, var(--dshAnnoUiKind) 13%, transparent);
+}
+.dshAnnoOutline button.dshAnnoOutlineItem:hover {
+  background: color-mix(in srgb, var(--dshAnnoUiKind) 23%, transparent);
+}
+.dshAnnoOutline button.dshAnnoOutlineDisclosure {
+  display: inline-flex; align-items: center; gap: 6px; padding: 1px 6px; border-radius: 999px;
+  color: var(--dshAnnoUiMuted); background: var(--dshAnnoUiHover);
+}
+.dshAnnoOutlineDisclosure::after { content: '▸'; color: var(--dshAnnoUiTertiary); }
+.dshAnnoOutlineDisclosure[aria-expanded="true"]::after { content: '▾'; }
+.dshAnnoOutlineDisclosure[aria-expanded="true"] + .dshAnnoOutlinePills { margin-top: 4px; }
+.dshAnnoOutlineBadge { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: tabular-nums; }
+.dshAnnoOutlineEmpty {
+  color: var(--dsw-alias-label-caption, var(--dshAnnoUiMuted));
+  font: var(--dsw-font-xxs-12, 12px/18px var(--dsw-font-family, system-ui));
+}
+/* One weak line in the card body for a turn that is still only an outline
+   entry; the tick (or the title) loads it before jumping. */
+.dshAnnoOutlineLoadHint {
+  margin-top: 4px; color: var(--dsw-alias-label-caption, var(--dshAnnoUiTertiary));
+  opacity: .72; font: var(--dsw-font-xxs-12, 12px/1.45 var(--dsw-font-family, system-ui));
+  overflow-wrap: anywhere;
+}
+@keyframes dshAnnoOutlineEnter {
+  from { opacity: 0; transform: translateX(-4px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes dshAnnoOutlineTickBusy {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dshAnnoStagingCapsule,
+  .dshAnnoOutlineTick::before,
+  .dshAnnoOutlineTick.is-busy::before,
+  .dshAnnoOutlineCard,
+  .dshAnnoOutline button.dshAnnoOutlineIconBtn { transition: none; animation: none; }
+  .dshAnnoOutlineBody { scroll-behavior: auto; }
+}
 `;
 function injectStyles() {
   if (document.getElementById(STYLE_ID)) return;
   var style = document.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = CSS;
+  style.textContent = STYLE_SHEET;
   document.head.appendChild(style);
 }

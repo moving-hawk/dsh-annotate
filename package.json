@@ -1,6 +1,6 @@
 {
   "name": "dsh-annotate",
-  "version": "0.17.3",
+  "version": "0.18.2",
   "description": "DSH Web selection annotations: mark assistant passages with dashed underlines and turn/comment tags, keep an annotation history, and send the quoted text with your question.",
   "type": "module",
   "main": "./index.mjs",
@@ -40,7 +40,18 @@
     "test": "node --test test/*.test.mjs",
     "check": "node scripts/build.mjs --check && node --check lib/client.js && node --check index.mjs && node --test test/*.test.mjs",
     "install:plugin": "node scripts/install.mjs",
-    "uninstall:plugin": "node scripts/uninstall.mjs"
+    "uninstall:plugin": "node scripts/uninstall.mjs",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "tsc --noEmit",
+    "verify": "npm run build && npm run typecheck && npm run lint && npm run check"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.15.0",
+    "globals": "^17.14.0",
+    "typescript": "^5.9.3"
   },
   "license": "MIT",
   "keywords": [

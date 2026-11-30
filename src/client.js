@@ -5,14 +5,20 @@ function apply(ctx) {
   if (mounted) return;
   var app = createApp(ctx);
   mounted = app;
-  app.start();
-  if (ctx && typeof ctx.effect === 'function') {
-    ctx.effect(function() {
-      return function() {
-        if (mounted === app) mounted = null;
-        app.dispose();
-      };
-    });
+  try {
+    app.start();
+    if (ctx && typeof ctx.effect === 'function') {
+      ctx.effect(function() {
+        return function() {
+          if (mounted === app) mounted = null;
+          app.dispose();
+        };
+      });
+    }
+  } catch (error) {
+    if (mounted === app) mounted = null;
+    try { app.dispose(); } catch (_) {}
+    throw error;
   }
 }
 
@@ -30,16 +36,38 @@ exports.__internals = {
   annotationRowText: annotationRowText,
   extractSentComment: extractSentComment,
   parseSentComments: parseSentComments,
+  parseDraftScopes: parseDraftScopes,
+  detectBangTrigger: detectBangTrigger,
+  filterPickerCandidates: filterPickerCandidates,
+  buildOutlineTree: buildOutlineTree,
+  isSubagentTurn: isSubagentTurn,
+  mergeOutlineTurns: mergeOutlineTurns,
+  normalizeTurnOutline: normalizeTurnOutline,
+  mergeTurnSources: mergeTurnSources,
+  computeRailTicks: computeRailTicks,
+  findOfficialTurnRail: findOfficialTurnRail,
   userQuestionEntries: userQuestionEntries,
   buildTextMap: buildTextMap,
   normIndexFromRaw: normIndexFromRaw,
   resolveInMap: resolveInMap,
   anchorFromRange: anchorFromRange,
   formulaText: formulaText,
-  codeBlockContent: codeBlockContent,
+  formulaSourceTex: formulaSourceTex,
+  formulaRowTurn: formulaRowTurn,
+  formulaChipId: formulaChipId,
+  formulaReaderItem: formulaReaderItem,
+  collectDomFormulas: collectDomFormulas,
+  buildFormulaMap: buildFormulaMap,
+  formulaListOf: formulaListOf,
+  createFormulaJump: createFormulaJump,
+  formulaInteractionTarget: formulaInteractionTarget,
+  extractDisplayFormulas: extractDisplayFormulas,
+  isFormulaId: isFormulaId,
   normalizeLegacyFences: normalizeLegacyFences,
   draftEndSpan: draftEndSpan,
   decorateRow: decorateRow,
+  decorateRowFormulas: decorateRowFormulas,
+  decorateTokens: decorateTokens,
   unwrapRow: unwrapRow,
   decorateReplyTags: decorateReplyTags,
   decorateUserTags: decorateUserTags,
@@ -59,5 +87,9 @@ exports.__internals = {
   findAll: findAll,
   allocateTag: allocateTag,
   locationText: locationText,
-  isValidItem: isValidItem
+  isValidItem: isValidItem,
+  filterHistoryItems: filterHistoryItems,
+  historyTagText: historyTagText,
+  historyCopyMessage: historyCopyMessage,
+  pickDoubleClickAction: pickDoubleClickAction
 };
