@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Trusted Ctrl+C plus native Ctrl+V for v0.17.2's DOM -> Markdown projection.
+"""Trusted Ctrl+C plus native Ctrl+V for the DOM -> plain-text projection.
 
-Covers the existing formula selection contract plus the Markdown serializer:
-**bold**, *italic*, ~~strike~~, inline code, links, heading/list/blockquote
-prefixes and inline-marker closure for a partial selection. Since v0.17.2 a
-selected code block is copied verbatim as plain text (no ``` fence, no language
-marker), for a partial line as for the whole block. The body and the reader
-source share the same projection. No clipboard mock and no JS selection
-mutation is used.
+Only formula delimiters survive: $...$ for inline math and $$...$$ for a whole
+display formula. Markdown decorators (**bold**, *italic*, ~~strike~~, inline
+code, links) and heading/list/blockquote prefixes are dropped, so prose and code
+copy as plain text (no ``` fence, no language marker). Inline math stays one
+atomic `$...$` atom even when the drag covers a single glyph; a display formula
+copies the TeX source of the selected fragment when the drag covers part of it. The
+body and the reader source share the same projection. No clipboard mock and no
+JS selection mutation is used.
 """
 from fixtures.firefox_support import firefox, ROOT
 from selenium.webdriver.common.by import By
@@ -104,15 +105,20 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '#source-1 .katex')) == 2)
         print('Environment preparation is complete; formal testing is beginning.', flush=True)
 
-        # Existing formula / code contract.
+        # Inline math stays atomic: a one-glyph drag selects the whole $...$.
+        # Display math is different: a partial drag copies only its fragment.
         inline = driver.find_element(By.CSS_SELECTOR, '#source-1 p .katex-html')
         case('01-inline-partial', inline, 0, 1, '$x^2+y^2=z^2$')
         mixed = driver.find_elements(By.CSS_SELECTOR, '#source-1 p')[1]
         case('02-prose-math', mixed, 0, length(mixed),
              '文前 $x^2+y^2=z^2$ 文后。')
         display = driver.find_element(By.CSS_SELECTOR, '#source-1 .katex-display .katex-html')
-        case('03-display-partial', display, 0, 1,
+        partial_display = case('03-display-partial', display, 0, 1, '\\int')
+        assert '$' not in partial_display, partial_display
+        case('03b-display-whole', display, 0, length(display),
              '$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$')
+        # A multi-glyph fragment returns its TeX source slice (not ∫01).
+        case('03c-display-left', display, 0, 3, '\\int_0^1')
         # v0.17.2: selecting code copies it verbatim - no ``` fence, no language.
         code = driver.find_element(By.CSS_SELECTOR, '#source-1 pre code')
         code_text = code.get_attribute('textContent')
@@ -140,27 +146,28 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         assert 'function square(x) {' in combined, combined
         assert '```' not in combined and 'javascript' not in combined, combined
 
-        # New Markdown serializer: partial inline marker still closes.
+        # Only formula delimiters survive: decorators and block prefixes are
+        # dropped from whole and partial selections alike.
         strong = driver.find_elements(By.CSS_SELECTOR, '#source-1 strong')[0]
-        case('07-strong-partial', strong, 0, 1, '**粗**')
+        case('07-strong-partial', strong, 0, 1, '粗')
         em = driver.find_element(By.CSS_SELECTOR, '#source-1 em')
-        case('08-em', em, 0, length(em), '*斜体*')
+        case('08-em', em, 0, length(em), '斜体')
         strike = driver.find_element(By.CSS_SELECTOR, '#source-1 del')
-        case('09-strike', strike, 0, length(strike), '~~删除~~')
+        case('09-strike', strike, 0, length(strike), '删除')
         inline_code = driver.find_element(By.CSS_SELECTOR, '#source-1 p code')
-        case('10-inline-code-partial', inline_code, 0, 2, '`行内`')
+        case('10-inline-code-partial', inline_code, 0, 2, '行内')
         link = driver.find_element(By.CSS_SELECTOR, '#source-1 a')
         # HTML anchors are natively draggable, so start the mouse range before
-        # the link and drag into it; the projection still has to close the link.
+        # the link and drag into it; the plain-text projection keeps its label.
         select(em, 0, link, length(link))
-        copy_paste('11-inline-markdown-mixed',
-                   '*斜体* 与 ~~删除~~ 与 `行内代码` 与 [链接](' + LINK + ')')
+        copy_paste('11-inline-plain-mixed',
+                   '斜体 与 删除 与 行内代码 与 链接')
         heading = driver.find_element(By.CSS_SELECTOR, '#source-1 h2')
-        case('12-heading', heading, 0, length(heading), '## Markdown 标记段')
+        case('12-heading', heading, 0, length(heading), 'Markdown 标记段')
         item = driver.find_elements(By.CSS_SELECTOR, '#source-1 li')[0]
-        case('13-list-item', item, 0, length(item), '- 列表一')
+        case('13-list-item', item, 0, length(item), '列表一')
         quote = driver.find_element(By.CSS_SELECTOR, '#source-1 blockquote p')
-        case('14-blockquote', quote, 0, length(quote), '> 引用行 **粗体引用**')
+        case('14-blockquote', quote, 0, length(quote), '引用行 粗体引用')
 
         # Reference a partial formula, then exercise copy from the actual reader source.
         inline = driver.find_element(By.CSS_SELECTOR, '#source-1 p .katex-html')
@@ -183,7 +190,7 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         preview_math = driver.find_element(By.CSS_SELECTOR, '.dshAnnoReader p .katex-html')
         case('16-reader-inline', preview_math, 0, 1, '$x^2+y^2=z^2$')
         preview_strong = driver.find_element(By.CSS_SELECTOR, '.dshAnnoReader strong')
-        case('17-reader-strong', preview_strong, 0, length(preview_strong), '**粗体**')
+        case('17-reader-strong', preview_strong, 0, length(preview_strong), '粗体')
         preview_code = driver.find_element(By.CSS_SELECTOR, '.dshAnnoReader pre code')
         preview_text = preview_code.get_attribute('textContent')
         reader_code = case('18-reader-code', preview_code, 0, len(preview_text),
@@ -195,6 +202,8 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         observe('19-toolbar-close-reader')
         display = driver.find_element(By.CSS_SELECTOR, '#source-1 .katex-display .katex-html')
         select(display, 0, display, 1)
+        toolbar_expected = '\\int'
+        assert '$' not in toolbar_expected, toolbar_expected
         observe('19-toolbar-formula-selected')
         driver.find_element(By.CSS_SELECTOR, '[data-dsh-anno-action="copy"]').click()
         observe('19-toolbar-copy-clicked')
@@ -205,13 +214,13 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
         observe('19-toolbar-paste-select')
         pastebox.send_keys(Keys.CONTROL, 'v')
         toolbar = observe('19-toolbar-native-paste')
-        assert toolbar['pasted'] == '$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$', toolbar
+        assert toolbar['pasted'] == toolbar_expected, toolbar
         assert not driver.execute_script('return window.fixtureEvidence.errors')
         assert not driver.execute_script('return window.fixtureEvidence.networkAttempts')
         print(json.dumps({
             'result': 'PASS',
-            'copyCases': 18,
-            'method': '17 trusted Ctrl+C and 1 real toolbar Clipboard API click, '
+            'copyCases': 20,
+            'method': '19 trusted Ctrl+C and 1 real toolbar Clipboard API click, '
                       'each followed by native Ctrl+V',
             'states': len(observations)
         }, ensure_ascii=False))

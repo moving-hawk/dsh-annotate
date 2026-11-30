@@ -43,6 +43,7 @@ class Element extends Events {
   setAttribute(key, value) { this.attributes.set(key, String(value)); }
   getAttribute(key) { return this.attributes.get(key) ?? null; }
   hasAttribute(key) { return this.attributes.has(key); }
+  removeAttribute(key) { this.attributes.delete(key); }
   get firstChild() { return this.children[0] || null; }
   get nextSibling() {
     const siblings = this.parentElement?.children || [];
@@ -111,7 +112,8 @@ function harness({markdown, rendererAvailable = true} = {}) {
     requestAnimationFrame(callback) { const id = ++frameId; frames.set(id, callback); return id; },
     cancelAnimationFrame(id) { frames.delete(id); },
     localStorage: {getItem: key => store.get(key) || null, setItem: (key, value) => store.set(key, value)},
-    CSS: {highlights: new Map()}, Highlight: class { constructor(range) { this.range = range; } }
+    CSS: {highlights: new Map()},
+    Highlight: class { constructor(...ranges) { this.range = ranges[0]; this.ranges = ranges; } }
   });
   const calls = [], renders = [], effects = [];
   const React = {
@@ -225,7 +227,7 @@ test('duplicate passage locates by original message and context/exact offset', (
   assert.equal(h.window.CSS.highlights.size, 0);
 });
 
-test('formula selection uses canonical TeX atom and does not mutate KaTeX DOM', () => {
+test('formula selection marks the whole formula and never underlines it', () => {
   const h = harness({markdown: (props, React) => React.createElement('p', null,
     React.createElement('span', {className: 'katex'},
       React.createElement('span', {className: 'katex-mathml'},
@@ -234,9 +236,41 @@ test('formula selection uses canonical TeX atom and does not mutate KaTeX DOM', 
   h.nodes.get('source-1').data.blocks = [{kind: 'text', text: '$x^2$'}];
   Object.assign(h.anchor, {quote: '$x^2$', exact: '$x^2$', offset: 0});
   h.show();
-  assert.equal(h.ranges[0].before.className, 'katex');
-  assert.equal(h.ranges[0].after, h.ranges[0].before);
-  assert.ok(h.card().querySelector('.katex-mathml'));
+  const katex = h.card().querySelector('.katex');
+  assert.equal(katex.getAttribute('data-dsh-anno-reader-math'), '');
+  // A formula must never enter the dashed-underline Highlight.
+  assert.equal(h.window.CSS.highlights.has('dsh-annotate-reader'), false);
+  assert.equal(h.ranges.length, 0);
+  assert.equal(h.card().querySelector('.katex-mathml').textContent, 'x^2');
+  h.reader.hide();
+  assert.equal(katex.getAttribute('data-dsh-anno-reader-math'), null);
+});
+
+test('prose + inline fraction + prose underlines only prose and boxes the formula', () => {
+  const h = harness({markdown: (props, React) => React.createElement('p', null,
+    '令 ',
+    React.createElement('span', {className: 'katex'},
+      React.createElement('span', {className: 'katex-mathml'},
+        React.createElement('annotation', {encoding: 'application/x-tex'}, '\\frac{a}{b}')),
+      React.createElement('span', {className: 'katex-html'}, 'ab')),
+    ' 为比值')});
+  const text = '令 $\\frac{a}{b}$ 为比值';
+  h.nodes.get('source-1').data.blocks = [{kind: 'text', text}];
+  Object.assign(h.anchor, {quote: text, exact: text, offset: 0});
+  h.show();
+  const highlight = h.window.CSS.highlights.get('dsh-annotate-reader');
+  assert.ok(highlight);
+  // Two prose runs around one formula, merged into one Highlight.
+  assert.equal(highlight.ranges.length, 2);
+  assert.equal(h.ranges.length, 2);
+  assert.ok(highlight.ranges.every(range =>
+    range.start.node.nodeType === 3 && range.end.node.nodeType === 3));
+  const katex = h.card().querySelector('.katex');
+  assert.equal(katex.getAttribute('data-dsh-anno-reader-math'), '');
+  assert.equal(h.card().querySelector('.katex-mathml').textContent, '\\frac{a}{b}');
+  h.reader.hide();
+  assert.equal(katex.getAttribute('data-dsh-anno-reader-math'), null);
+  assert.equal(h.window.CSS.highlights.size, 0);
   h.reader.dispose();
 });
 

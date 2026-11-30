@@ -14,7 +14,9 @@ window.__ModuleLoader__={create(o){window.fixtureModules=o.staticModules;record.
 try{
  await import('/official/assets/index.js');
  const modules=window.fixtureModules, primitives=modules['@deepseek-ai/dsh-client-ui-primitives'], React=modules.react, h=React.createElement, {createRoot}=modules['react-dom/client'];
- const text='Alpha beta prose target.\n\n文前 $x^2+y^2=z^2$ 文后。\n\n$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$\n\n```javascript\nfunction square(x) {\n  const b = 2;\n  return x * x + b;\n}\n```\n\nAfter code final paragraph.\n\n## Markdown 标记段\n\n**粗体** 与 *斜体* 与 ~~删除~~ 与 `行内代码` 与 [链接](https://example.com/docs)。\n\n- 列表一\n- 列表二\n\n> 引用行 **粗体引用**';
+ const copyCases=new URL(location.href).searchParams.get('copycases')==='1';
+ const displayCases=copyCases?'$$\na^2+b^2=c^2\n$$\n\n$$\n\\int_0^1 x^2\\,dx=\\frac{a+b}{c+d}\n$$\n\n$$\n\\begin{aligned} a^2+b^2&=c^2 \\\\ x+y&=z \\end{aligned}\n$$\n\n$$\n\\mathbb{R}+x^2=y^2\\tag{1}\n$$\n\n$$\n\\begin{cases} x^2 & x>0 \\\\ -x & x\\le 0 \\end{cases}\n$$':'$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$';
+ const text='Alpha beta prose target.\n\n文前 $x^2+y^2=z^2$ 文后。\n\n'+displayCases+'\n\n```javascript\nfunction square(x) {\n  const b = 2;\n  return x * x + b;\n}\n```\n\nAfter code final paragraph.\n\n## Markdown 标记段\n\n**粗体** 与 *斜体* 与 ~~删除~~ 与 `行内代码` 与 [链接](https://example.com/docs)。\n\n- 列表一\n- 列表二\n\n> 引用行 **粗体引用**';
  const labels={code:{copyLabel:'复制代码',copiedLabel:'已复制'},footnotes:'脚注'};
  const sourceRoot=createRoot(document.getElementById('source-1'));let sourceRevision=0;
  function renderSource(){sourceRoot.render(h(primitives.MarkdownText,{key:sourceRevision,text,streaming:false,labels}));}

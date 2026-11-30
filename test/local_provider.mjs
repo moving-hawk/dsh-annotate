@@ -1,13 +1,15 @@
-// Deterministic local LLM adapter for the isolated audit host.
+// Deterministic local LLM adapter for the isolated real-host audit.
 //
 // The real `dsh web` composition loads this module through a --patch overlay.
 // It registers one provider route and answers every call from local code:
-// no network, no credentials, no external model.  The reply is deliberately
-// rich (prose paragraphs, inline/display math, fenced code, list, quote) so the
-// annotation GUI has stable material to select.
+// no network, no credentials, no external model. The reply carries the exact
+// display-math cases used by the copy audit (plain formula, integral/fraction,
+// aligned table, \tag equation number, cases). Auxiliary session-title calls
+// use the installed `purpose: 'session-title'` signal and receive a short title
+// instead of the full math reply.
 //
 // The module imports the installed, read-only dsh-llm package by absolute path
-// because the audit profile has no node_modules of its own.
+// because the isolated runtime has no node_modules of its own.
 
 const DEFAULT_DSH_LLM = '/usr/lib/deepseek-harness/node_modules/@deepseek-ai/dsh-llm/lib/index.js'
 
@@ -16,35 +18,64 @@ export const inject = ['llm']
 
 const REPLY = `## 合成回复：本地确定性 provider
 
-这一段是隔离宿主中的固定合成文本，用于验证选择、标注、追问与笔记，不调用任何外部模型。第一段故意写长一些，方便在段落中间、结尾以及跨行位置做拖选，观察工具条出现的位置和遮挡情况。
-
-第二段包含行内公式 $x^2 + y^2 = z^2$ 与普通文字。下面是独立公式块：
+这一段是隔离真实宿主中的固定合成文本，用于验证选择、标注与复制，不调用任何外部模型。它包含行内代码 \`const answer = 42\` 与行内公式 $x^2 + y^2 = z^2$，方便检查普通文本投影没有被公式逻辑影响。
 
 $$
-\\int_0^1 x^2\\,dx = \\frac{1}{3}
+a^2+b^2=c^2
 $$
 
-代码块也保持固定：
+$$
+\\int_0^1 x^2\\,dx=\\frac{a+b}{c+d}
+$$
 
-\`\`\`javascript
-function square(x) {
-  const b = 2;
-  return x * x + b;
-}
-\`\`\`
+$$
+\\begin{aligned}
+a^2+b^2&=c^2 \\\\
+x+y&=z
+\\end{aligned}
+$$
 
-- 列表一：用于检查列表项中的选择
-- 列表二：用于检查连续标注
+$$
+\\mathbb{R}+x^2=y^2\\tag{1}
+$$
+
+$$
+\\begin{cases}
+x^2 & x>0 \\\\
+-x & x\\le 0
+\\end{cases}
+$$
+
+- 列表项一：普通文本选择
+- 列表项二：与公式相邻的文本
 
 > 引用行：**粗体引用** 与普通文本。
 
 最后一段是收尾文字，方便在回复末尾做第二次拖选，并确认新的标注不会吞掉前文。`
 
-const TITLE = '合成会话标题'
+const TITLE = '合成数学会话'
+
+function messageText(message) {
+  const content = message && message.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter(part => part && (part.type === 'text' || part.type === 'reasoning'))
+    .map(part => part.text || '')
+    .join('\n')
+}
 
 function isTitleRequest(options) {
-  const system = typeof options.system === 'string' ? options.system : ''
-  return /concise title for an AI coding-assistant session/i.test(system)
+  // 0.2.2-rc.2 exposes the purpose instead of a dedicated `system` field for
+  // loop-built calls; older compositions also passed the instruction as
+  // `options.system`, so both are accepted.
+  if (options.purpose === 'session-title') return true
+  if (typeof options.system === 'string' &&
+      /concise title for an AI coding-assistant session/i.test(options.system)) return true
+  return Array.isArray(options.messages) && options.messages.some(
+    message => message && message.role === 'system' &&
+      /concise title for an AI coding-assistant session/i.test(messageText(message))
+  )
 }
 
 function replyFor(options) {

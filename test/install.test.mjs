@@ -364,7 +364,7 @@ test("package.json keeps lifecycle names free and version untouched", () => {
   assert.equal(pkg.scripts["uninstall:plugin"], "node scripts/uninstall.mjs");
   assert.ok(!("install" in pkg.scripts), "must not shadow npm lifecycle install");
   assert.ok(!("uninstall" in pkg.scripts), "must not shadow npm lifecycle uninstall");
-  assert.match(pkg.version, /^0\.17\.\d+$/, "version is owned by another task");
+  assert.match(pkg.version, /^0\.18\.\d+$/, "version is owned by another task");
 });
 
 test("Windows argv quoting and shell rejection are unit-tested", () => {

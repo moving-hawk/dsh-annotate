@@ -1,8 +1,9 @@
 # Isolated audit overlay applied after the shipped web profile.
-# audit_host.py copies the local provider outside the dsh-annotate package and
-# substitutes @PLUGIN@ with that absolute path (a module inside the package
-# would be registered as a second Loader source for the same package).
-# It never touches the production profile.
+# audit_host.py substitutes @PROVIDER@ with the copied deterministic provider
+# module and @PLUGIN@ with the frozen local dsh-annotate entry point. Both are
+# absolute source paths mounted by the Loader via --patch; no profile plugin
+# installation or plugin-manager action is involved.
+# It never touches the production profile or the production :3080 server.
 
 - id: agent-default-model
   config:
@@ -21,7 +22,9 @@
 
 - insert:
     - id: audit-local-provider
-      name: @PLUGIN@
+      name: '@PROVIDER@'
       config:
         provider: audit-local
         model: audit-local
+    - id: dsh-annotate
+      name: '@PLUGIN@'

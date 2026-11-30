@@ -22,11 +22,12 @@ const api = new Function([
   `return {
     normalizeText, truncate, findAll, isNote, isQuestion, allocateTag, isValidItem,
     annotationRowText, extractSentComment, parseSentComments, byCreation, whitespacePattern,
-    locationText, draftEndSpan, userQuestionEntries,
+    locationText, draftEndSpan, userQuestionEntries, userNodeText,
     createStore,
-    buildTextMap, normIndexFromRaw, resolveInMap, formulaText, codeBlockContent,
-    selectionContent, longestBacktickRun, inlineCodeFence, inlineWraps, blockChain,
-    blockPrefix, blockContext, renderSegments, blockSeparator, anchorFromRange,
+    buildTextMap, normIndexFromRaw, resolveInMap, formulaText,
+    selectionContent, anchorFromRange,
+    parseTexAst, collectTexLeaves, markTexLeaves, extractTexSelection, collectKatexTextNodes,
+    prepareTexLeaves,
     visibleAnnotations, markdownKeepBreaks, normalizeLegacyFences,
     planUserRich, userRichHasNativeContent, renderUserRich
   };`
@@ -372,6 +373,34 @@ test('draftEndSpan and userQuestionEntries keep their contracts', () => {
   ]);
 });
 
+test('userQuestionEntries and userNodeText accept steering rows and TurnLocation', () => {
+  const nodes = new Map([
+    ['s', {
+      kind: 'steering',
+      data: {content: [{type: 'text', text: '!5-1! steering prompt'}]},
+      location: {turn: {turn: 5}}
+    }],
+    ['u', {
+      kind: 'user',
+      data: {content: [{type: 'text', text: '!5-1! ordinary prompt'}]},
+      location: {turn: {turn: 5}}
+    }],
+    ['a', {
+      kind: 'assistant',
+      data: {content: [{type: 'text', text: '!5-1! assistant reply'}]},
+      location: {turn: {turn: 5}}
+    }]
+  ]);
+  const snapshot = {order: ['s', 'u', 'a'], nodes};
+  assert.deepEqual(api.userQuestionEntries(snapshot, '5-1'), [
+    {key: 's', text: '!5-1! steering prompt', turn: 5},
+    {key: 'u', text: '!5-1! ordinary prompt', turn: 5}
+  ]);
+  assert.equal(api.userNodeText(snapshot, 's'), '!5-1! steering prompt');
+  assert.equal(api.userNodeText(snapshot, 'a'), '');
+  assert.equal(api.userNodeText(snapshot, 'missing'), '');
+});
+
 // ============================ canonical map ============================
 test('buildTextMap keeps its canonical text/offsets (whitespace collapse)', () => {
   const row = el('div', {}, [el('p', {}, ['a  b\n c'])]);
@@ -391,78 +420,24 @@ test('canonical boundary uses exclusive EOF and repeat anchors fail ambiguous', 
       api.resolveInMap({text: 'same same'}, {quote: 'same', offset: 5}), {start: 5, end: 9});
 });
 
-test('code selections project verbatim plain text, never a fence or language', () => {
-  // `codeBlockContent` is the container-aware projection: no fence, no language,
-  // and a valid list/quote prefix on every line (prefixes only, bytes verbatim).
-  assert.equal(api.codeBlockContent([], 'const a = 1;'), 'const a = 1;');
-  assert.equal(api.codeBlockContent([{kind: 'li', ordered: true}], 'a\nb'), '1. a\n   b');
-  assert.equal(api.codeBlockContent([{kind: 'li', ordered: false}], 'a\nb'), '- a\n  b');
-  assert.equal(api.codeBlockContent([{kind: 'quote'}], '> a\nb'), '> > a\n> b');
-  assert.equal(
-      api.codeBlockContent([{kind: 'quote'}, {kind: 'li', ordered: true}], 'one\ntwo'),
-      '> 1. one\n>    two');
-});
-
-test('inline code uses one more backtick than its longest run', () => {
-  assert.equal(api.longestBacktickRun('a``b`c'), 2);
-  assert.equal(api.inlineCodeFence('a``b`c'), '```');
-  assert.equal(api.inlineCodeFence('plain'), '`');
-});
-
-test('block prefixes compose blockquote, list and heading markers outer-first', () => {
-  assert.equal(api.blockPrefix([{kind: 'quote'}, {kind: 'li', ordered: false}]), '> - ');
-  assert.equal(api.blockPrefix([{kind: 'heading', level: 3}]), '### ');
-  assert.equal(api.blockPrefix([{kind: 'li', ordered: true}]), '1. ');
-});
-
-// ============================ DOM -> Markdown ============================
-test('inline elements serialize to Markdown and adjacent runs merge', () => {
+test('non-formula Markdown decorators copy as plain text', () => {
   const row = el('div', {}, [el('p', {}, [
     el('strong', {}, ['粗体']),
     ' 与 ',
     el('em', {}, ['斜体']),
     ' 与 ',
-    el('del', {}, ['删除'])
+    el('del', {}, ['删除']),
+    ' 与 ',
+    el('code', {}, ['行内']),
+    ' 与 ',
+    el('a', {href: '/docs'}, ['链接'])
   ])]);
-  assert.equal(markdownOf(row), '**粗体** 与 *斜体* 与 ~~删除~~');
+  assert.equal(markdownOf(row), '粗体 与 斜体 与 删除 与 行内 与 链接');
+  // A partial selection is plain too: no marker ever opens or closes.
+  assert.equal(api.selectionContent(api.buildTextMap(row), 0, 2), '粗体');
 });
 
-test('a partially selected inline element still closes its markers', () => {
-  const strongText = text('半句粗体');
-  const row = el('div', {}, [el('p', {}, [el('strong', {}, [strongText])])]);
-  const map = api.buildTextMap(row);
-  assert.equal(api.selectionContent(map, 0, 2), '**半句**');
-});
-
-test('anchorFromRange keeps exact as plain canonical text while quote is Markdown', () => {
-  const strongText = text('半句粗体');
-  const row = el('div', {'data-chat-node-key': 'source-1', 'data-chat-turn': '4'},
-                 [el('p', {}, [el('strong', {}, [strongText])])]);
-  const range = {
-    startContainer: strongText,
-    startOffset: 0,
-    endContainer: strongText,
-    endOffset: 2,
-    intersectsNode: () => false
-  };
-  const anchor = api.anchorFromRange(row, range);
-  assert.equal(anchor.quote, '**半句**');
-  assert.equal(anchor.exact, '半句');
-  assert.equal(anchor.kind, 'text');
-  assert.equal(anchor.messageKey, 'source-1');
-  assert.equal(anchor.sourceTurn, 4);
-});
-
-test('links and inline code serialize to their Markdown forms', () => {
-  const row = el('div', {}, [el('p', {}, [
-    el('a', {href: '/docs'}, ['链接']),
-    ' ',
-    el('code', {}, ['a`b'])
-  ])]);
-  assert.equal(markdownOf(row), '[链接](/docs) ``a`b``');
-});
-
-test('headings, paragraphs, lists and nested blockquotes get block prefixes', () => {
+test('block prefixes are dropped and blocks keep their newline separation', () => {
   const row = el('div', {}, [
     el('h2', {}, ['标题']),
     el('p', {}, ['第一段']),
@@ -474,43 +449,44 @@ test('headings, paragraphs, lists and nested blockquotes get block prefixes', ()
   ]);
   assert.equal(
       markdownOf(row),
-      '## 标题\n\n第一段\n\n第二段\n\n- 一\n- 二\n\n1. 甲\n\n> 引用\n\n> > 深');
+      '标题\n\n第一段\n\n第二段\n\n一\n二\n\n甲\n\n引用\n\n深');
+  const nested = el('div', {}, [el('blockquote', {}, [el('ul', {}, [el('li', {}, ['项'])])])]);
+  assert.equal(markdownOf(nested), '项');
 });
 
-test('blockquote list items compose quote and list prefixes', () => {
-  const row = el('div', {}, [el('blockquote', {}, [el('ul', {}, [el('li', {}, ['项'])])])]);
-  assert.equal(markdownOf(row), '> - 项');
-});
-
-test('code blocks project verbatim text without a fence or language marker', () => {
+test('code projects verbatim plain text without a fence, language or prefix', () => {
   const row = el('div', {}, [el('pre', {'data-language': 'js'},
                                   [el('code', {}, ['const a = 1;\nconst b = 2;'])])]);
-  // Copy and annotation quotes share this projection, so copying a code block
-  // also yields plain text.
   assert.equal(markdownOf(row), 'const a = 1;\nconst b = 2;');
   const map = api.buildTextMap(row);
   assert.equal(api.selectionContent(map, 13, 25), 'const b = 2;');
-});
-
-test('code inside a list item keeps the marker prefix on every line', () => {
-  const row = el('div', {}, [
-    el('ol', {}, [el('li', {}, [
-      el('pre', {}, [el('code', {}, ['scroll-factor 5.0 \nnext line'])])
-    ])])
+  const listed = el('div', {}, [
+    el('ol', {}, [el('li', {}, [el('pre', {}, [el('code', {}, ['a\nb'])])])])
   ]);
-  // No fence: `1. ` for the first line, marker-width indentation for the rest.
-  assert.equal(markdownOf(row), '1. scroll-factor 5.0 \n   next line');
-  const unordered = el('div', {}, [
-    el('ul', {}, [el('li', {}, [el('pre', {}, [el('code', {}, ['a\nb'])])])])
-  ]);
-  assert.equal(markdownOf(unordered), '- a\n  b');
-});
-
-test('code inside a blockquote repeats the quote prefix on every line', () => {
-  const row = el('div', {}, [
+  assert.equal(markdownOf(listed), 'a\nb');
+  const quoted = el('div', {}, [
     el('blockquote', {}, [el('pre', {}, [el('code', {}, ['one\ntwo'])])])
   ]);
-  assert.equal(markdownOf(row), '> one\n> two');
+  assert.equal(markdownOf(quoted), 'one\ntwo');
+});
+
+test('anchorFromRange keeps exact canonical text while quote drops decorators', () => {
+  const strongText = text('半句粗体');
+  const row = el('div', {'data-chat-node-key': 'source-1', 'data-chat-turn': '4'},
+                 [el('p', {}, [el('strong', {}, [strongText])])]);
+  const range = {
+    startContainer: strongText,
+    startOffset: 0,
+    endContainer: strongText,
+    endOffset: 2,
+    intersectsNode: () => false
+  };
+  const anchor = api.anchorFromRange(row, range);
+  assert.equal(anchor.quote, '半句');
+  assert.equal(anchor.exact, '半句');
+  assert.equal(anchor.kind, 'text');
+  assert.equal(anchor.messageKey, 'source-1');
+  assert.equal(anchor.sourceTurn, 4);
 });
 
 test('legacy "list marker + fence on one line" is normalized before rendering', () => {
@@ -560,6 +536,214 @@ test('display formulas become their own block, inline formulas stay inline', () 
     ' 后'
   ])]);
   assert.equal(markdownOf(inline), '前 $x^2$ 后');
+});
+
+test('only display math maps partial selections back to executable TeX source', () => {
+  const visible = text('∫01x2dx=31');
+  const tex = '\\int_0^1 x^2\\,dx=\\frac{1}{3}';
+  const display = el('div', {className: 'katex-display'}, [
+    el('annotation', {encoding: 'application/x-tex'}, [tex]),
+    el('span', {className: 'katex-html'}, [visible])
+  ]);
+  const row = el('div', {}, [display]);
+  const map = api.buildTextMap(row);
+  const range = (from, to) => ({
+    startContainer: visible, startOffset: from,
+    endContainer: visible, endOffset: to,
+    intersectsNode: node => node === visible,
+    cloneRange() { return this; }
+  });
+  // Complete subtrees keep their slice; the unselected thin space is gone but
+  // the result is still valid TeX.
+  assert.equal(api.selectionContent(map, 0, map.raw.length, range(0, 7)),
+               '\\int_0^1 x^2dx');
+  const anchor = api.anchorFromRange(row, range(0, 7));
+  assert.equal(anchor.quote, '\\int_0^1 x^2dx');
+  assert.equal(anchor.exact, '$$\n' + tex + '\n$$');
+  // Selecting both fraction leaves rebuilds the command.
+  assert.equal(api.selectionContent(map, 0, map.raw.length, range(8, 10)),
+               '\\frac{1}{3}');
+  // Selecting the denominator only yields its own source.
+  assert.equal(api.selectionContent(map, 0, map.raw.length, range(8, 9)), '3');
+  // Whole formula keeps the full $$ block.
+  assert.equal(api.selectionContent(map, 0, map.raw.length, range(0, 10)),
+               '$$\n' + tex + '\n$$');
+  // Inline math stays atomic: the one-glyph drag selects the whole `$...$`.
+  const inlineVisible = text('x2');
+  const inline = el('div', {}, [el('p', {}, [
+    '前 ',
+    el('span', {className: 'katex'}, [
+      el('annotation', {encoding: 'application/x-tex'}, ['x^2']),
+      el('span', {className: 'katex-html'}, [inlineVisible])
+    ]),
+    ' 后'
+  ])]);
+  const inlineMap = api.buildTextMap(inline);
+  assert.equal(api.selectionContent(inlineMap, 0, inlineMap.raw.length, {
+    startContainer: inlineVisible, startOffset: 0,
+    endContainer: inlineVisible, endOffset: 1,
+    intersectsNode: node => node === inlineVisible,
+    cloneRange() { return this; }
+  }), '前 $x^2$ 后');
+});
+
+test('partial display copy rebuilds only selected cells and flags unmappable ones', () => {
+  // Real KaTeX 0.16.47 visible order for an aligned table is row-major after
+  // the column-major DOM is re-walked: a2+b2, =c2, x+y, =z.
+  const tex = '\\begin{aligned} a^2+b^2&=c^2 \\\\ x+y&=z \\end{aligned}';
+  const parts = ['a', '2', '+', 'b', '2', '=', 'c', '2', 'x', '+', 'y', '=', 'z'];
+  const nodes = parts.map(value => text(value));
+  const html = el('span', {className: 'katex-html'}, nodes);
+  const display = el('div', {className: 'katex-display'}, [
+    el('annotation', {encoding: 'application/x-tex'}, [tex]), html
+  ]);
+  const row = el('div', {}, [display]);
+  const map = api.buildTextMap(row);
+  const selected = new Set([0, 1, 2, 3, 4, 8, 9, 10]);
+  const range = {
+    startContainer: nodes[0], startOffset: 0,
+    endContainer: nodes[10], endOffset: 1,
+    intersectsNode: node => selected.has(nodes.indexOf(node)),
+    cloneRange() { return this; }
+  };
+  assert.equal(api.selectionContent(map, 0, map.raw.length, range),
+               '\\begin{aligned} a^2+b^2 \\\\ x+y \\end{aligned}');
+  // A whole first row keeps both cells and the alignment point, still as a
+  // standalone renderable environment.
+  const rowRange = {
+    startContainer: nodes[0], startOffset: 0,
+    endContainer: nodes[7], endOffset: 1,
+    intersectsNode: node => nodes.indexOf(node) <= 7,
+    cloneRange() { return this; }
+  };
+  assert.equal(api.selectionContent(map, 0, map.raw.length, rowRange),
+               '\\begin{aligned} a^2+b^2 & =c^2 \\end{aligned}');
+
+  // A visible order that does not match the annotation is refused, not mapped
+  // by character count. The copy entry gets the whole formula plus a notice.
+  const wrong = text('a2+b2=c2x+y=z'.replace('=c2', 'c=2'));
+  const badDisplay = el('div', {className: 'katex-display'}, [
+    el('annotation', {encoding: 'application/x-tex'}, [tex]),
+    el('span', {className: 'katex-html'}, [wrong])
+  ]);
+  const badRow = el('div', {}, [badDisplay]);
+  const badMap = api.buildTextMap(badRow);
+  const badRange = {
+    startContainer: wrong, startOffset: 0, endContainer: wrong, endOffset: 4,
+    intersectsNode: node => node === wrong,
+    cloneRange() { return this; }
+  };
+  const meta = {};
+  assert.equal(api.selectionContent(badMap, 0, badMap.raw.length, badRange, meta),
+               '$$\n' + tex + '\n$$');
+  assert.equal(meta.mathUnsupported, true);
+});
+
+test('column-major aligned selection is rebuilt from the selected cells', () => {
+  const tex = '\\begin{aligned} a^2+b^2&=c^2 \\\\ x+y&=z \\end{aligned}';
+  const nodes = [];
+  const cell = value => el('span', {}, value.split('').map(ch => {
+    const node = text(ch);
+    nodes.push(node);
+    return node;
+  }));
+  // KaTeX keeps one vlist per table column, so the left column of both rows is
+  // contiguous in the DOM while the right columns sit between them in source.
+  const column = (align, cells) => el('span', {className: 'col-align-' + align}, [
+    el('span', {className: 'vlist'}, cells.map(value => el('span', {}, [cell(value)])))
+  ]);
+  const html = el('span', {className: 'katex-html'}, [
+    el('span', {className: 'mtable'}, [
+      column('r', ['a2+b2', 'x+y']),
+      column('l', ['=c2', '=z'])
+    ])
+  ]);
+  const display = el('div', {className: 'katex-display'}, [
+    el('annotation', {encoding: 'application/x-tex'}, [tex]), html
+  ]);
+  const row = el('div', {}, [display]);
+  const map = api.buildTextMap(row);
+  // The left column of row 1 plus the left column of row 2 are highlighted.
+  const highlighted = new Set(nodes.slice(0, 8));
+  const range = {
+    startContainer: nodes[0], startOffset: 0,
+    endContainer: nodes[7], endOffset: 1,
+    intersectsNode: node => highlighted.has(node),
+    cloneRange() { return this; }
+  };
+  assert.equal(api.selectionContent(map, 0, map.raw.length, range),
+               '\\begin{aligned} a^2+b^2 \\\\ x+y \\end{aligned}');
+});
+
+test('tag numbers stay outside the selected math and styled wrappers survive', () => {
+  const tex = '\\mathbb{R}+x^2=y^2\\tag{1}';
+  // KaTeX <0.18 used `tag`; 0.18 (the host's renderer) uses `katex-tag`.
+  for (const tagClass of ['tag', 'katex-tag']) {
+    const glyphs = ['R', '+', 'x', '2', '=', 'y', '2'].map(value => text(value));
+    const tag = el('span', {className: tagClass}, [text('(1)')]);
+    const display = el('div', {className: 'katex-display'}, [
+      el('annotation', {encoding: 'application/x-tex'}, [tex]),
+      el('span', {className: 'katex-html'}, glyphs.concat([tag]))
+    ]);
+    const row = el('div', {}, [display]);
+    const map = api.buildTextMap(row);
+    const select = node => ({
+      startContainer: node, startOffset: 0, endContainer: node, endOffset: 1,
+      intersectsNode: candidate => candidate === node,
+      cloneRange() { return this; }
+    });
+    const label = ' (' + tagClass + ')';
+    // Blackboard-bold R: the font wrapper is part of the copied math.
+    assert.equal(api.selectionContent(map, 0, map.raw.length, select(glyphs[0])),
+                 '\\mathbb{R}', 'R' + label);
+    // A plain x inside x^2 copies as itself, without the tag.
+    assert.equal(api.selectionContent(map, 0, map.raw.length, select(glyphs[2])), 'x',
+                 'x' + label);
+    const meta = {};
+    assert.equal(api.selectionContent(map, 0, map.raw.length, select(tag.firstChild), meta),
+                 '$$\n' + tex + '\n$$', 'tag body' + label);
+    assert.equal(meta.mathUnsupported, true, 'tag body unsupported' + label);
+  }
+});
+
+test('TeX leaf mapping rebuilds cells and keeps control word boundaries', () => {
+  function extract(tex, charIndexes) {
+    const ast = api.parseTexAst(tex);
+    const leaves = [];
+    api.collectTexLeaves(ast, leaves);
+    assert.equal(api.prepareTexLeaves(tex, leaves), true);
+    const selected = [];
+    for (const index of charIndexes) selected[index] = true;
+    return api.extractTexSelection(ast, leaves, tex,
+                                   api.markTexLeaves(leaves, selected));
+  }
+  // aligned = row-major a,=,b,c,=,d; a single row is still wrapped as a valid
+  // aligned environment instead of emitting a bare `&`.
+  const aligned = '\\begin{aligned} a&=b\\\\ c&=d \\end{aligned}';
+  assert.equal(extract(aligned, [0, 1, 2]),
+               '\\begin{aligned} a & =b \\end{aligned}');
+  assert.equal(extract(aligned, [3, 4, 5]),
+               '\\begin{aligned} c & =d \\end{aligned}');
+  // cases = generated "{", then row-major a,b,c,d.
+  const cases = '\\begin{cases} a & b \\\\ c & d \\end{cases}';
+  assert.equal(extract(cases, [1, 2]), '\\begin{cases} a & b \\end{cases}');
+  assert.equal(extract(cases, [3, 4]), '\\begin{cases} c & d \\end{cases}');
+  // Two control words separated by an unselected operator must not fuse into
+  // one command name.
+  assert.equal(extract('\\alpha+\\beta', [0, 2]), '\\alpha \\beta');
+});
+
+test('KaTeX table text nodes are walked row-major', () => {
+  const column = (align, rows) => el('span', {className: 'col-align-' + align}, [
+    el('span', {className: 'vlist'}, rows.map(value => el('span', {}, [value])))
+  ]);
+  const table = el('span', {className: 'mtable'}, [
+    column('r', ['a', 'c']),
+    column('l', ['=b', '=d'])
+  ]);
+  const nodes = [];
+  api.collectKatexTextNodes(table, nodes);
+  assert.equal(nodes.map(node => node.nodeValue).join(''), 'a=bc=d');
 });
 
 test('same passage keeps both note and question visible within separate clusters', () => {
@@ -660,6 +844,24 @@ test('planUserRich splits a message with two references into two blocks', () => 
   assert.equal(plan.segments[2].text, '  \n ');
 });
 
+test('planUserRich handles a trimmed multi-annotation tail without comments', () => {
+  const first = questionItem('4-1', 'Alpha');
+  const second = questionItem('4-2', '$$\nx^2\n$$');
+  // The host serializer trims the whole message, so the final row loses its
+  // canonical trailing newlines and no comment follows it.
+  const raw = ('开头  \n' + api.annotationRowText(first) +
+               api.annotationRowText(second)).trimEnd();
+  assert.equal(api.extractSentComment(raw, first), '');
+  assert.equal(api.extractSentComment(raw, second), '');
+  const plan = planFor(raw, [first, second]);
+  assert.equal(plan.quoted, true);
+  const blocks = quoteSegments(plan);
+  assert.deepEqual(blocks.map(block => block.id), ['4-1', '4-2']);
+  assert.deepEqual(blocks.map(block => block.origin),
+                   ['!4-1! “Alpha”', '!4-2!\n\n$$\nx^2\n$$']);
+  assert.deepEqual(blocks.map(block => block.comment), ['', '']);
+});
+
 test('planUserRich keeps prose before and after a quote block', () => {
   const item = questionItem('4-1', 'Alpha');
   const raw = 'BEFORE  \n ' + api.annotationRowText(item) + 'CMT  \nAFTER';
@@ -747,62 +949,32 @@ test('planUserRich handles a second reference without a comment', () => {
 
 // Unknown reference tokens are not resolved rows, but they are still literal
 // message text: the scanner must advance separately from the output boundary,
-// or everything before the unknown token is swallowed once a later known row
-// renders. Regression for the confirmed v0.17.3 field bug.
-test('planUserRich keeps text and an unknown token before a known row', () => {
-  const item = questionItem('4-1', 'Alpha');
-  const raw = 'PREFIX  \n !9-9! ' + api.annotationRowText(item) + 'CMT';
-  const plan = planFor(raw, [item]);
-  assert.equal(plan.quoted, true);
-  assert.deepEqual(plan.segments.map(segment => segment.kind), ['text', 'quote']);
-  assert.equal(plan.segments[0].text, 'PREFIX  \n !9-9! ');
-  assert.equal(quoteSegments(plan)[0].comment, 'CMT');
-});
-
-test('planUserRich keeps several unknown tokens before a known row', () => {
-  const item = questionItem('4-1', 'Alpha');
-  const raw = 'PREFIX !8-8! !9-9! ' + api.annotationRowText(item) + 'CMT';
-  const plan = planFor(raw, [item]);
-  assert.equal(plan.segments[0].kind, 'text');
-  assert.equal(plan.segments[0].text, 'PREFIX !8-8! !9-9! ');
-  assert.equal(quoteSegments(plan).length, 1);
-});
-
-test('planUserRich keeps an unknown token glued to a known row', () => {
-  const item = questionItem('4-1', 'Alpha');
-  const raw = 'HEAD !9-9!' + api.annotationRowText(item) + 'CMT';
-  const plan = planFor(raw, [item]);
-  assert.deepEqual(plan.segments.map(segment => segment.kind), ['text', 'quote']);
-  assert.equal(plan.segments[0].text, 'HEAD !9-9!');
-});
-
-test('planUserRich keeps an unknown token between two known rows', () => {
+// or everything around an unknown token is swallowed. One table covers the
+// before/glued/between/after and repeated-row positions of that invariant.
+test('planUserRich keeps the scanner in step with unknown reference tokens', () => {
   const item = questionItem('4-1', 'Alpha');
   const row = api.annotationRowText(item);
-  const plan = planFor('A ' + row + 'C1 中间 !9-9! ' + row + 'C2', [item]);
-  assert.deepEqual(plan.segments.map(segment => segment.kind),
-                   ['text', 'quote', 'text', 'quote']);
-  assert.equal(plan.segments[0].text, 'A ');
-  assert.equal(plan.segments[2].text, ' !9-9! ');
-  assert.deepEqual(quoteSegments(plan).map(block => block.comment), ['C1 中间', 'C2']);
-});
-
-test('planUserRich keeps an unknown token after a known row as tail text', () => {
-  const item = questionItem('4-1', 'Alpha');
-  const row = api.annotationRowText(item);
-  const plan = planFor(row + 'CMT TAIL !9-9! END', [item]);
-  assert.deepEqual(plan.segments.map(segment => segment.kind), ['quote', 'text']);
-  assert.equal(quoteSegments(plan)[0].comment, 'CMT TAIL');
-  assert.equal(plan.segments[1].text, ' !9-9! END');
-});
-
-test('planUserRich keeps unknown tokens across repeated known rows', () => {
-  const item = questionItem('4-1', 'Alpha');
-  const row = api.annotationRowText(item);
-  const plan = planFor(row + 'C1 !9-9! ' + row + 'C2', [item]);
-  assert.deepEqual(plan.segments.map(segment => segment.kind),
-                   ['quote', 'text', 'quote']);
-  assert.equal(plan.segments[1].text, ' !9-9! ');
+  const cases = [
+    {raw: 'PREFIX  \n !9-9! ' + row + 'CMT', at: 0, text: 'PREFIX  \n !9-9! ',
+     comments: ['CMT']},
+    {raw: 'PREFIX !8-8! !9-9! ' + row + 'CMT', at: 0,
+     text: 'PREFIX !8-8! !9-9! ', comments: ['CMT']},
+    {raw: 'HEAD !9-9!' + row + 'CMT', at: 0, text: 'HEAD !9-9!',
+     comments: ['CMT']},
+    {raw: 'A ' + row + 'C1 中间 !9-9! ' + row + 'C2', at: 2, text: ' !9-9! ',
+     comments: ['C1 中间', 'C2']},
+    {raw: row + 'CMT TAIL !9-9! END', at: 1, text: ' !9-9! END',
+     comments: ['CMT TAIL']},
+    {raw: row + 'C1 !9-9! ' + row + 'C2', at: 1, text: ' !9-9! ',
+     comments: ['C1', 'C2']}
+  ];
+  for (const entry of cases) {
+    const plan = planFor(entry.raw, [item]);
+    assert.deepEqual(quoteSegments(plan).map(block => block.comment),
+                     entry.comments, entry.raw);
+    assert.equal(plan.segments[entry.at].kind, 'text', entry.raw);
+    assert.equal(plan.segments[entry.at].text, entry.text, entry.raw);
+  }
 });
 
 // The host bubble can own native controls; the Markdown sibling must skip such
@@ -837,14 +1009,6 @@ test('planUserRich does not let a wrong quote swallow a later same-id row', () =
   assert.deepEqual(plan.segments.map(segment => segment.kind), ['text', 'quote']);
   assert.equal(plan.segments[0].text, 'PRE !2-1! “Beta”\n');
   assert.equal(quoteSegments(plan)[0].origin, '!2-1! “Alpha”');
-});
-
-test('planUserRich still accepts a whitespace-normalised adjacent row', () => {
-  const item = questionItem('4-1', 'alpha beta gamma');
-  const plan = planFor(' !4-1! “alpha   beta\ngamma”\nCMT', [item]);
-  assert.equal(plan.quoted, true);
-  assert.equal(quoteSegments(plan)[0].origin, '!4-1! “alpha beta gamma”');
-  assert.equal(quoteSegments(plan)[0].comment, 'CMT');
 });
 
 test('planUserRich still accepts a loose multi-line row with a history marker', () => {

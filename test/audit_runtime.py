@@ -1,7 +1,7 @@
 """Workspace-only runtime paths and Firefox setup for the dsh-annotate audit.
 
-Everything mutable lives under .screenshots/audit-runtime/; no production
-~/.dsh or user Firefox profile is read or written.  Targets: ``fixture`` (the
+Everything mutable lives under .screenshots/real-host-20261117/runtime/; no
+production ~/.dsh or user Firefox profile is read or written.  Targets: ``fixture`` (the
 synthetic static fixture) and ``host`` (the isolated real dsh web host started
 by test/audit_host.py).
 """
@@ -14,15 +14,21 @@ from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-RUNTIME = REPO / '.screenshots' / 'audit-runtime'
+# The real-host audit uses its own runtime root; an explicit AUDIT_RUNTIME can
+# still point a one-off run at another workspace directory.
+RUNTIME = Path(
+    os.environ.get('AUDIT_RUNTIME', str(REPO / '.screenshots' / 'real-host-20261117' / 'runtime'))
+).resolve()
 HOME = RUNTIME / 'home'
 TMP = RUNTIME / 'tmp'
 CACHE = RUNTIME / 'cache'
 SELENIUM_CACHE = RUNTIME / 'selenium-cache'
 DSH_HOME = RUNTIME / 'dsh-home'
+AGENTS_HOME = RUNTIME / 'agents-home'
+WORKSPACE = RUNTIME / 'workspace'
 LOGS = RUNTIME / 'logs'
 EVIDENCE = RUNTIME / 'evidence'
-AUDIT_EVIDENCE = REPO / '.screenshots' / 'audit-20261105'
+AUDIT_EVIDENCE = REPO / '.screenshots' / 'real-host-20261117' / 'evidence'
 FIXTURE_PORT = int(os.environ.get('FIXTURE_PORT', '38173'))
 FIXTURE_URL = f'http://127.0.0.1:{FIXTURE_PORT}/fixture/app.html'
 HOST_PORT = int(os.environ.get('AUDIT_HOST_PORT', '38380'))
@@ -33,7 +39,8 @@ FIREFOX = '/usr/lib/firefox/firefox'
 
 
 def _mkdirs() -> None:
-    for path in (RUNTIME, HOME, TMP, CACHE, SELENIUM_CACHE, DSH_HOME, LOGS, EVIDENCE):
+    for path in (RUNTIME, HOME, TMP, CACHE, SELENIUM_CACHE, DSH_HOME, AGENTS_HOME,
+                WORKSPACE, LOGS, EVIDENCE):
         path.mkdir(parents=True, exist_ok=True)
 
 
