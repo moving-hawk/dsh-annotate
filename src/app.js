@@ -574,15 +574,26 @@ function createApp(ctx) {
   }
 
   // The Markdown containers are React-owned: a just-committed tree has no
-  // reference spans until one more pass. Cheap enough to run once per frame for
-  // the (rare) tick that mounted a bubble.
+  // reference spans until one more pass. Try a microtask right after React's
+  // commit before paint, and keep the frame pass as the fallback.
+  var richMicrotaskQueued = false;
+  function decorateRichRoots() {
+    if (state.disposed) return;
+    var roots = host.queryAll('[data-dsh-anno-rich]');
+    for (var i = 0; i < roots.length; i++) {
+      try { decorateUserRichTags(roots[i], store, getFormula); } catch (_) {}
+    }
+  }
+
   function scheduleRichDecorate() {
-    lifetime.frame('richDecorate', function() {
-      var roots = host.queryAll('[data-dsh-anno-rich]');
-      for (var i = 0; i < roots.length; i++) {
-        try { decorateUserRichTags(roots[i], store, getFormula); } catch (_) {}
-      }
-    });
+    if (!richMicrotaskQueued && typeof Promise === 'function') {
+      richMicrotaskQueued = true;
+      Promise.resolve().then(function() {
+        richMicrotaskQueued = false;
+        decorateRichRoots();
+      });
+    }
+    lifetime.frame('richDecorate', decorateRichRoots);
   }
 
   function scheduleDecorate() { lifetime.later(decorateAll, 120, 'decorate'); }

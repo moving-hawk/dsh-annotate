@@ -1332,3 +1332,189 @@ test('flashTargetOf: narrows user and steering rows to their visible bubble only
   assert.equal(decisionApi.flashTargetOf(nativeBubble), nativeBubble);
   assert.equal(decisionApi.flashTargetOf(null), null);
 });
+
+test('session onMutations: immediately calls decorateUserRows for new user rows without waiting 120ms', () => {
+  const core = coreHarness();
+  let observerCallback = null;
+  class CapturingObserver {
+    constructor(cb) { observerCallback = cb; }
+    observe() {}
+    disconnect() {}
+  }
+  const makeNode = (tag, attrs = {}, className = '') => {
+    const el = new El(tag);
+    el.className = className;
+    el.classList = {contains: name => el.className.split(/\s+/).filter(Boolean).includes(name)};
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+  const root = makeNode('div', {'data-conversation-session': 's1'});
+  const calls = [];
+  const host = {
+    currentSessionId: () => 's1',
+    currentSessionRoot: () => root,
+    sessionService: () => null,
+    lastTurn: () => 1,
+    subscribeInput: () => () => {},
+    parentSessionOf: () => '',
+    isComposerTarget: () => false,
+    inSession: el => !!el && (el === root || root.contains(el)),
+    query: () => null,
+    queryAll: () => [],
+    chatSnapshot: () => null,
+    pendingSubmissionTexts: () => []
+  };
+  const lifetime = {
+    add: fn => fn,
+    observe(target, cb, opts) { new CapturingObserver(cb).observe(target, opts); },
+    interval() {},
+    later() {},
+    cancel() {},
+    has: () => false,
+    resetSession() {}
+  };
+  const actions = {
+    resetSessionUI() {},
+    decorateAll() { calls.push('decorateAll'); },
+    decorateUserRows() { calls.push('decorateUserRows'); },
+    maintainAssistantRows() {},
+    scheduleDecorate() { calls.push('scheduleDecorate'); },
+    positionToast() {},
+    scheduleChipDock() {},
+    scheduleChipScan() {},
+    movePendingTo() { return false; },
+    onBackfill() {}
+  };
+  const api = new Function('localStorage', 'document',
+      coreSource + '\n' + composerSource + '\n' + sessionSource +
+      '\nreturn {createSessionFlow, createStore};')(core.localStorage, {body: root});
+  const store = api.createStore();
+  store.load('s1');
+  const flow = api.createSessionFlow(host, lifetime, store, {sessionId: null, disposed: false}, actions);
+  flow.start();
+  calls.length = 0;
+
+  // 1) Direct [data-chat-flow-kind="user"] added -> synchronous decorateUserRows().
+  const userRow = makeNode('div', {'data-chat-flow-kind': 'user'});
+  root.appendChild(userRow);
+  observerCallback([{type: 'childList', target: root, addedNodes: [userRow], removedNodes: []}]);
+  assert.deepEqual(calls, ['decorateUserRows', 'scheduleDecorate']);
+  calls.length = 0;
+
+  // 2) Wrapper containing a steering row -> synchronous decorateUserRows().
+  const wrapper = makeNode('div');
+  const steerRow = makeNode('div', {'data-chat-flow-kind': 'steering'});
+  wrapper.appendChild(steerRow);
+  root.appendChild(wrapper);
+  observerCallback([{type: 'childList', target: root, addedNodes: [wrapper], removedNodes: []}]);
+  assert.deepEqual(calls, ['decorateUserRows', 'scheduleDecorate']);
+  calls.length = 0;
+
+  // 3) Mutation target inside a user row -> synchronous decorateUserRows().
+  const hostBubble = makeNode('div', {'data-message-bubble': ''});
+  userRow.appendChild(hostBubble);
+  observerCallback([{type: 'characterData', target: hostBubble, addedNodes: [], removedNodes: []}]);
+  assert.deepEqual(calls, ['decorateUserRows', 'scheduleDecorate']);
+  calls.length = 0;
+
+  // 4) Mutations inside our own [data-dsh-anno-rich] or .dshAnnoOwn -> ignored for decorateUserRows().
+  const richBox = makeNode('div', {'data-dsh-anno-rich': ''});
+  const ownSpan = makeNode('span', {}, 'dshAnnoOwn');
+  userRow.appendChild(richBox);
+  userRow.appendChild(ownSpan);
+  observerCallback([
+    {type: 'childList', target: richBox, addedNodes: [makeNode('p')], removedNodes: []},
+    {type: 'characterData', target: ownSpan, addedNodes: [], removedNodes: []}
+  ]);
+  assert.deepEqual(calls, []);
+
+  // 5) Session switch (changed) in the same batch -> bindSession handles it, no premature decorateUserRows().
+  const nextRoot = makeNode('div', {'data-conversation-session': 's2'});
+  const nextUser = makeNode('div', {'data-chat-flow-kind': 'user'});
+  nextRoot.appendChild(nextUser);
+  observerCallback([{type: 'childList', target: root, addedNodes: [nextUser, nextRoot], removedNodes: []}]);
+  assert.equal(calls.includes('decorateUserRows'), false);
+});
+
+test('scheduleComposerUxScan: runs composer.scan synchronously before schedule and stays compatible with schedule-only stubs', () => {
+  const {scheduleComposerUxScan} = new Function(coreSource + '\nreturn {scheduleComposerUxScan};')();
+  const order = [];
+  scheduleComposerUxScan({
+    scan() { order.push('scan'); },
+    schedule() { order.push('schedule'); }
+  });
+  assert.deepEqual(order, ['scan', 'schedule']);
+
+  order.length = 0;
+  scheduleComposerUxScan({
+    scan() { order.push('scan'); },
+    scheduleChipScan() { order.push('scheduleChipScan'); }
+  });
+  assert.deepEqual(order, ['scan', 'scheduleChipScan']);
+
+  order.length = 0;
+  scheduleComposerUxScan({
+    schedule() { order.push('schedule-only'); }
+  });
+  assert.deepEqual(order, ['schedule-only']);
+
+  assert.doesNotThrow(() => scheduleComposerUxScan(null));
+});
+
+test('composer scan: schedules chipStrip frame and immediate chipDock(0) when tokens are applied', () => {
+  const core = coreHarness();
+  const store = core.api.createStore();
+  store.load('synthetic');
+  store.add(pendingQuestion('2-1', 2, 1, 10));
+  let snapshot = {draft: '!2-1!', draftRev: 1, phase: 'idle', occurrences: []};
+  const shell = {
+    state: {getSnapshot: () => snapshot},
+    insertText: () => true,
+    insertReference(ref, span) {
+      snapshot = {
+        ...snapshot,
+        draft: '!2-1!',
+        draftRev: snapshot.draftRev + 1,
+        occurrences: [{source: 'annotate', ref: ref.ref, occurrenceId: 'o1', offset: span.start, length: 5}]
+      };
+      return true;
+    }
+  };
+  const frames = new Map();
+  const events = [];
+  const lifetime = {
+    later() {},
+    frame(key, fn) { frames.set(key, fn); events.push(['frame', key]); },
+    cancel() {},
+    has: () => false,
+    add: () => () => {}
+  };
+  const actions = {
+    detectSent() {},
+    anchorRectOf: () => null,
+    toast() {},
+    onDeleted() {},
+    stripTitles() { events.push(['stripTitles']); },
+    scheduleChipDock(delay) { events.push(['chipDock', delay]); },
+    jumpTo() {}
+  };
+  const composerApi = new Function(
+      'isNote', 'isQuestion', 'annotationRowText', 'isFormulaId',
+      composerSource + '\nreturn {createComposer};')(
+      core.api.isNote, core.api.isQuestion, core.api.annotationRowText, core.api.isFormulaId);
+  const composer = composerApi.createComposer({
+    shellOf: () => shell,
+    readSnapshot: () => snapshot,
+    draftProjection: () => snapshot.occurrences.slice(),
+    insertText: () => true
+  }, lifetime, store, actions);
+
+  composer.scan();
+  assert.deepEqual(events, [['stripTitles'], ['frame', 'chipStrip'], ['chipDock', 0]]);
+  assert.equal(typeof frames.get('chipStrip'), 'function');
+
+  events.length = 0;
+  frames.clear();
+  composer.scan();
+  assert.deepEqual(events, [['stripTitles'], ['chipDock', 60]]);
+});

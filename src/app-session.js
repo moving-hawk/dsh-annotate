@@ -430,11 +430,21 @@ function createSessionFlow(host, lifetime, store, state, actions) {
 
   function onMutations(mutations) {
     if (state.disposed) return;
-    var transcript = false, composer = false, changed = false, official = false;
-    function scanNodeList(list, target) {
+    var transcript = false, composer = false, changed = false, official = false, userRow = false;
+    function hasUserRowNode(node) {
+      if (!node || node.nodeType !== 1) return false;
+      if (typeof node.matches === 'function' && node.matches(USER_ROW_SELECTOR)) return true;
+      return typeof node.querySelector === 'function' && !!node.querySelector(USER_ROW_SELECTOR);
+    }
+    function targetInUserRow(el) {
+      return !!(el && typeof el.closest === 'function' &&
+          el.closest(USER_ROW_SELECTOR) &&
+          !el.closest('[data-dsh-anno-rich],[data-dsh-annotate],.' + OWN_CLASS));
+    }
+    function scanNodeList(list, listTarget, checkUserRow) {
       if (!list || !list.length) return;
       for (var n = 0; n < list.length; n++) {
-        if (changed && official && transcript) break;
+        if (official && transcript && (changed || !checkUserRow || userRow)) break;
         var node = list[n];
         if (!changed && node.nodeType === 1 && (node.hasAttribute('data-conversation-session') ||
             node.querySelector('[data-conversation-session]'))) changed = true;
@@ -442,27 +452,32 @@ function createSessionFlow(host, lifetime, store, state, actions) {
             node.classList.contains(OWN_CLASS) || node.classList.contains('dshAnnoMark') ||
             node.classList.contains('dshAnnoTag'))) continue;
         if (!official && isOfficialRailNode(node)) official = true;
-        if (!transcript && host.inSession(target)) transcript = true;
+        if (checkUserRow && !changed && !userRow && hasUserRowNode(node)) userRow = true;
+        if (!transcript && host.inSession(listTarget)) transcript = true;
       }
     }
     for (var i = 0; i < mutations.length; i++) {
-      if (changed && official && transcript && composer) break;
+      if (official && transcript && composer && (changed || userRow)) break;
       var mutation = mutations[i];
       var target = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
       if (mutation.attributeName === 'data-conversation-session') changed = true;
       if (target && target.closest('[data-dsh-anno-rich],[data-dsh-annotate]')) continue;
       if (host.isComposerTarget(target)) { composer = true; continue; }
+      if (!changed && !userRow && targetInUserRow(target)) userRow = true;
       if (mutation.type === 'attributes' || mutation.type === 'characterData') {
         if (!transcript && host.inSession(target) && !target.closest('.' + OWN_CLASS)) transcript = true;
         continue;
       }
-      scanNodeList(mutation.addedNodes, target);
-      if (!(changed && official && transcript)) scanNodeList(mutation.removedNodes, target);
+      scanNodeList(mutation.addedNodes, target, true);
+      if (!(official && transcript && changed)) scanNodeList(mutation.removedNodes, target, false);
     }
     if (changed) bindSession(false, true);
     // The official rail mounting (or its virtualized marks re-rendering) after a
     // rebind: debounce into a single sync after React finishes painting.
     if (official) scheduleOutlineSync();
+    // Hide the host's plain-text user bubble and mount the Markdown container
+    // inside the mutation microtask before the browser paints its first frame.
+    if (userRow && !changed && typeof actions.decorateUserRows === 'function') actions.decorateUserRows();
     if (transcript) actions.scheduleDecorate();
     if (composer || changed) {
       actions.scheduleChipScan();

@@ -413,6 +413,7 @@ function createComposer(host, lifetime, store, actions) {
     var shell = currentShell(), snapshot = host.readSnapshot(shell);
     if (!snapshot || isFrozenPhase(snapshot.phase)) return;
     lifetime.cancel('chipScan');
+    var inserted = false;
     for (var pass = 0; pass < CHIP_BUDGET; pass++) {
       var key = snapshotKey(snapshot);
       var failures = scanBlock && sameKey(scanBlock.key, key) ? scanBlock.failures : 0;
@@ -440,6 +441,7 @@ function createComposer(host, lifetime, store, actions) {
         }
       }
       if (!special && !token) { scanBlock = null; break; }
+      if (applied) inserted = true;
       var next = host.readSnapshot(shell);
       if (!next || isFrozenPhase(next.phase)) break;
       if (!applied || (snapshot.draftRev === next.draftRev && snapshot.draft === next.draft)) {
@@ -453,10 +455,12 @@ function createComposer(host, lifetime, store, actions) {
     // Only a pass that consumed its full edit budget may continue for leftovers.
     if (pass === CHIP_BUDGET) scheduleChipScan();
     actions.stripTitles();
-    actions.scheduleChipDock(60);
+    if (inserted && typeof lifetime.frame === 'function')
+      lifetime.frame('chipStrip', actions.stripTitles);
+    actions.scheduleChipDock(inserted ? 0 : 60);
   }
 
-  function scheduleChipScan() { lifetime.later(scanChips, 25, 'chipScan'); }
+  function scheduleChipScan() { lifetime.later(scanChips, 16, 'chipScan'); }
 
   function onComposerInput(event) {
     if (event && !event.isComposing && host.isComposerTarget(event.target)) {

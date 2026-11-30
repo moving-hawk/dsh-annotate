@@ -577,8 +577,11 @@ function composerDraftScopes(draft, itemFor, units) {
   });
 }
 
-// app-composer currently exposes `schedule`; accept the descriptive name too.
+// Run `scan` synchronously so inserted tokens become chips inside the event
+// stack when Lexical commits immediately, then keep `schedule` for async commits.
 function scheduleComposerUxScan(composer) {
+  if (!composer) return;
+  if (typeof composer.scan === 'function') composer.scan();
   var schedule = composer.scheduleChipScan || composer.schedule;
   if (typeof schedule === 'function') schedule.call(composer);
 }
