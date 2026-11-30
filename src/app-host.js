@@ -313,6 +313,17 @@ function createAnnotationHost(ctx, state, lifetime) {
     ctx.effect(function() { return lifetime.add(register()); }, label);
   }
 
+  function registerPluginSettings(component) {
+    if (!ctx.slots) return false;
+    var slot = 'plugins.bundle.config';
+    effect(function() {
+      return ctx.slots.inject(slot, function() {
+        return ctx.slots.register({name: slot, key: 'dsh-annotate'}, component);
+      });
+    }, 'dsh-annotate: plugin settings page');
+    return true;
+  }
+
   function registerHistory(tab, component) {
     if (!ctx.sidebarRightTabs || !ctx.sidebarRight || !ctx.slots) return;
     effect(function() { return ctx.sidebarRightTabs.register(tab); }, 'dsh-annotate: history tab type');
@@ -386,6 +397,7 @@ function createAnnotationHost(ctx, state, lifetime) {
     readSnapshot: readSnapshot, draftProjection: draftProjection, insertText: insertText,
     sessionService: function() { return ctx.sessions; }, parentSessionOf: parentSessionOf,
     sidebar: function() { return ctx.sidebarRight; }, registerSelection: registerSelection,
-    registerHistory: registerHistory, registerShortcut: registerShortcut,
+    registerHistory: registerHistory, registerPluginSettings: registerPluginSettings,
+    registerShortcut: registerShortcut,
     registerSource: registerSource, registerInputDock: registerInputDock, subscribeInput: subscribeInput};
 }

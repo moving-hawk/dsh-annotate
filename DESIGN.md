@@ -4,7 +4,7 @@
 
 ## 1. 边界与模块
 
-零外部构建依赖。[构建脚本](<scripts/build.mjs>) 按固定顺序直接拼接 `src/*.js` 源码（`core` → `styles` → `selection` → `decorations` → `reader` → `rich` → `userrich` → `app-lifetime` → `app-host` → `app-composer` → `app-session` → `app-chip-dock` → `app-overlays` → `app-history` → `app-staging` → `app-picker` → `app-outline` → `app` → `client`），输出与原模块 loader 兼容的 [浏览器 bundle](<lib/client.js>)。`--check` 比较生成结果，防止源码与产物漂移。
+零外部构建依赖。[构建脚本](<scripts/build.mjs>) 按固定顺序直接拼接 `src/*.js` 源码（`core` → `styles` → `selection` → `decorations` → `reader` → `rich` → `userrich` → `app-lifetime` → `app-host` → `app-composer` → `app-session` → `app-chip-dock` → `app-overlays` → `app-history` → `app-staging` → `app-picker` → `app-outline` → `app-settings` → `app` → `client`），输出与原模块 loader 兼容的 [浏览器 bundle](<lib/client.js>)。`--check` 比较生成结果，防止源码与产物漂移。
 
 | 模块 | 职责 |
 |---|---|
@@ -25,6 +25,7 @@
 | [app-staging](<src/app-staging.js>) | 原生 `conversation.input.dock` 待引用托盘（`dsh-annotate.staging`）、已引用标记、去重批量插入与草稿作用域实时微预览 |
 | [app-picker](<src/app-picker.js>) | 输入框 `!` 触发式内联补全（`detectBangTrigger` / `filterPickerCandidates`）、公式候选、body 浮层、IME 避让与修订安全替换 |
 | [app-outline](<src/app-outline.js>) | 左侧极简悬浮导航轨（刻度轨与三色批注点、展开态增强大纲树、过滤/图钉与官方 `TurnNavigator` 可逆隐藏开关） |
+| [app-settings](<src/app-settings.js>) | 原生插件设置页（挂载至 `plugins.bundle.config` slot，分组展示 9 项用户可调参数与一键恢复默认） |
 | [app](<src/app.js>) | 组合根，串联选择交互 surface、正文装饰/导航、公式跳转与折叠展开、双击歧义判定与生命周期启停 |
 | [client](<src/client.js>) | loader 导出、`apply(ctx)` 挂载/异常回滚与 `dispose` 接线、`__internals` 暴露 |
 
@@ -67,7 +68,7 @@
 - `counters` 键为 `Q<turn>` / `N<turn>`，保存当前分配基准；`add`、创建时的 `nextTag` 都取现有最大 `c` 与计数器的较大值。
 - 重排后计数器被下调为**该轮实际最大 c**（无记录则删除），因此下一次分配重新连续，不会为已删除编号留洞。
 - 每次 load 或持久化变更都递增 `rev`；装饰器用它区分「真实变更」与自己的重绘。
-- 其他键：reader 窗口位置 `dsh-annotate/v2/reader-positions`，fork 切点 `dsh-annotate/v1/fork-cuts`，官方轮次预览隐藏开关 `dsh-annotate/v1/hide-official-outline`，悬停上下文长度偏好 `dsh-annotate/v1/hover-context-limit`（范围 `40..600`，预设 `80 / 180 / 360`，默认 `180`）。
+- 其他键：reader 窗口位置 `dsh-annotate/v2/reader-positions`，fork 切点 `dsh-annotate/v1/fork-cuts`，官方轮次预览隐藏开关 `dsh-annotate/v1/hide-official-outline`，统一插件设置 `dsh-annotate/v1/settings`（9 项面向用户的可调参数：`hoverDelayMs`、`hoverContextLimit`、`enableFormulaHover`、`outlineCollapseThreshold`、`enableOutlineHover`、`outlineResponseLimit`、`pickerFormulaLimit`、`readerMaxWidth`、`readerMaxHeightVh`；其中 `hoverContextLimit` 与旧键 `dsh-annotate/v1/hover-context-limit` 双向兼容同步）。
 
 ## 3. store 契约
 
@@ -171,7 +172,8 @@
   - **一键复制编号**（`[data-dsh-anno-copy-tag]`）：仅写入剪贴板（Clipboard API 失败时降级 `textarea + execCommand('copy')`）并弹出 toast，**绝不修改输入框草稿或抢占焦点**。
   - **显式读原文按钮**（`[data-dsh-anno-read-source]`）：与右键条目等效，用于打开/切换侧栏并排 Reader。
   - **本地只读搜索**（`[data-dsh-anno-search]`、`filterHistoryItems`）：按编号（忽略 `!`、大小写不敏感）、精确轮次、原文 `quote`/`exact` 或笔记正文过滤；空查询保持原排序、分组与折叠状态，支持 `Esc` 与清除按钮（`[data-dsh-anno-search-clear]`）清空，切换会话时自动重置。
-  - **悬停上下文长度偏好**（`.dshAnnoSbPref`）：位于侧栏头部下方，提供 `80` / `180` / `360` 三档紧凑切换按钮（`data-dsh-anno-hover-limit`、`aria-pressed`），经 `writeHoverContextLimit` 持久化至 `dsh-annotate/v1/hover-context-limit`（默认 `180`），即时影响公式与 Navigator 批注悬停预览的上下文裁剪长度。
+  - **悬停上下文长度偏好**（`.dshAnnoSbPref`）：位于侧栏头部下方，提供 `80` / `180` / `360` 三档紧凑切换按钮（`data-dsh-anno-hover-limit`、`aria-pressed`），经 `writeHoverContextLimit` 与统一设置 `dsh-annotate/v1/settings` 及旧键 `dsh-annotate/v1/hover-context-limit` 双向同步（默认 `180`），并订阅 `subscribePluginSettings` 与插件设置页实时联动。
+  - **原生插件设置页**（`src/app-settings.js`、`host.registerPluginSettings`）：通过 `plugins.bundle.config` slot（`key: 'dsh-annotate'`）在「侧栏 → 插件 → `dsh-annotate`」中原生呈现 3 组共 9 项可调参数（悬停预览 / Navigator 导览 / 补全与阅读器）及一键「恢复默认」按钮；无 `ctx.slots` 的精简宿主安全降级不报错。
   - **当前轮次批量微提示**（`.dshAnnoSbHint`）：提示 `!2-1!` / `!all!` / `!2-*!` / `!2-[1-3]!` / `!N1-1!`；存在待发送追问时显示「复制 `!all!`」按钮（`[data-dsh-anno-copy-all]`），同样仅写剪贴板。
 - **笔记同会话内存草稿暂存**（`src/app-overlays.js`）：
   - 新建或编辑笔记时点击编辑器外部，若存在非空且异于初始值的文本，则暂存到组件内 `noteDrafts` Map（按笔记 `id` 或新建锚点 `messageKey:offset:exact` 索引）并提示「已暂存笔记草稿，再次打开可继续」。

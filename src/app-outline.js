@@ -50,6 +50,16 @@ var OUTLINE_OFFICIAL_SKIP =
 
 // ---------------------------- pure helpers ----------------------------
 
+function currentOutlineResponseLimit() {
+  var val = typeof getPluginSetting === 'function' ? getPluginSetting('outlineResponseLimit') : OUTLINE_RESPONSE_LIMIT;
+  return typeof val === 'number' && val > 0 ? val : OUTLINE_RESPONSE_LIMIT;
+}
+
+function currentOutlineCollapseThreshold() {
+  var val = typeof getPluginSetting === 'function' ? getPluginSetting('outlineCollapseThreshold') : OUTLINE_COLLAPSE_THRESHOLD;
+  return typeof val === 'number' && val > 0 ? val : OUTLINE_COLLAPSE_THRESHOLD;
+}
+
 // Extract bounded assistant prose from one rendered block while skipping
 // reasoning disclosures, process/tool chrome, hidden subtrees, and plugin tags.
 function outlineResponseText(block, limit) {
@@ -58,7 +68,7 @@ function outlineResponseText(block, limit) {
       block.getAttribute('data-chat-group-part') === 'reasoning') return '';
   if (typeof block.matches === 'function' &&
       block.matches('[data-turn-process-hidden],[hidden]')) return '';
-  var cap = typeof limit === 'number' && limit > 0 ? limit : OUTLINE_RESPONSE_LIMIT;
+  var cap = typeof limit === 'number' && limit > 0 ? limit : currentOutlineResponseLimit();
   var budget = cap * 3;
   var out = '';
   function walk(node) {
@@ -234,12 +244,13 @@ function outlineSeqOf(turn) {
 // prompt so `mergeOutlineTurns` can still fold automation turns into the
 // preceding human turn by text.
 function outlineUnloadedTurn(entry) {
-  var prompt = truncate(normalizeText(entry.prompt || ''), OUTLINE_RESPONSE_LIMIT);
+  var responseLimit = currentOutlineResponseLimit();
+  var prompt = truncate(normalizeText(entry.prompt || ''), responseLimit);
   return {
     turn: entry.turn,
     seq: entry.seq,
     promptPreview: prompt,
-    responsePreview: truncate(normalizeText(entry.response || ''), OUTLINE_RESPONSE_LIMIT),
+    responsePreview: truncate(normalizeText(entry.response || ''), responseLimit),
     headings: [],
     humanInputs: [],
     messageKeys: [],
@@ -278,10 +289,11 @@ function mergeTurnSources(loadedTurns, outlineEntries) {
       loaded: true,
       seq: entry ? entry.seq : outlineSeqOf(source)
     });
+    var responseLimit = currentOutlineResponseLimit();
     if (!merged.promptPreview && entry && entry.prompt)
-      merged.promptPreview = truncate(normalizeText(entry.prompt), OUTLINE_RESPONSE_LIMIT);
+      merged.promptPreview = truncate(normalizeText(entry.prompt), responseLimit);
     if (!merged.responsePreview && entry && entry.response)
-      merged.responsePreview = truncate(normalizeText(entry.response), OUTLINE_RESPONSE_LIMIT);
+      merged.responsePreview = truncate(normalizeText(entry.response), responseLimit);
     out.push(merged);
   }
   for (i = 0; i < entries.length; i++) {
@@ -1529,7 +1541,7 @@ function createOutlineRail(host, lifetime, store, actions) {
         if (!owner.element) owner.element = flowNode;
         if (owner.topRatio == null) owner.topRatio = contentRatio(flowNode, scroller);
         noteMessageKey(owner, flowNode.getAttribute('data-chat-node-key') || '');
-        var replyPreview = outlineResponseText(flowNode, OUTLINE_RESPONSE_LIMIT);
+        var replyPreview = outlineResponseText(flowNode);
         if (replyPreview) owner.responsePreview = replyPreview;
         var headings = flowNode.querySelectorAll('h1,h2,h3');
         for (var j = 0; j < headings.length; j++) {
@@ -1589,7 +1601,7 @@ function createOutlineRail(host, lifetime, store, actions) {
         var inputSeq = node.humanInputs.length + 1;
         node.humanInputs.push({
           id: (rowKey || ('t' + turnNo)) + ':u:' + inputSeq,
-          text: truncate(preview, OUTLINE_RESPONSE_LIMIT),
+          text: truncate(preview, currentOutlineResponseLimit()),
           kind: flowKind === 'steering' ? 'steering' : 'user',
           messageKey: rowKey,
           element: flowNode,
@@ -1679,7 +1691,7 @@ function createOutlineRail(host, lifetime, store, actions) {
     var group = makeElement('div', 'dshAnnoOutlineItems');
     var list = makeElement('div', 'dshAnnoOutlinePills');
     items.forEach(function(item) { list.appendChild(makePill(item)); });
-    if (items.length >= OUTLINE_COLLAPSE_THRESHOLD) {
+    if (items.length >= currentOutlineCollapseThreshold()) {
       var counts = outlineEmptyCounts();
       items.forEach(function(item) { outlineAddCount(counts, item); });
       var toggle = makeElement('button', 'dshAnnoOutlineDisclosure', {
@@ -2527,6 +2539,10 @@ function createOutlineRail(host, lifetime, store, actions) {
     if (store && typeof store.subscribe === 'function')
       unlisten.push(lifetime.add(store.subscribe(function() {
         scheduleRefresh(120);
+      })));
+    if (typeof subscribePluginSettings === 'function')
+      unlisten.push(lifetime.add(subscribePluginSettings(function() {
+        refresh();
       })));
     refresh();
   }

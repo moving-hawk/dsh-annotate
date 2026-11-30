@@ -88,37 +88,173 @@ var HOVER_CONTEXT_DEFAULT = 180;
 var HOVER_CONTEXT_MIN = 40;
 var HOVER_CONTEXT_MAX = 600;
 
-/** @param {any} [storage] @returns {number} */
-function readHoverContextLimit(storage) {
-  var ref = storage;
-  if (!ref && typeof localStorage !== 'undefined') ref = localStorage;
-  if (!ref || typeof ref.getItem !== 'function') return HOVER_CONTEXT_DEFAULT;
+var PLUGIN_SETTINGS_KEY = 'dsh-annotate/v1/settings';
+var PLUGIN_SETTINGS_SPEC = {
+  hoverDelayMs: {type: 'int', defaultValue: 350, min: 0, max: 1500, step: 50, unit: 'ms'},
+  hoverContextLimit: {type: 'int', defaultValue: 180, min: 40, max: 600, step: 20, unit: '字'},
+  enableFormulaHover: {type: 'bool', defaultValue: true},
+  outlineCollapseThreshold: {type: 'int', defaultValue: 12, min: 1, max: 50, step: 1, unit: '条'},
+  enableOutlineHover: {type: 'bool', defaultValue: true},
+  outlineResponseLimit: {type: 'int', defaultValue: 120, min: 40, max: 400, step: 20, unit: '字'},
+  pickerFormulaLimit: {type: 'int', defaultValue: 20, min: 5, max: 60, step: 5, unit: '条'},
+  readerMaxWidth: {type: 'int', defaultValue: 640, min: 360, max: 1000, step: 20, unit: 'px'},
+  readerMaxHeightVh: {type: 'int', defaultValue: 30, min: 15, max: 70, step: 5, unit: 'vh'}
+};
+var PLUGIN_SETTINGS_DEFAULTS = {
+  hoverDelayMs: 350,
+  hoverContextLimit: 180,
+  enableFormulaHover: true,
+  outlineCollapseThreshold: 12,
+  enableOutlineHover: true,
+  outlineResponseLimit: 120,
+  pickerFormulaLimit: 20,
+  readerMaxWidth: 640,
+  readerMaxHeightVh: 30
+};
+var pluginSettingsListeners = new Set();
+
+function resolveSettingsStorage(storage) {
+  if (storage && typeof storage.getItem === 'function') return storage;
+  if (!storage && typeof localStorage !== 'undefined') return localStorage;
+  return null;
+}
+
+function readLegacyHoverContextLimit(ref) {
+  if (!ref || typeof ref.getItem !== 'function') return null;
   try {
     var raw = ref.getItem(HOVER_CONTEXT_LIMIT_KEY);
-    if (raw == null || raw === '') return HOVER_CONTEXT_DEFAULT;
+    if (raw == null || raw === '') return null;
     var parsed = Number(raw);
     if (Number.isSafeInteger(parsed) && parsed >= HOVER_CONTEXT_MIN && parsed <= HOVER_CONTEXT_MAX)
       return parsed;
   } catch (_) {
   }
-  return HOVER_CONTEXT_DEFAULT;
+  return null;
+}
+
+function notifyPluginSettings(settings) {
+  var snapshot = Object.assign({}, settings);
+  var list = Array.from(pluginSettingsListeners);
+  for (var i = 0; i < list.length; i++) {
+    try {
+      list[i](snapshot);
+    } catch (_) {
+    }
+  }
+}
+
+/** @param {any} raw @returns {Record<string, any>} */
+function normalizePluginSettings(raw) {
+  var out = Object.assign({}, PLUGIN_SETTINGS_DEFAULTS);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  var keys = Object.keys(PLUGIN_SETTINGS_SPEC);
+  for (var i = 0; i < keys.length; i++) {
+    var key = keys[i];
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    var val = raw[key];
+    if (val === undefined) continue;
+    var spec = PLUGIN_SETTINGS_SPEC[key];
+    if (spec.type === 'bool') {
+      if (typeof val === 'boolean') out[key] = val;
+    } else if (spec.type === 'int') {
+      if (typeof val === 'boolean' || val === null || val === '') continue;
+      var parsed = Number(val);
+      if (isFinite(parsed))
+        out[key] = Math.max(spec.min, Math.min(spec.max, Math.round(parsed)));
+    }
+  }
+  return out;
+}
+
+/** @param {any} [storage] @returns {Record<string, any>} */
+function readPluginSettings(storage) {
+  var ref = resolveSettingsStorage(storage);
+  if (!ref) return normalizePluginSettings(null);
+  var parsed = null;
+  try {
+    var raw = ref.getItem(PLUGIN_SETTINGS_KEY);
+    if (raw) {
+      var obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsed = obj;
+    }
+  } catch (_) {
+  }
+  var normalized = normalizePluginSettings(parsed);
+  if (!parsed || !Object.prototype.hasOwnProperty.call(parsed, 'hoverContextLimit')) {
+    var legacy = readLegacyHoverContextLimit(ref);
+    if (legacy !== null) normalized.hoverContextLimit = legacy;
+  }
+  return normalized;
+}
+
+/** @param {string} key @param {any} [storage] @returns {any} */
+function getPluginSetting(key, storage) {
+  var settings = readPluginSettings(storage);
+  return Object.prototype.hasOwnProperty.call(settings, key) ? settings[key] : undefined;
+}
+
+/** @param {Record<string, any>} patch @param {any} [storage] @returns {Record<string, any>} */
+function updatePluginSettings(patch, storage) {
+  var current = readPluginSettings(storage);
+  var merged = Object.assign({}, current);
+  if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+    var keys = Object.keys(patch);
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      if (Object.prototype.hasOwnProperty.call(PLUGIN_SETTINGS_SPEC, key))
+        merged[key] = patch[key];
+    }
+  }
+  var next = normalizePluginSettings(merged);
+  var ref = resolveSettingsStorage(storage);
+  if (ref && typeof ref.setItem === 'function') {
+    try {
+      ref.setItem(PLUGIN_SETTINGS_KEY, JSON.stringify(next));
+      ref.setItem(HOVER_CONTEXT_LIMIT_KEY, String(next.hoverContextLimit));
+    } catch (_) {
+    }
+  }
+  notifyPluginSettings(next);
+  return next;
+}
+
+/** @param {any} [storage] @returns {Record<string, any>} */
+function resetPluginSettings(storage) {
+  var next = normalizePluginSettings(null);
+  var ref = resolveSettingsStorage(storage);
+  if (ref && typeof ref.setItem === 'function') {
+    try {
+      ref.setItem(PLUGIN_SETTINGS_KEY, JSON.stringify(next));
+      ref.setItem(HOVER_CONTEXT_LIMIT_KEY, String(next.hoverContextLimit));
+    } catch (_) {
+    }
+  }
+  notifyPluginSettings(next);
+  return next;
+}
+
+/** @param {(settings: Record<string, any>) => void} listener @returns {() => void} */
+function subscribePluginSettings(listener) {
+  if (typeof listener !== 'function') return function() {};
+  pluginSettingsListeners.add(listener);
+  return function() {
+    pluginSettingsListeners.delete(listener);
+  };
+}
+
+/** @param {any} [storage] @returns {number} */
+function readHoverContextLimit(storage) {
+  return readPluginSettings(storage).hoverContextLimit;
 }
 
 /** @param {number|string} limit @param {any} [storage] @returns {number} */
 function writeHoverContextLimit(limit, storage) {
-  var parsed = Number(limit);
+  var parsed = typeof limit === 'boolean' || limit === null || limit === '' ? NaN : Number(limit);
   var clamped = isFinite(parsed) ?
       Math.max(HOVER_CONTEXT_MIN, Math.min(HOVER_CONTEXT_MAX, Math.round(parsed))) :
       HOVER_CONTEXT_DEFAULT;
-  var ref = storage;
-  if (!ref && typeof localStorage !== 'undefined') ref = localStorage;
-  if (ref && typeof ref.setItem === 'function') {
-    try {
-      ref.setItem(HOVER_CONTEXT_LIMIT_KEY, String(clamped));
-    } catch (_) {
-    }
-  }
-  return clamped;
+  var next = updatePluginSettings({hoverContextLimit: clamped}, storage);
+  return next.hoverContextLimit;
 }
 
 /** @param {string} text @param {number} limit @returns {string} */

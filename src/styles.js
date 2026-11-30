@@ -604,6 +604,93 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
   opacity: .72; font: var(--dsw-font-xxs-12, 12px/1.45 var(--dsw-font-family, system-ui));
   overflow-wrap: anywhere;
 }
+/* Native plugin settings page (plugins.bundle.config slot). */
+.dshAnnoSettings {
+  display: flex; flex-direction: column; gap: 16px; max-width: 680px;
+  font: 13px/1.5 var(--dsw-font-family, system-ui);
+  color: var(--dsw-alias-label-primary, inherit);
+}
+.dshAnnoSettingsHead {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding-bottom: 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #444);
+}
+.dshAnnoSettingsHeadInfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dshAnnoSettingsTitleRow { display: flex; align-items: baseline; gap: 8px; }
+.dshAnnoSettingsTitle { font-size: 14px; font-weight: 600; color: var(--dsw-alias-label-primary, inherit); }
+.dshAnnoSettingsVersion, .dshAnnoSettingsSub {
+  font-size: 12px; color: var(--dsw-alias-label-tertiary, #888);
+}
+.dshAnnoSettingsReset {
+  flex: none; border: 1px solid var(--dsw-alias-border-l2, #555); border-radius: 6px;
+  background: transparent; color: var(--dsw-alias-label-secondary, #aaa);
+  font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer;
+}
+.dshAnnoSettingsReset:hover {
+  background: var(--dsw-alias-interactive-bg-hover, #ffffff12);
+  color: var(--dsw-alias-label-primary, inherit);
+}
+.dshAnnoSettingsGroup { display: flex; flex-direction: column; gap: 8px; }
+.dshAnnoSettingsGroupTitle {
+  margin: 0; font-size: 12px; font-weight: 600;
+  color: var(--dsw-alias-label-secondary, #aaa);
+}
+.dshAnnoSettingsList {
+  display: flex; flex-direction: column;
+  border: 1px solid var(--dsw-alias-border-l1, #444); border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2, transparent);
+}
+.dshAnnoSettingsRow {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 10px 12px;
+}
+.dshAnnoSettingsRow + .dshAnnoSettingsRow {
+  border-top: 1px solid var(--dsw-alias-border-l1, #444);
+}
+.dshAnnoSettingsMeta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dshAnnoSettingsLabel { font-size: 13px; color: var(--dsw-alias-label-primary, inherit); }
+.dshAnnoSettingsDesc { font-size: 12px; color: var(--dsw-alias-label-tertiary, #888); }
+.dshAnnoSettingsCtrl { flex: none; display: inline-flex; align-items: center; gap: 8px; }
+.dshAnnoSettingsNumCtrl { display: inline-flex; align-items: center; gap: 6px; }
+.dshAnnoSettingsPresets { display: inline-flex; align-items: center; gap: 3px; }
+.dshAnnoSettingsPresetBtn {
+  border: 1px solid var(--dsw-alias-border-l2, #555); border-radius: 4px;
+  background: transparent; color: var(--dsw-alias-label-secondary, #aaa);
+  font: inherit; font-size: 11px; line-height: 1.3; padding: 2px 6px; cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.dshAnnoSettingsPresetBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover, #ffffff12);
+  color: var(--dsw-alias-label-primary, inherit);
+}
+.dshAnnoSettingsPresetBtn.is-active {
+  border-color: var(--dshAnnoAccent); color: var(--dshAnnoAccent);
+  background: color-mix(in srgb, var(--dshAnnoAccent) 12%, transparent);
+}
+.dshAnnoSettingsInput {
+  width: 74px; padding: 4px 8px; border-radius: 6px; text-align: right;
+  border: 1px solid var(--dsw-alias-border-l2, #555);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-primary, inherit);
+  font: inherit; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.dshAnnoSettingsInput:focus { outline: none; border-color: var(--dshAnnoAccent); }
+.dshAnnoSettingsUnit {
+  min-width: 18px; font-size: 11px; color: var(--dsw-alias-label-tertiary, #888);
+}
+.dshAnnoSettingsSwitch {
+  position: relative; width: 34px; height: 20px; padding: 0; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l2, #555);
+  background: var(--dsw-alias-interactive-bg-hover, #ffffff18);
+  cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease;
+}
+.dshAnnoSettingsSwitch.is-on {
+  border-color: var(--dshAnnoAccent); background: var(--dshAnnoAccent);
+}
+.dshAnnoSettingsSwitchThumb {
+  position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: #fff; transition: transform 140ms ease;
+}
+.dshAnnoSettingsSwitch.is-on .dshAnnoSettingsSwitchThumb { transform: translateX(14px); }
 @keyframes dshAnnoOutlineEnter {
   from { opacity: 0; transform: translateX(-4px); }
   to { opacity: 1; transform: translateX(0); }
@@ -617,7 +704,9 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
   .dshAnnoOutlineTick::before,
   .dshAnnoOutlineTick.is-busy::before,
   .dshAnnoOutlineCard,
-  .dshAnnoOutline button.dshAnnoOutlineIconBtn { transition: none; animation: none; }
+  .dshAnnoOutline button.dshAnnoOutlineIconBtn,
+  .dshAnnoSettingsSwitch,
+  .dshAnnoSettingsSwitchThumb { transition: none; animation: none; }
   .dshAnnoOutlineBody { scroll-behavior: auto; }
 }
 `;

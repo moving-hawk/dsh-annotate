@@ -417,7 +417,14 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     });
   }
 
+  function hoverDelayMs() {
+    var delay = typeof getPluginSetting === 'function' ? getPluginSetting('hoverDelayMs') : 350;
+    return typeof delay === 'number' && isFinite(delay) && delay >= 0 ? delay : 350;
+  }
+
   function scheduleItemTip(item, element) {
+    if (typeof getPluginSetting === 'function' && getPluginSetting('enableOutlineHover') === false)
+      return false;
     if (!item || !item.id || !element || element.isConnected === false) return false;
     var key = 'outline:' + item.id;
     if (state.tip && state.tipKey === key) {
@@ -427,11 +434,17 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     if (state.outlineTipPending === item.id && lifetime.has('outlineTipShow')) return true;
     lifetime.cancel('outlineTipShow');
     if (state.tip) hideTip();
+    var delay = hoverDelayMs();
+    if (delay === 0) {
+      state.outlineTipPending = '';
+      showItemTip(item, element);
+      return true;
+    }
     state.outlineTipPending = item.id;
     lifetime.later(function() {
       state.outlineTipPending = '';
       showItemTip(item, element);
-    }, 350, 'outlineTipShow');
+    }, delay, 'outlineTipShow');
     return true;
   }
 
@@ -449,6 +462,8 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
   }
 
   function scheduleFormulaTip(target) {
+    if (typeof getPluginSetting === 'function' && getPluginSetting('enableFormulaHover') === false)
+      return false;
     var hit = formulaTargetOf(target);
     if (!hit) return false;
     // A hidden/foreign bubble (or a detached element) must not preview.
@@ -465,11 +480,17 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     if (state.formulaTipPending === entry.id && lifetime.has('formulaTipShow')) return true;
     lifetime.cancel('formulaTipShow');
     if (state.tip) hideTip();
+    var delay = hoverDelayMs();
+    if (delay === 0) {
+      state.formulaTipPending = '';
+      showFormulaTip(entry, hit.element);
+      return true;
+    }
     state.formulaTipPending = entry.id;
     lifetime.later(function() {
       state.formulaTipPending = '';
       showFormulaTip(entry, hit.element);
-    }, 350, 'formulaTipShow');
+    }, delay, 'formulaTipShow');
     return true;
   }
 

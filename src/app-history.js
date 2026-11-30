@@ -113,6 +113,13 @@ function registerAnnotationHistory(host, store, actions) {
     var hoverLimit = hoverLimitState[0];
     var setHoverLimit = hoverLimitState[1];
     React.useEffect(function() {
+      if (typeof subscribePluginSettings !== 'function') return undefined;
+      return subscribePluginSettings(function(next) {
+        if (next && typeof next.hoverContextLimit === 'number')
+          setHoverLimit(next.hoverContextLimit);
+      });
+    }, []);
+    React.useEffect(function() {
       var sessionId = store.sessionId();
       return store.subscribe(function() {
         if (sessionId !== store.sessionId()) {

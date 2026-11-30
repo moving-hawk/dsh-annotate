@@ -91,5 +91,17 @@ exports.__internals = {
   filterHistoryItems: filterHistoryItems,
   historyTagText: historyTagText,
   historyCopyMessage: historyCopyMessage,
-  pickDoubleClickAction: pickDoubleClickAction
+  pickDoubleClickAction: pickDoubleClickAction,
+  PLUGIN_SETTINGS_KEY: PLUGIN_SETTINGS_KEY,
+  PLUGIN_SETTINGS_SPEC: PLUGIN_SETTINGS_SPEC,
+  PLUGIN_SETTINGS_DEFAULTS: PLUGIN_SETTINGS_DEFAULTS,
+  normalizePluginSettings: normalizePluginSettings,
+  readPluginSettings: readPluginSettings,
+  getPluginSetting: getPluginSetting,
+  updatePluginSettings: updatePluginSettings,
+  resetPluginSettings: resetPluginSettings,
+  subscribePluginSettings: subscribePluginSettings,
+  readHoverContextLimit: readHoverContextLimit,
+  writeHoverContextLimit: writeHoverContextLimit,
+  registerAnnotationSettings: registerAnnotationSettings
 };

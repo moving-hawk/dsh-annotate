@@ -960,6 +960,7 @@ function createApp(ctx) {
     document.documentElement.setAttribute('data-dsh-annotate-version', PLUGIN_VERSION);
     registerAnnotationHistory(host, store, {decorateAll: decorateAll, deleteAnno: deleteAnno,
       jumpTo: jumpTo, toggleReader: toggleReader, toast: overlays.toast});
+    registerAnnotationSettings(host);
     registerSelectionInteraction();
     composer.register();
     staging.register();

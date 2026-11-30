@@ -166,19 +166,31 @@ function createAnnotationReader(options) {
     return current.card.getBoundingClientRect();
   }
 
-  function widthLimit(containerRect) {
-    var viewport = Math.max(0, win.innerWidth - 16);
-    if (!containerRect) return Math.min(640, viewport);
-    return Math.min(640, Math.max(0, containerRect.width - 16), viewport);
+  function readerMaxWidthPx() {
+    var val = typeof getPluginSetting === 'function' ? getPluginSetting('readerMaxWidth') : 640;
+    return typeof val === 'number' && val > 0 ? val : 640;
   }
 
-  // Document mode: viewport-bounded, height capped at 30% of the viewport, and
-  // never intersecting the composer. When the requested spot would cover the
-  // input, the card is shrunk into the band directly above it instead.
+  function readerMaxHeightRatio() {
+    var val = typeof getPluginSetting === 'function' ? getPluginSetting('readerMaxHeightVh') : 30;
+    return typeof val === 'number' && val > 0 ? val / 100 : 0.3;
+  }
+
+  function widthLimit(containerRect) {
+    var viewport = Math.max(0, win.innerWidth - 16);
+    var cap = readerMaxWidthPx();
+    if (!containerRect) return Math.min(cap, viewport);
+    return Math.min(cap, Math.max(0, containerRect.width - 16), viewport);
+  }
+
+  // Document mode: viewport-bounded, height capped at configured viewport
+  // fraction (default 30%), and never intersecting the composer. When the
+  // requested spot would cover the input, the card is shrunk into the band
+  // directly above it instead.
   function docLayout(current, left, top) {
     var box = viewportBox();
     var width = widthLimit(null);
-    var maxHeight = Math.min(win.innerHeight * 0.3, Math.max(0, box.bottom - box.top));
+    var maxHeight = Math.min(win.innerHeight * readerMaxHeightRatio(), Math.max(0, box.bottom - box.top));
     var seat = composerSeat();
     var rect = applySize(current, width, maxHeight);
     var height = Math.min(rect.height, Math.max(0, box.bottom - box.top));
@@ -203,7 +215,7 @@ function createAnnotationReader(options) {
   function sidebarLayout(current, containerRect, left, top) {
     var box = panelBox(containerRect);
     var width = widthLimit(containerRect);
-    var maxHeight = Math.min(win.innerHeight * 0.3, Math.max(0, containerRect.height - 16));
+    var maxHeight = Math.min(win.innerHeight * readerMaxHeightRatio(), Math.max(0, containerRect.height - 16));
     var rect = applySize(current, width, maxHeight);
     var height = Math.min(rect.height, Math.max(0, box.bottom - box.top));
     var centered = containerRect.left + (containerRect.width - width) / 2;

@@ -96,12 +96,15 @@ function filterPickerCandidates(items, query, opts) {
         hint: '行间公式'
       });
     }
+    var formulaLimit = typeof getPluginSetting === 'function' ? getPluginSetting('pickerFormulaLimit') : 20;
+    if (!(typeof formulaLimit === 'number' && formulaLimit > 0)) formulaLimit = 20;
     if (prefixOnly) {
       out.sort(compareFormula);
-      if (out.length > 20) return needle === 'f' ? out.slice(-20) : out.slice(0, 20);
+      if (out.length > formulaLimit)
+        return needle === 'f' ? out.slice(-formulaLimit) : out.slice(0, formulaLimit);
       return out;
     }
-    return out.length > 20 ? out.slice(-20) : out;
+    return out.length > formulaLimit ? out.slice(-formulaLimit) : out;
   }
   function candidates(group, kind) {
     return group.filter(function(item) {
