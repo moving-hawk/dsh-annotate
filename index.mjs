@@ -31,29 +31,8 @@ export const name = 'dsh-annotate'
 export const inject = ['systemPrompt']
 
 const SECTION = [
-  'The user can annotate passages of earlier replies. An annotation reference is written as !TURN-INDEX! (for example !2-1!). In a user message each reference is a quoted block followed by the user’s comment:',
-  '',
-  'A single-line quote stays on the reference line:',
-  '',
-  '!2-1! “verbatim quoted text”',
-  'why is this needed?',
-  '',
-  'A quote that spans lines (a display formula, a code fence, or a multi-line passage) is placed as a block after the reference line:',
-  '',
-  '!2-1! （历史批注：!1-1!）',
-  '',
-  '$$',
-  'x^2 + y^2 = z^2',
-  '$$',
-  '',
-  'why is this needed?',
-  '',
-  'The user’s comment always begins on the line (or, after a multi-line quote, the paragraph) that follows the quoted text, and may itself span lines. A reference line may carry earlier revisions in the form （历史批注：!1-1!、!1-2!） — directly after the closing quote of a single-line quote, or after the !N-M! token when the quote is a block — and those tags point at earlier versions of the same passage; the parenthetical is absent when there are none. One message may carry several such blocks. The quoted text is verbatim from an earlier reply; the number identifies the annotation.',
-  'When your reply addresses an annotation, you MUST cite it by writing its !N-M! token at the start of the sentence or paragraph that answers it. Cite every annotation you address, one by one, and never answer an annotated passage without citing its tag. Only cite ids that appear in the user\'s message; never invent ids. Do not wrap the token in brackets or markdown links.',
-  '',
-  'Formula clips: every display formula in an assistant reply automatically receives a formula clip id of the form !FTURN-INDEX! (for example !F2-1!).',
-  'When a reply involves mathematical derivation, formula manipulation, a theorem proof, or quantitative analysis, write important equations as their own display formula ($$ ... $$) so they can be clipped. When you refer back to, substitute into, transform, combine, or compare a formula that appeared earlier, you MUST write its !Fn-m! token directly (for example: 将 !F2-1! 代入 !F1-2! 可得), instead of using an unanchored phrase such as “由上式” or “根据前文公式”.',
-  'Only cite formula clips that appear in the available formula context or that the user actually wrote; never invent an id. Never wrap a !Fn-m! token in code formatting, brackets, or a Markdown link.'
+  'Annotations: user messages cite earlier replies with !N-M! (optional （历史批注：!N-M!）). Start each answering sentence/paragraph with the matching !N-M! verbatim (no brackets, code formatting, or links; never invent IDs).',
+  'Formula clips: display formulas ($$ ... $$) get IDs !Fn-m!. Put key derivation equations in $$ ... $$, and reference earlier formulas directly as !Fn-m! (e.g. 将 !F2-1! 代入 !F1-2!) instead of “由上式”; only cite existing IDs, plain text without wrapping.',
 ].join('\n')
 
 const FORMULA_PROJECTION_KEY = 'annotateFormulas'
@@ -227,7 +206,9 @@ function extractDisplayFormulas(markdownText) {
       if (!next) break
       const index = cursor + next.index
       const after = index + next.token.length
-      const close = formulaIndexOfUnescaped(masked, next.token === '$$' ? '$$' : '\\]', after)
+      const isBracket = next.token !== '$$'
+      const closer = isBracket ? '\\]' : '$$'
+      const close = formulaIndexOfUnescaped(masked, closer, after)
       if (close >= 0) {
         const prefix = formulaLeadPrefix(line, index)
         if (prefix) lead = prefix
@@ -236,12 +217,29 @@ function extractDisplayFormulas(markdownText) {
         cursor = close + next.token.length
         continue
       }
+      // `\[` is a flow construct: it only opens a block at the start of the
+      // line. Prose before it can only use the same-line `\[...\]` form.
+      if (isBracket && line.slice(0, index).trim()) {
+        cursor = after
+        continue
+      }
+      // A lone opener starts a multi-line block, but only an independent `$$`
+      // line is a real flow opener; a `$$` with prose on either side is a bare
+      // delimiter in prose and must not swallow the following paragraphs.
+      const standalone = !isBracket && !line.slice(0, index).trim() &&
+        !line.slice(after).trim()
       const parts = [line.slice(after)]
       let end = i + 1
       let closedAt = -1
-      const closer = next.token === '$$' ? '$$' : '\\]'
+      let aborted = false
       while (end < lines.length) {
-        const at = formulaIndexOfUnescaped(lines[end], closer, 0)
+        // Inline code is opaque: `$$` inside a code span never closes math.
+        const scanned = maskInlineFormulaCode(lines[end])
+        if (!standalone && (!lines[end].trim() || FORMULA_FENCE_OPEN.test(lines[end]))) {
+          aborted = true
+          break
+        }
+        const at = formulaIndexOfUnescaped(scanned, closer, 0)
         if (at >= 0) {
           parts.push(lines[end].slice(0, at))
           closedAt = end
@@ -249,6 +247,12 @@ function extractDisplayFormulas(markdownText) {
         }
         parts.push(lines[end])
         end += 1
+      }
+      if (aborted) {
+        // The opener was bare prose punctuation, not math: resume scanning this
+        // line (and, later, the following lines) instead of consuming to EOF.
+        cursor = after
+        continue
       }
       const prefixBlock = formulaLeadPrefix(line, index)
       if (prefixBlock) lead = prefixBlock

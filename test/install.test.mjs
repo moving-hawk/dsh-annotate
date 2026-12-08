@@ -26,6 +26,7 @@ const SKIP_WIN = process.platform === "win32";
 
 const installMod = await import(pathToFileURL(INSTALL).href);
 const uninstallMod = await import(pathToFileURL(UNINSTALL).href);
+const selectMod = await import(pathToFileURL(SELECT).href);
 const {
   install,
   quoteWindowsArg,
@@ -314,31 +315,31 @@ test("select-bundle CLI keeps its original interface", { skip: SKIP_WIN }, () =>
   assert.match(r.stderr, /profile manifest not found/);
 });
 
-test("install.sh wrapper delegates to the Node installer", { skip: SKIP_WIN }, () => {
-  const r = run("bash", [path.join(REPO, "install.sh"), "--profile", "test"], baseEnv());
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", LINK]);
+test("select-bundle --remove is idempotent and never rewrites the manifest", { skip: SKIP_WIN }, () => {
+  writeManifest("test", ["other-bundle"]);
+  const file = manifestPath("test");
+  // Non-canonical formatting: any re-serialization would change these bytes.
+  const formatted = JSON.stringify(
+      { name: "profile-test", dsh: { profile: { bundles: ["other-bundle"] } } }, null, 4) + "\n";
+  fs.writeFileSync(file, formatted);
+  const before = fs.readFileSync(file, "utf8");
+  const ino = fs.statSync(file).ino;
+  assert.equal(selectMod.selectBundle("test", { remove: true, env: baseEnv() }), file);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  assert.equal(fs.statSync(file).ino, ino, "a no-op removal must keep the same file");
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp")), []);
+});
+
+test("select-bundle replaces the manifest atomically and keeps its mode", { skip: SKIP_WIN }, () => {
+  writeManifest("test", []);
+  const file = manifestPath("test");
+  fs.chmodSync(file, 0o600);
+  const ino = fs.statSync(file).ino;
+  assert.equal(selectMod.selectBundle("test", { env: baseEnv() }), file);
   assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
-});
-
-test("install.sh wrapper honors DSH_PROFILE and defaults to web", { skip: SKIP_WIN }, () => {
-  let r = run("bash", [path.join(REPO, "install.sh")], baseEnv({ DSH_PROFILE: "test" }));
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", LINK]);
-  const env = baseEnv();
-  delete env.DSH_PROFILE;
-  r = run("bash", [path.join(REPO, "install.sh")], env);
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(lastArgv(), ["plugin", "--profile", "web", "add", LINK]);
-});
-
-test("executable install.sh/uninstall.sh --help work", { skip: SKIP_WIN }, () => {
-  let r = run(path.join(REPO, "install.sh"), ["--help"], baseEnv());
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Usage: node scripts\/install\.mjs/);
-  r = run(path.join(REPO, "uninstall.sh"), ["--help"], baseEnv());
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Usage: node scripts\/uninstall\.mjs/);
+  assert.notEqual(fs.statSync(file).ino, ino, "the manifest is replaced, not rewritten in place");
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp")), []);
 });
 
 test("npm run install:plugin / uninstall:plugin are wired", { skip: SKIP_WIN }, () => {

@@ -37,13 +37,30 @@ export function selectBundle(profile = process.env.DSH_PROFILE || "web", options
   const index = bundles.indexOf(BUNDLE_NAME);
 
   if (remove) {
-    if (index >= 0) bundles.splice(index, 1);
+    // Idempotent removal: never rewrite (or even re-serialize) a manifest that
+    // does not select this bundle.
+    if (index < 0) return file;
+    bundles.splice(index, 1);
   } else if (index < 0) {
     bundles.push(BUNDLE_NAME);
   }
 
   manifest.dsh.profile.bundles = bundles;
-  fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
+  // The profile manifest is read by the running host: replace it atomically in
+  // the same directory so a crash can never leave a truncated package.json.
+  const body = JSON.stringify(manifest, null, 2) + "\n";
+  const mode = fs.statSync(file).mode;
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(temp, body, {mode});
+    fs.renameSync(temp, file);
+  } finally {
+    try {
+      if (fs.existsSync(temp)) fs.unlinkSync(temp);
+    } catch {
+      // Best-effort cleanup; the rename already removed it on success.
+    }
+  }
   return file;
 }
 

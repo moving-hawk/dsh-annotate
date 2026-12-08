@@ -21,6 +21,7 @@ const api = new Function([
   userrichSource,
   `return {
     normalizeText, truncate, findAll, isNote, isQuestion, allocateTag, isValidItem,
+    isValidSentTurn,
     annotationRowText, extractSentComment, parseSentComments, byCreation, whitespacePattern,
     locationText, draftEndSpan, userQuestionEntries, userNodeText,
     createStore,
@@ -321,22 +322,21 @@ test('renumberTurn closes gaps per type and reports changes once', () => {
   assert.deepEqual(store.renumberTurn(2, 'note'), {'N2-3': 'N2-2'});
 });
 
-test('movePendingTo migrates unsent questions after sent ones and is idempotent', () => {
-  const store = freshStore('move');
-  store.add(record('5-1', 'question', 'pending one'));
-  store.add(record('5-2', 'question', 'pending two'));
-  store.add(record('4-1', 'question', 'sent', {sentAt: 7}));
-  const changes = store.movePendingTo(6);
-  assert.deepEqual(changes, {'5-1': '6-1', '5-2': '6-2'});
-  assert.deepEqual(ids(store), ['6-1', '6-2', '4-1']);
-  assert.equal(store.movePendingTo(6), false);
+test('store removes movePendingTo and renumbers same-turn unsent questions after sent ones', () => {
+  const store = freshStore('same-turn-remove');
+  assert.equal(store.movePendingTo, undefined);
+  store.add(record('2-1', 'question', 'sent one', {sentAt: 7, createdAt: 1}));
+  store.add(record('2-2', 'question', 'pending drop', {createdAt: 2}));
+  store.add(record('2-3', 'question', 'pending keep', {createdAt: 3}));
+  store.add(record('1-1', 'question', 'other turn pending', {createdAt: 4}));
 
-  // A target turn that already contains a sent question starts numbering after it.
-  const target = freshStore('move-sent');
-  target.add(record('6-1', 'question', 'already sent', {sentAt: 9}));
-  target.add(record('5-1', 'question', 'move me'));
-  assert.deepEqual(target.movePendingTo(6), {'5-1': '6-2'});
-  assert.deepEqual(ids(target), ['6-1', '6-2']);
+  assert.deepEqual(store.remove('2-2'), {'2-3': '2-2'});
+  assert.deepEqual(ids(store), ['2-1', '2-2', '1-1']);
+  assert.equal(store.get('2-1').sentAt, 7);
+  assert.equal(store.get('2-2').anchor.quote, 'pending keep');
+  assert.equal(store.get('2-2').sentAt, null);
+  assert.deepEqual(store.nextTag(2, 'question'), {turn: 2, c: 3, id: '2-3'});
+  assert.deepEqual(store.nextTag(1, 'question'), {turn: 1, c: 2, id: '1-2'});
 });
 
 test('question renumber keeps notes, pending(), sentAt and counters coherent', () => {
@@ -350,6 +350,68 @@ test('question renumber keeps notes, pending(), sentAt and counters coherent', (
   assert.equal(typeof store.get('5-2').sentAt, 'number');
   assert.equal(typeof store.get('5-1').sentAt, 'number');
   assert.deepEqual(store.renumberTurn(5, 'question'), false);
+});
+
+test('isValidSentTurn only accepts 1-based safe integers', () => {
+  assert.equal(api.isValidSentTurn(1), true);
+  assert.equal(api.isValidSentTurn(12), true);
+  assert.equal(api.isValidSentTurn(0), false);
+  assert.equal(api.isValidSentTurn(-3), false);
+  assert.equal(api.isValidSentTurn(1.5), false);
+  assert.equal(api.isValidSentTurn('7'), false);
+  assert.equal(api.isValidSentTurn(null), false);
+  assert.equal(api.isValidSentTurn(undefined), false);
+});
+
+test('markSent writes sentTurn from an id array, a Map and a plain object', () => {
+  const store = freshStore('sent-turn');
+  store.add(record('7-1', 'question'));
+  store.add(record('7-2', 'question'));
+  store.add(record('7-3', 'question', 'already sent', {sentAt: 5, sentTurn: 7}));
+  store.add(record('N7-1', 'note', 'note'));
+
+  // ids array + one shared turn
+  assert.equal(store.markSent(['7-1', 'N7-1'], 7), true);
+  assert.equal(typeof store.get('7-1').sentAt, 'number');
+  assert.equal(store.get('7-1').sentTurn, 7);
+  assert.equal(store.get('N7-1').sentAt, null, 'notes are never sent');
+  assert.equal('sentTurn' in store.get('N7-1'), false);
+
+  // Map values win over the shared fallback
+  const markedAt = store.get('7-3').sentAt;
+  assert.equal(store.markSent(new Map([['7-2', 8]]), 99), true);
+  assert.equal(store.get('7-2').sentTurn, 8);
+  assert.equal(store.markSent(new Map([['7-3', 9]])), true);
+  assert.equal(store.get('7-3').sentTurn, 9, 'a durable receipt corrects the turn');
+  assert.equal(store.get('7-3').sentAt, markedAt, 'sentAt never moves');
+
+  // Plain object form, invalid turns leave the field alone
+  store.add(record('8-1', 'question', 'invalid turn'));
+  assert.equal(store.markSent({'8-1': 0}), true);
+  assert.equal(typeof store.get('8-1').sentAt, 'number');
+  assert.equal('sentTurn' in store.get('8-1'), false);
+  assert.equal(store.markSent([], 6), false);
+  assert.equal(store.markSent({'9-9': 4}), false);
+});
+
+test('load keeps sentTurn only when it is a positive safe integer', () => {
+  const storage = memoryStorage();
+  globalThis.localStorage = storage;
+  storage.setItem('dsh-annotate/v1/sent-turn-load', JSON.stringify({
+    version: 2,
+    counters: {Q5: 3},
+    items: [
+      record('5-1', 'question', 'sent', {sentAt: 3, sentTurn: 7}),
+      record('5-2', 'question', 'legacy sent', {sentAt: 4}),
+      record('5-3', 'question', 'corrupt turn', {sentAt: 5, sentTurn: 0})
+    ]
+  }));
+  const store = api.createStore();
+  store.load('sent-turn-load');
+  assert.equal(store.get('5-1').sentTurn, 7);
+  assert.equal('sentTurn' in store.get('5-2'), false);
+  assert.equal('sentTurn' in store.get('5-3'), false);
+  assert.deepEqual(ids(store), ['5-1', '5-2', '5-3']);
 });
 
 test('draftEndSpan and userQuestionEntries keep their contracts', () => {
@@ -520,6 +582,52 @@ test('legacy "list marker + fence on one line" is normalized before rendering', 
   assert.ok(kept.indexOf('很好, 我采用了这个.') >= 0, kept);
   assert.ok(!/^(`{3,}|~{3,})/m.test(kept), kept);
   assert.ok(kept.indexOf('1.') >= 0 && kept.indexOf('```') > kept.indexOf('1.'), kept);
+});
+
+test('markdownKeepBreaks: indented code outranks $$ and a same-line $$ block closes', () => {
+  // An indented `$$` line is a code sample, not a math opener: the next prose
+  // line still gets its hard break and the indented lines stay literal.
+  assert.equal(
+      api.markdownKeepBreaks('    $$\ncode line\n    $$\nafter'),
+      '    $$\ncode line  \n    $$\nafter');
+  // `$$...$$` closed on its own line must not open a math block, so the rest of
+  // that line and every following line are ordinary prose again: `<Tag>` is
+  // escaped and hard breaks are restored.
+  assert.equal(
+      api.markdownKeepBreaks('$$E=mc^2$$ 已知 <T>\n下一行 <U>\n末行'),
+      '$$E=mc^2$$ 已知 \\<T>  \n下一行 \\<U>  \n末行');
+  // Text inside the same-line `$$...$$` run is math content, never escaped.
+  assert.equal(api.markdownKeepBreaks('$$a < b$$ 与 <C>'), '$$a < b$$ 与 \\<C>');
+  // A bare `$$` line is still the conservative open block (no later hard break).
+  assert.equal(api.markdownKeepBreaks('$$\n$x < y$\n末行'), '$$\n$x < y$\n末行');
+});
+
+test('markdownKeepBreaks: an unmatched backtick run does not hide <Tag> escaping', () => {
+  assert.equal(api.markdownKeepBreaks('用 ` 未配对 <Tag>'), '用 ` 未配对 \\<Tag>');
+  assert.equal(api.markdownKeepBreaks('``未配对 <Tag>'), '``未配对 \\<Tag>');
+  // Only a run of exactly the opener's length closes a code span.
+  assert.equal(api.markdownKeepBreaks('`a`` <B>'), '`a`` \\<B>');
+  // A properly paired span keeps `<` literal.
+  assert.equal(api.markdownKeepBreaks('`<Tag>` 与 <C>'), '`<Tag>` 与 \\<C>');
+});
+
+test('normalizeLegacyFences: a legal fence keeps its code sample byte-for-byte', () => {
+  const sample = '```md\n- ```js\n```\n尾注';
+  assert.equal(api.normalizeLegacyFences(sample), sample);
+  const tilde = '~~~\n1. ```\n~~~';
+  assert.equal(api.normalizeLegacyFences(tilde), tilde);
+  // The malformed shape outside a fence is still repaired.
+  assert.equal(api.normalizeLegacyFences('1. ```\ncode\n```'), '1.\n   ```\n   code\n   ```');
+});
+
+test('markdownKeepBreaks: a list-nested fence closes at its own content indent', () => {
+  assert.equal(
+      api.markdownKeepBreaks('   ```js\n   code\n      ```\n说明行\n结尾行'),
+      '   ```js\n   code\n      ```\n说明行  \n结尾行');
+  // Farther right than opener indent + 3 is not a closing fence.
+  assert.equal(
+      api.markdownKeepBreaks('```js\ncode\n      ```\n说明行\n结尾行'),
+      '```js\ncode\n      ```\n说明行\n结尾行');
 });
 
 test('display formulas become their own block, inline formulas stay inline', () => {
@@ -756,7 +864,7 @@ test('same passage keeps both note and question visible within separate clusters
       ['5-1', 'N2-1']);
 });
 
-// ---------------------- v0.17.3 question quote blocks ----------------------
+// ---------------------- question quote blocks ----------------------
 function questionItem(id, quote, extra) {
   return Object.assign({
     id,

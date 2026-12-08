@@ -154,6 +154,7 @@ test('the session input publication recovers an early DOM event without replacin
     currentSessionId: () => 's1', currentSessionRoot: () => null, sessionService: () => null,
     lastTurn: () => 1, parentSessionOf: () => '', subscribeInput(fn) { inputListener = fn; },
     isComposerTarget: target => target === editor, shellOf: () => shell, readSnapshot: () => snapshot,
+    chatSnapshot: () => null, queryAll: () => [], pendingSubmissionTexts: () => [],
     draftProjection: () => [{source: 'annotate', ref: '2-2', offset: 0, length: 5}],
     insertText(_, text, span) { writes.push({text, span}); return true; }
   };

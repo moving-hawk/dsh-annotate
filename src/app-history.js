@@ -8,7 +8,7 @@ function historyTagText(item) {
 function historyCopyMessage(item) {
   var tag = historyTagText(item);
   return isNote(item) ?
-      '已复制 ' + tag + '，粘贴到输入框将转为当前轮追问' :
+      '已复制 ' + tag + '，粘贴到输入框将转为待发送追问' :
       '已复制 ' + tag + '，粘贴到输入框即可引用';
 }
 
@@ -40,6 +40,7 @@ function fallbackClipboardText(text) {
   area.value = text;
   area.setAttribute('readonly', '');
   area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+  var prevFocus = /** @type {any} */ (document.activeElement);
   document.body.appendChild(area);
   var copied;
   try {
@@ -49,40 +50,103 @@ function fallbackClipboardText(text) {
     copied = false;
   }
   if (area.parentNode) area.parentNode.removeChild(area);
+  // The hidden textarea steals focus while selected: give it back afterwards
+  // so a copy from the sidebar does not move the caret out of the composer.
+  if (prevFocus && typeof prevFocus.focus === 'function') {
+    try {
+      prevFocus.focus({preventScroll: true});
+    } catch (_) {
+    }
+  }
   return copied;
 }
 
 // Clipboard writes degrade to the legacy textarea + execCommand path when the
 // async Clipboard API is missing or rejects (older Web shells, denied grants).
-function writeClipboardText(text) {
+// `onDone` reports the real outcome, because the async API can reject after
+// the click has already returned a success toast.
+function writeClipboardText(text, onDone) {
   var value = String(text == null ? '' : text);
   var clipboard = typeof navigator !== 'undefined' && navigator ? navigator.clipboard : null;
   if (clipboard && typeof clipboard.writeText === 'function') {
     try {
       var pending = clipboard.writeText(value);
-      if (pending && typeof pending.catch === 'function')
-        pending.catch(function() { fallbackClipboardText(value); });
+      if (pending && typeof pending.then === 'function') {
+        pending.then(function() {
+          if (onDone) onDone(true);
+        }, function() {
+          var ok = fallbackClipboardText(value);
+          if (onDone) onDone(ok);
+        });
+        return true;
+      }
+      if (onDone) onDone(true);
       return true;
     } catch (_) {
     }
   }
-  return fallbackClipboardText(value);
+  var ok = fallbackClipboardText(value);
+  if (onDone) onDone(ok);
+  return ok;
+}
+
+function formatStamp(timestamp) {
+  if (!timestamp) return '';
+  var date = new Date(timestamp);
+  if (!isFinite(date.getTime())) return '';
+  function pad(value) {
+    return value < 10 ? '0' + value : String(value);
+  }
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+      pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+
+// The overlap test mixes `anchor.offset` (a canonical/raw offset supplied by
+// the host) with a length. Both sides must use the same coordinate system, so
+// the length is the normalized quote, never the raw string length.
+function historyAnchorLength(anchor) {
+  var a = anchor || {};
+  return normalizeText(a.exact || a.quote).length;
+}
+
+// Other annotations of the same message whose interval intersects this one,
+// ordered by creation time.
+function historyOverlapsFor(item, items) {
+  var a = item && item.anchor || {};
+  if (!a.messageKey) return [];
+  var start = typeof a.offset === 'number' ? a.offset : 0;
+  var end = start + historyAnchorLength(a);
+  return (Array.isArray(items) ? items : [])
+      .filter(function(other) {
+        if (!other || other.id === item.id) return false;
+        var b = other.anchor || {};
+        if (b.messageKey !== a.messageKey) return false;
+        var bStart = typeof b.offset === 'number' ? b.offset : 0;
+        var bEnd = bStart + historyAnchorLength(b);
+        return start < bEnd && bStart < end;
+      })
+      .sort(function(x, y) {
+        return (Number(x.createdAt) || 0) - (Number(y.createdAt) || 0);
+      });
+}
+
+// Group order: record number first, then creation time. A corrupt string
+// timestamp must coerce to 0 instead of poisoning the comparator with NaN.
+function historyByC(a, b) {
+  return (Number(a.c) || 0) - (Number(b.c) || 0) ||
+      (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);
+}
+
+// Pending questions can span multiple source turns: sort by turn, then c, then
+// creation time.
+function historyPendingOrder(a, b) {
+  return (Number(a.turn) || 0) - (Number(b.turn) || 0) || historyByC(a, b);
 }
 
 // Annotation history sidebar and shortcut registration.
 function registerAnnotationHistory(host, store, actions) {
-  function formatStamp(timestamp) {
-    if (!timestamp) return '';
-    var date = new Date(timestamp);
-    function pad(value) {
-      return value < 10 ? '0' + value : String(value);
-    }
-    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
-        pad(date.getHours()) + ':' + pad(date.getMinutes());
-  }
-
   var HISTORY_TABS = [
-    {id: 'current', label: '当前轮次'},
+    {id: 'current', label: '待发送'},
     {id: 'questions', label: '全部追问历史'},
     {id: 'notes', label: '全部笔记'}
   ];
@@ -166,29 +230,6 @@ function registerAnnotationHistory(host, store, actions) {
       return collapsed[key] === true;
     }
 
-    function byC(a, b) {
-      return (a.c || 0) - (b.c || 0) || (a.createdAt || 0) - (b.createdAt || 0);
-    }
-
-    function overlapsFor(item) {
-      var a = item.anchor || {};
-      if (!a.messageKey) return [];
-      var start = typeof a.offset === 'number' ? a.offset : 0;
-      var end = start + String(a.quote || '').length;
-      return store.list()
-          .filter(function(other) {
-            if (other.id === item.id) return false;
-            var b = other.anchor || {};
-            if (b.messageKey !== a.messageKey) return false;
-            var bStart = typeof b.offset === 'number' ? b.offset : 0;
-            var bEnd = bStart + String(b.quote || '').length;
-            return start < bEnd && bStart < end;
-          })
-          .sort(function(x, y) {
-            return (x.createdAt || 0) - (y.createdAt || 0);
-          });
-    }
-
     function groupHead(key, label, count) {
       var isCollapsed = groupCollapsed(key);
       return h(
@@ -219,7 +260,7 @@ function registerAnnotationHistory(host, store, actions) {
       var out = [];
       for (var t = 0; t < turns.length; t++) {
         var turn = turns[t];
-        var group = byTurn[turn].slice().sort(byC);
+        var group = byTurn[turn].slice().sort(historyByC);
         var groupKey = keyPrefix + turn;
         out.push(groupHead(groupKey, labelOf(turn), group.length));
         if (!groupCollapsed(groupKey)) {
@@ -241,7 +282,7 @@ function registerAnnotationHistory(host, store, actions) {
       // that actually looks like Markdown is rendered by the official renderer.
       var quoteRich = !isEditing && looksLikeMarkdown(quoteRaw);
       var noteRich = !isEditing && noteText !== '' && looksLikeMarkdown(noteText);
-      var overlaps = overlapsFor(item);
+      var overlaps = historyOverlapsFor(item, store.list());
       // Never shadow the registerAnnotationHistory `actions` callbacks here:
       // every button below needs jumpTo/toggleReader/deleteAnno from them.
       var itemActions = [];
@@ -275,8 +316,11 @@ function registerAnnotationHistory(host, store, actions) {
             onClick: function(event) {
               event.stopPropagation();
               var current = store.get(item.id) || item;
-              writeClipboardText(historyTagText(current));
-              actions.toast(historyCopyMessage(current), event.currentTarget);
+              var anchor = event.currentTarget;
+              writeClipboardText(historyTagText(current), function(ok) {
+                actions.toast(
+                    ok ? historyCopyMessage(current) : '复制失败，请手动复制', anchor);
+              });
             }
           },
           '⧉'));
@@ -438,7 +482,7 @@ function registerAnnotationHistory(host, store, actions) {
                       .filter(function(item) {
                         return isQuestion(item) && !item.sentAt;
                       })
-                      .sort(byC);
+                      .sort(historyPendingOrder);
     var sentQuestions = all.filter(function(item) {
       return isQuestion(item) && item.sentAt;
     });
@@ -450,7 +494,7 @@ function registerAnnotationHistory(host, store, actions) {
                            .filter(function(item) {
                              return item.turn === currentTurn;
                            })
-                           .sort(byC);
+                           .sort(historyByC);
     var counts = {
       current: pending.length + currentNotes.length,
       questions: sentQuestions.length,
@@ -565,7 +609,7 @@ function registerAnnotationHistory(host, store, actions) {
         children.push(
             h('div', {className: 'dshAnnoSbEmpty', key: 'empty'},
               searching ? '未找到匹配的批注' :
-                  '本轮还没有待发送追问或笔记。选中正文即可添加。'));
+                  '还没有待发送追问或当前回复笔记。选中正文即可添加。'));
       } else {
         // Ascending by turn: this reply's notes come before the next question.
         if (visibleCurrentNotes.length) {
@@ -593,7 +637,7 @@ function registerAnnotationHistory(host, store, actions) {
                   '还没有已发送的追问。在输入框引用追问后发送，这里会出现记录与你的 comment。'));
       } else {
         children = children.concat(renderGrouped('questions:', visibleSent, function(turn) {
-          return '第 ' + turn + ' 轮提问';
+          return '第 ' + turn + ' 轮回复';
         }));
       }
     } else {
@@ -623,10 +667,13 @@ function registerAnnotationHistory(host, store, actions) {
                 'data-dsh-anno-copy-all': '',
                 title: '复制 !all!',
                 onClick: function(event) {
-                  writeClipboardText('!all!');
-                  actions.toast(
-                      '已复制 !all!，粘贴到输入框即可引用本轮待发送追问',
-                      event.currentTarget);
+                  var anchor = event.currentTarget;
+                  writeClipboardText('!all!', function(ok) {
+                    actions.toast(
+                        ok ? '已复制 !all!，粘贴到输入框即可引用全部待发送追问' :
+                            '复制失败，请手动复制',
+                        anchor);
+                  });
                 }
               },
               '复制 !all!') :

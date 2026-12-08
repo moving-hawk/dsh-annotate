@@ -283,10 +283,8 @@ function createAnnotationHost(ctx, state, lifetime) {
 
   function insertText(shell, text, span) {
     try {
-      if (shell && typeof shell.insertText === 'function') return shell.insertText(text, span) === true;
-      var scoped = scopeOf(state.sessionId);
-      return !!(scoped && typeof scoped.bail === 'function' &&
-          scoped.bail('slash/input-insert-text', {text: text, span: span}) === true);
+      return !!(shell && typeof shell.insertText === 'function' &&
+          shell.insertText(text, span) === true);
     } catch (_) { return false; }
   }
 

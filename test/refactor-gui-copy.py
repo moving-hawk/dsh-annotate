@@ -119,7 +119,7 @@ let n,total=0;while(n=w.nextNode())total+=n.length;return total;''', element)
              '$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$')
         # A multi-glyph fragment returns its TeX source slice (not ∫01).
         case('03c-display-left', display, 0, 3, '\\int_0^1')
-        # v0.17.2: selecting code copies it verbatim - no ``` fence, no language.
+        # Selecting code copies it verbatim - no ``` fence, no language.
         code = driver.find_element(By.CSS_SELECTOR, '#source-1 pre code')
         code_text = code.get_attribute('textContent')
         start = code_text.index('  const')

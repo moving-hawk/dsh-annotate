@@ -399,6 +399,7 @@ const decorationApi = new Function(
       collectDomFormulas, buildFormulaMap, formulaListOf, createStore, isNote, isQuestion,
       decorateRowFormulas, decorateTokens, decorateReplyTags, unwrapRow,
       mergeSplitTokens, buildTextMap, resolveInMap, normalizeText,
+      mergeUnderlineRects, syncUnifiedUnderlines,
       composerDraftScopes, draftDetectText,
       FORMULA_LEAD_LIMIT, truncateMathSafe, readHoverContextLimit, writeHoverContextLimit,
       HOVER_CONTEXT_LIMIT_KEY, HOVER_CONTEXT_PRESETS, HOVER_CONTEXT_DEFAULT
@@ -409,6 +410,7 @@ const {
   extractDisplayFormulas, isFormulaId, formulaChipId, formulaReaderItem,
   collectDomFormulas, buildFormulaMap, formulaListOf, createStore, isNote, isQuestion,
   decorateRowFormulas, decorateTokens, unwrapRow, normalizeText,
+  mergeUnderlineRects, syncUnifiedUnderlines,
   composerDraftScopes, draftDetectText,
   FORMULA_LEAD_LIMIT, truncateMathSafe, readHoverContextLimit, writeHoverContextLimit,
   HOVER_CONTEXT_LIMIT_KEY, HOVER_CONTEXT_PRESETS, HOVER_CONTEXT_DEFAULT
@@ -427,7 +429,8 @@ test('formula extraction: $$ single-line and multi-line blocks in document order
     '',
     '$$v = at$$',
     '',
-    '以及 \\[',
+    '以及',
+    '\\[',
     'x = \\frac{1}{2}at^2',
     '\\]',
     '结束'
@@ -487,6 +490,55 @@ test('formula extraction: lead strips Markdown marks and is bounded at 360 chars
   assert.ok(bounded.lead.endsWith('…'));
   const [longTex] = extractDisplayFormulas('$$\n' + 'x'.repeat(5000) + '\n$$');
   assert.equal(longTex.tex.length, 4000);
+});
+
+test('P1-4: inline code containing $$ never closes a display math block', () => {
+  const md = ['$$', 'E = mc^2', '用 `$$` 收尾', '$$'].join('\n');
+  const clientFound = extractDisplayFormulas(md);
+  const hostFound = hostModule.__internals.extractDisplayFormulas(md);
+  assert.deepEqual(hostFound, clientFound);
+  assert.deepEqual(clientFound.map(item => item.tex), ['E = mc^2\n用 `$$` 收尾']);
+});
+
+test('P1-4: prose-prefixed \\[ never opens a multi-line block', () => {
+  const md = ['说明文字 \\[ 不是公式', '', '$$x$$'].join('\n');
+  const clientFound = extractDisplayFormulas(md);
+  const hostFound = hostModule.__internals.extractDisplayFormulas(md);
+  assert.deepEqual(hostFound, clientFound);
+  assert.deepEqual(clientFound.map(item => item.tex), ['x']);
+  // The same-line `\[...\]` form still works anywhere on the line.
+  const inline = extractDisplayFormulas('以及 \\[x\\] 结尾');
+  assert.deepEqual(hostModule.__internals.extractDisplayFormulas('以及 \\[x\\] 结尾'), inline);
+  assert.deepEqual(inline.map(item => item.tex), ['x']);
+  // A line-start `\[` still opens a block (only prose before it is rejected).
+  const block = extractDisplayFormulas('以及\n\\[\nx = 1\n\\]');
+  assert.deepEqual(block.map(item => item.tex), ['x = 1']);
+  assert.deepEqual(block.map(item => item.lead), ['以及']);
+});
+
+test('P1-4: a bare \\[ or $$ is abandoned at a blank line and later formulas survive', () => {
+  const bracket = ['\\[', '', '$$y$$'].join('\n');
+  const bracketFound = extractDisplayFormulas(bracket);
+  assert.deepEqual(hostModule.__internals.extractDisplayFormulas(bracket), bracketFound);
+  assert.deepEqual(bracketFound.map(item => item.tex), ['y']);
+
+  const dollar = ['前文 $$ 未闭合', '', '$$z$$'].join('\n');
+  const dollarFound = extractDisplayFormulas(dollar);
+  assert.deepEqual(hostModule.__internals.extractDisplayFormulas(dollar), dollarFound);
+  assert.deepEqual(dollarFound.map(item => item.tex), ['z']);
+
+  // A standalone `$$` line keeps its original multi-line semantics, blank
+  // lines included.
+  const standalone = extractDisplayFormulas(['$$', 'a', '', 'b', '$$'].join('\n'));
+  assert.deepEqual(standalone.map(item => item.tex), ['a\n\nb']);
+});
+
+test('P1-4: a bare $$ is abandoned at a code fence and later formulas survive', () => {
+  const md = ['前文 $$ 未闭合', '```js', 'const a = 1;', '```', '', '$$w$$'].join('\n');
+  const clientFound = extractDisplayFormulas(md);
+  const hostFound = hostModule.__internals.extractDisplayFormulas(md);
+  assert.deepEqual(hostFound, clientFound);
+  assert.deepEqual(clientFound.map(item => item.tex), ['w']);
 });
 
 test('formula ids: only F<turn>-<index> qualifies', () => {
@@ -596,14 +648,18 @@ test('host prompt: the static section retains annotation rules and adds formula 
   assert.equal(section.name, 'dsh-annotate:annotation-reference');
   assert.equal(section.order, 9000);
   assert.equal(section.interpolate, false);
-  // The original annotation contract is untouched.
-  assert.match(section.text, /!2-1! “verbatim quoted text”/);
-  assert.match(section.text, /（历史批注：!1-1!、!1-2!）/);
-  assert.match(section.text, /MUST cite it by writing its !N-M! token/);
-  // The formula clip contract is appended.
-  assert.match(section.text, /!FTURN-INDEX!/);
-  assert.match(section.text, /!F2-1! 代入 !F1-2!/);
-  assert.match(section.text, /never invent an id/);
+  // The static section is exactly two lines: annotations, then formula clips.
+  assert.equal(section.text.split('\n').length, 2);
+  // Annotation rules: the tag shape, the optional earlier-revision parenthetical,
+  // the sentence/paragraph-start citation, and the no-fabrication guard.
+  assert.match(section.text, /!N-M!/);
+  assert.match(section.text, /（历史批注：!N-M!）/);
+  assert.match(section.text, /Start each answering sentence\/paragraph with the matching !N-M! verbatim/);
+  assert.match(section.text, /never invent IDs/);
+  // Formula clip rules: the id shape, display formulas, and direct cross-references.
+  assert.match(section.text, /display formulas \(\$\$ \.\.\. \$\$\) get IDs !Fn-m!/);
+  assert.match(section.text, /将 !F2-1! 代入 !F1-2!/);
+  assert.match(section.text, /only cite existing IDs/);
   const context = registered.contexts[0];
   assert.equal(context.name, 'dsh-annotate:formula-clips');
   assert.equal(context.order, 9050);
@@ -1672,13 +1728,13 @@ test('composer: a typed formula token becomes a native chip and the codec sends 
   assert.equal(harness.calls.insertReference.length, 1);
 });
 
-test('composer: deleting a formula chip unbinds the occurrence and toasts', () => {
+test('composer: deleting a formula chip unbinds the occurrence without toasting', () => {
   const entry = {id: 'F2-1', turn: 2, index: 1, tex: 'x^2', lead: ''};
   const harness = composerHarness(entry);
   harness.setDraft('!F2-1! ');
   assert.equal(harness.composer.deleteAnno('F2-1', null), true);
   assert.equal(harness.snapshot().draft, '');
-  assert.deepEqual(harness.calls.toasts, ['已移除公式引用 !F2-1!']);
+  assert.deepEqual(harness.calls.toasts, []);
   assert.equal(harness.calls.deleted, 1);
 
   // With a host occurrence id the unlink is occurrence-targeted.
@@ -1689,7 +1745,7 @@ test('composer: deleting a formula chip unbinds the occurrence and toasts', () =
   second.snapshot().occurrences.push(occurrence);
   assert.equal(second.composer.deleteAnno('F2-2', null, occurrence), true);
   assert.equal(second.snapshot().draft, '');
-  assert.deepEqual(second.calls.toasts, ['已移除公式引用 !F2-2!']);
+  assert.deepEqual(second.calls.toasts, []);
 
   // A plain annotation record still goes through the store path.
   const third = composerHarness(null);
@@ -1698,18 +1754,160 @@ test('composer: deleting a formula chip unbinds the occurrence and toasts', () =
 });
 
 // ==================== 9. visual contract + hardening ====================
-test('styles: formula colour, capsule, tag avoidance and preview rules are shipped', () => {
+test('styles: formula colour, capsule, CSS Grid left-gutter and preview rules are shipped', () => {
   const css = source('styles');
-  assert.match(css, /--dshAnnoFormula:\s*var\(--dsw-alias-state-info,\s*light-dark\(#0d7490, #38bdf8\)\)/);
-  assert.match(css, /sup\.dshAnnoTag\.dshAnnoFormulaTag\s*\{[^}]*opacity:\s*\.58/);
-  assert.match(css, /\.dshAnnoDisplayTags\s*\{[^}]*position:\s*absolute;\s*left:\s*0;\s*top:\s*0;/);
-  assert.doesNotMatch(css, /\.dshAnnoDisplayTags\s*\{[^}]*right:\s*0;/);
+  // Theme tokens live on body (not :root) so the formula colour can inherit host
+  // --dsw-* variables; --dshAnnoAccent stays the fixed brand blue because the host
+  // --dsw-alias-brand-primary reads neutral grey in dark themes, and
+  // --dshAnnoFormula drops the nonexistent --dsw-alias-state-info token.
+  assert.doesNotMatch(css, /:root\s*\{[^}]*--dshAnno(?:Accent|Formula)/);
+  assert.doesNotMatch(css, /--dsw-alias-state-info/);
   assert.match(css,
-      /\.dshAnnoDisplayTags\.has-katex-tag\s*\{\s*top:\s*0;\s*left:\s*0;\s*right:\s*auto;/);
-  assert.doesNotMatch(css, /\.dshAnnoDisplayTags\.has-katex-tag\s*\{[^}]*top:\s*-/);
-  assert.match(css, /\.dshAnnoFormulaRef[^{]*\{[^}]*color:\s*var\(--dshAnnoFormula\)/);
+      /body\s*\{\s*--dshAnnoAccent:\s*#2d99ff;\s*--dshAnnoFormula:\s*#0891b2;\s*\}/);
+  assert.match(css,
+      /@supports\s*\(color:\s*light-dark\(#000,\s*#fff\)\)\s*\{\s*body\s*\{\s*--dshAnnoFormula:\s*light-dark\(#0891b2,\s*#38bdf8\);\s*\}\s*\}/);
+  assert.match(css, /body\[data-ds-dark-theme\]\s*\{\s*--dshAnnoFormula:\s*#38bdf8;\s*\}/);
+
+  // The formula tag is a plain cyan label: no box, no fill, no capsule padding.
+  const tagRule = /sup\.dshAnnoTag\.dshAnnoFormulaTag\s*\{([^}]*)\}/.exec(css);
+  assert.ok(tagRule, 'missing sup.dshAnnoTag.dshAnnoFormulaTag rule');
+  assert.doesNotMatch(tagRule[1], /opacity:\s*\.58/);
+  assert.match(tagRule[1], /color:\s*var\(--dshAnnoFormula\);/);
+  assert.match(tagRule[1], /opacity:\s*\.92;/);
+  assert.match(tagRule[1], /font-size:\s*10\.5px;/);
+  assert.match(tagRule[1], /padding:\s*0;/);
+  assert.match(tagRule[1], /background:\s*none;/);
+  assert.match(tagRule[1], /border:\s*0;/);
+  assert.doesNotMatch(tagRule[1], /border-radius/);
+  assert.doesNotMatch(tagRule[1], /color-mix/);
+  const tagHoverRule =
+      /\.katex-display\.dshAnnoFormulaHost:hover sup\.dshAnnoTag\.dshAnnoFormulaTag,\s*sup\.dshAnnoTag\.dshAnnoFormulaTag:hover\s*\{([^}]*)\}/.exec(css);
+  assert.ok(tagHoverRule, 'missing formula tag hover rule');
+  assert.match(tagHoverRule[1], /opacity:\s*1;/);
+  assert.match(tagHoverRule[1], /text-decoration:\s*underline/);
+  assert.doesNotMatch(tagHoverRule[1], /background/);
+  assert.doesNotMatch(tagHoverRule[1], /border/);
+
+  // Plan 3b: pure CSS Grid left gutter separated only by column-gap (no divider border).
+  const gridHostRule =
+      /\.katex-display\.dshAnnoFormulaHost,\s*\.dshAnnoAtomic\.katex-display:has\(> \.dshAnnoDisplayTags\)\s*\{([^}]*)\}/.exec(css);
+  assert.ok(gridHostRule, 'missing CSS Grid formula host rule');
+  assert.match(gridHostRule[1], /display:\s*grid;/);
+  assert.match(gridHostRule[1], /grid-template-columns:\s*auto minmax\(0, 1fr\);/);
+  assert.match(gridHostRule[1], /align-items:\s*center;/);
+  assert.match(gridHostRule[1], /column-gap:\s*8px;/);
+  assert.match(gridHostRule[1], /overflow-x:\s*visible;/);
+  assert.match(gridHostRule[1], /overflow-y:\s*visible;/);
+  assert.doesNotMatch(gridHostRule[1], /border/);
+
+  const displayTagsRule = /\.dshAnnoDisplayTags\s*\{([^}]*)\}/.exec(css);
+  assert.ok(displayTagsRule, 'missing .dshAnnoDisplayTags rule');
+  assert.match(displayTagsRule[1], /grid-column:\s*1;/);
+  assert.match(displayTagsRule[1], /grid-row:\s*1;/);
+  assert.match(displayTagsRule[1], /position:\s*static;/);
+  assert.match(displayTagsRule[1], /display:\s*inline-flex;/);
+  assert.match(displayTagsRule[1], /flex-direction:\s*column;/);
+  assert.match(displayTagsRule[1], /align-items:\s*flex-start;/);
+  assert.match(displayTagsRule[1], /gap:\s*3px;/);
+  assert.doesNotMatch(displayTagsRule[1], /position:\s*absolute/);
+  assert.doesNotMatch(displayTagsRule[1], /right:\s*0;/);
+  assert.doesNotMatch(displayTagsRule[1], /border/);
+  assert.match(css, /\.dshAnnoDisplayTags > sup\.dshAnnoTag\s*\{[^}]*margin-left:\s*0;/);
+
+  const gridMathRule =
+      /\.katex-display\.dshAnnoFormulaHost > \.katex,\s*\.dshAnnoAtomic\.katex-display:has\(> \.dshAnnoDisplayTags\) > \.katex\s*\{([^}]*)\}/.exec(css);
+  assert.ok(gridMathRule, 'missing right-column > .katex rule');
+  assert.match(gridMathRule[1], /grid-column:\s*2;/);
+  assert.match(gridMathRule[1], /grid-row:\s*1;/);
+  assert.match(gridMathRule[1], /min-width:\s*0;/);
+  assert.match(gridMathRule[1], /overflow-x:\s*auto;/);
+  assert.match(gridMathRule[1], /overflow-y:\s*hidden;/);
+  assert.match(gridMathRule[1], /text-align:\s*center;/);
+  assert.doesNotMatch(gridMathRule[1], /border/);
+  assert.match(css,
+      /\.dshAnnoMark\.dshAnnoAtomic\.katex-display\.dshAnnoFormulaHost:has\(\.tag, \.katex-tag\)::after,\s*\.dshAnnoMark\.dshAnnoAtomic\.katex-display:has\(> \.dshAnnoDisplayTags\):has\(\.tag, \.katex-tag\)::after\s*\{\s*grid-column:\s*2 \/ 3;\s*\}/);
+
+  // A prose reference is the same plain cyan text, with no capsule fill or frame.
+  const refRule =
+      /\.dshAnnoFormulaRef,\s*\.dshAnnoUserTag\.dshAnnoFormulaRef,\s*\.dshAnnoReplyTag\.dshAnnoFormulaRef\s*\{([^}]*)\}/.exec(css);
+  assert.ok(refRule, 'missing .dshAnnoFormulaRef rule');
+  assert.match(refRule[1], /color:\s*var\(--dshAnnoFormula\);/);
+  assert.match(refRule[1], /padding:\s*0;/);
+  assert.match(refRule[1], /background:\s*none;/);
+  assert.match(refRule[1], /border:\s*0;/);
+  assert.doesNotMatch(refRule[1], /border-radius/);
+  const refHoverRule =
+      /\.dshAnnoFormulaRef:hover,\s*\.dshAnnoUserTag\.dshAnnoFormulaRef:hover,\s*\n\.dshAnnoReplyTag\.dshAnnoFormulaRef:hover\s*\{([^}]*)\}/.exec(css);
+  assert.ok(refHoverRule, 'missing .dshAnnoFormulaRef hover rule');
+  assert.match(refHoverRule[1], /text-decoration:\s*underline/);
+  assert.doesNotMatch(refHoverRule[1], /background/);
   assert.match(css, /\.dshAnnoTipFormula\s*\{[^}]*overflow-x:\s*auto/);
   assert.match(css, /\.dshAnnoBangPickerOption\.is-formula \.dshAnnoBangPickerToken\s*\{[^}]*var\(--dshAnnoFormula\)/);
+});
+
+test('styles: hover previews paint prose and formulas with the body ink', () => {
+  const css = source('styles');
+  // The preview card keeps the host's primary label colour as its base ink.
+  assert.match(css,
+      /\.dshAnnoBar, \.dshAnnoEditor, \.dshAnnoTip,[^{]*\{[^}]*color:\s*var\(--dsw-alias-label-primary, #e6e6e6\)/);
+  // Every prose block and the KaTeX formula inside a preview inherits that
+  // primary ink; the rule never dims opacity or falls back to a secondary tone.
+  const tipInk = new RegExp('\\.dshAnnoTip, \\.dshAnnoTipLead, \\.dshAnnoTipQuote, ' +
+      '\\.dshAnnoTipNote, \\.dshAnnoTipContext,\\s*\\n' +
+      '\\.dshAnnoTipFormula, \\.dshAnnoTip \\.dshAnnoTipFormula \\.katex,\\s*\\n' +
+      '\\.dshAnnoTip \\.dshAnnoTipFormula \\.katex-display\\s*\\{([^}]*)\\}').exec(css);
+  assert.ok(tipInk, 'missing hover-preview ink rule');
+  assert.match(tipInk[1], /color:\s*var\(--dsw-alias-label-primary, inherit\);/);
+  assert.doesNotMatch(tipInk[1], /opacity/);
+  assert.doesNotMatch(tipInk[1], /label-secondary/);
+  const leadRule = /\.dshAnnoTipLead\s*\{([^}]*)\}/.exec(css);
+  assert.ok(leadRule, 'missing .dshAnnoTipLead rule');
+  assert.doesNotMatch(leadRule[1], /label-secondary/);
+  const contextRule = /\.dshAnnoTipContext\s*\{([^}]*)\}/.exec(css);
+  assert.ok(contextRule, 'missing .dshAnnoTipContext rule');
+  assert.doesNotMatch(contextRule[1], /label-secondary/);
+  // Host MarkdownText roots mounted inside a preview declare their own ink; the
+  // compact root's tertiary tone would beat the card's inherited colour on the
+  // child element. The preview therefore recolours them to the card ink, and the
+  // doubled attribute keeps the rule ahead of the host's `.markdown.compact`.
+  const compactRootRule = new RegExp('\\.dshAnnoTip \\[data-markdown-variant="compact"\\]' +
+      '\\[data-markdown-variant="compact"\\]\\s*\\{([^}]*)\\}').exec(css);
+  assert.ok(compactRootRule, 'missing rule for the official compact Markdown root in a preview');
+  assert.match(compactRootRule[1], /color:\s*inherit;/);
+  assert.doesNotMatch(compactRootRule[1], /label-(secondary|tertiary)|opacity/);
+});
+
+test('styles: picker excerpts and formulas share the popup primary ink', () => {
+  const css = source('styles');
+  // The excerpt under a token is reading text, not secondary chrome.
+  const hintRule = /\n\.dshAnnoBangPickerHint \{([^}]*)\}/.exec(css);
+  assert.ok(hintRule, 'missing .dshAnnoBangPickerHint rule');
+  assert.match(hintRule[1], /color:\s*var\(--dshAnnoUiInk\);/);
+  assert.doesNotMatch(hintRule[1], /--dshAnnoUiMuted|label-(secondary|tertiary)|opacity/);
+  // The official compact Markdown root declares a tertiary ink on the mounted
+  // child; inside the picker it inherits the popup ink instead. The doubled
+  // attribute outranks the host's `.markdown.compact` pair.
+  const compactRootRule = new RegExp('\\.dshAnnoBangPicker \\[data-markdown-variant="compact"\\]' +
+      '\\[data-markdown-variant="compact"\\]\\s*\\{([^}]*)\\}').exec(css);
+  assert.ok(compactRootRule, 'missing rule for the official compact Markdown root in the picker');
+  assert.match(compactRootRule[1], /color:\s*inherit;/);
+  assert.doesNotMatch(compactRootRule[1], /label-(secondary|tertiary)|opacity/);
+  // KaTeX (inline in a label/excerpt or a display preview) uses that same ink.
+  const katexInk = new RegExp('\\.dshAnnoBangPickerFormula \\.katex, ' +
+      '\\.dshAnnoBangPickerFormula \\.katex-display,\\s*\\n' +
+      '\\.dshAnnoBangPickerLabel \\.katex, \\.dshAnnoBangPickerHint \\.katex\\s*\\{([^}]*)\\}').exec(css);
+  assert.ok(katexInk, 'missing picker KaTeX ink rule');
+  assert.match(katexInk[1], /color:\s*var\(--dshAnnoUiInk\);/);
+  assert.doesNotMatch(katexInk[1], /opacity|label-(secondary|tertiary)/);
+});
+
+test('styles: the picker flows display tags inline instead of over the formula', () => {
+  const css = source('styles');
+  assert.match(css,
+      /\.dshAnnoBangPickerFormula \.katex-display > \.katex > \.katex-html > \.tag,\s*\n\.dshAnnoBangPickerFormula \.katex-tag\s*\{[^}]*position:\s*static !important;/);
+  assert.match(css, /\.dshAnnoBangPickerFormula \.katex-tag\s*\{[^}]*float:\s*none !important;/);
+  assert.match(css, /\.dshAnnoBangPickerFormula \.katex-tag\s*\{[^}]*display:\s*inline-block;/);
+  assert.match(css, /\.dshAnnoBangPickerFormula \.katex-tag\s*\{[^}]*margin-left:\s*1\.2em;/);
 });
 
 test('badge: streaming rows are skipped and stale ids are cleaned on the next pass', () => {
@@ -1789,6 +1987,14 @@ function chipDockHarness(opts = {}) {
   return {
     document, seat, chips, dock, timers,
     refresh() { dock.schedule(0); return fire('chipDock'); },
+    setOccurrences(refs) {
+      snapshot = {
+        ...snapshot,
+        occurrences: refs.map((ref, index) => ({
+          source: 'annotate', ref, occurrenceId: index + 1
+        }))
+      };
+    },
     attach(ref, content = [text('!' + ref + '!')]) {
       const chip = element('span', {'data-composer-chip': 'annotate'}, content);
       seat.appendChild(chip);
@@ -1874,6 +2080,30 @@ test('composer chip: formula chips get data-dsh-anno-chip-kind without touching 
   // A second pass must not rewrite the identical attribute value.
   harness.refresh();
   assert.equal(writes, 1);
+});
+
+test('composer chip: a transient id mismatch never pairs chips by position', () => {
+  const harness = chipDockHarness();
+  harness.attach('2-1');
+  harness.attach('2-2');
+  harness.refresh();
+  assert.ok(harness.document.body.querySelector('.dshAnnoChipDel'),
+      'matching ids paint both close buttons');
+
+  // A React/Lexical commit briefly publishes the next ids for the same chips.
+  harness.setOccurrences(['2-2', '2-3']);
+  harness.refresh();
+  assert.equal(harness.document.body.querySelector('.dshAnnoChipDel'), null,
+      'mismatched text ids tear the dock down instead of deleting the wrong occurrence');
+
+  // Id-less fixture/compat chips still pair by document order.
+  const bare = chipDockHarness();
+  bare.attach('2-1', [text('无编号占位')]);
+  bare.attach('2-2', [text('另一个占位')]);
+  bare.refresh();
+  const button = bare.document.body.querySelector('.dshAnnoChipDel');
+  assert.ok(button, 'id-less equal-count chips keep the positional fallback');
+  assert.equal(button.getAttribute('data-dsh-anno-chip-del'), '2-1');
 });
 
 test('composer chip: stripTitles marks formula chips on first paint before refresh', () => {
@@ -3049,4 +3279,303 @@ test('regression: placeTip falls back to right, left, and maxHeight scroll witho
   const topC = parseInt(tipC.style.top, 10);
   assert.equal(topC, 150 - 8 - 134);
   assert.ok(topC + 134 <= capTight.rect.top - 8, 'capped tip must not cover the clip');
+});
+
+test('regression: the capped tip keeps one stable maxHeight across ResizeObserver callbacks', () => {
+  const h = adaptiveOverlayHarness({innerWidth: 320, innerHeight: 280, withResizeObserver: true});
+  const capsule = element('span', {'data-dsh-anno-formula-ref': 'F2-1', text: 'F2-1'});
+  capsule.rect = {left: 120, top: 150, right: 200, bottom: 170, width: 80, height: 20};
+  h.body.appendChild(capsule);
+  const rawCreate = h.document.createElement;
+  h.document.createElement = tag => {
+    const node = rawCreate(tag);
+    node.offsetWidth = 240;
+    node.offsetHeight = 240;
+    return node;
+  };
+  h.overlays.onMouseOver({target: capsule});
+  h.fire('formulaTipShow');
+  const tip = h.body.querySelector('.dshAnnoTip');
+  assert.equal(tip.style.maxHeight, '134px');
+  assert.equal(parseInt(tip.style.top, 10), 8);
+
+  // Record every maxHeight write from here on: a ResizeObserver callback must
+  // never clear and re-apply the same cap (that forces layout and can retrigger
+  // the observer forever).
+  const capWrites = [];
+  const styleTarget = tip.style;
+  tip.style = new Proxy(styleTarget, {
+    set(target, prop, value) {
+      if (prop === 'maxHeight') capWrites.push(value);
+      target[prop] = value;
+      return true;
+    }
+  });
+
+  // The browser applies the cap: the border box shrinks to the clamped height.
+  tip.offsetHeight = 134;
+  h.observers[0].trigger();
+  assert.equal(tip.style.maxHeight, '134px');
+  assert.equal(parseInt(tip.style.top, 10), 8);
+  assert.deepEqual(capWrites, [], 'a stable cap must not be rewritten');
+
+  // An identical-size callback is a no-op and never re-runs placement.
+  const left = tip.style.left, top = tip.style.top, cap = tip.style.maxHeight;
+  h.observers[0].trigger();
+  h.observers[0].trigger();
+  assert.equal(tip.style.left, left);
+  assert.equal(tip.style.top, top);
+  assert.equal(tip.style.maxHeight, cap);
+  assert.deepEqual(capWrites, []);
+});
+
+// ================= 12. unified dashed underlines (math & code blocks) =================
+test('mergeUnderlineRects: prose + tall inline fraction on one visual line merge at max(bottom)', () => {
+  const segments = mergeUnderlineRects([
+    {left: 20, right: 80, top: 110, bottom: 126},
+    {left: 80, right: 130, top: 100, bottom: 138},
+    {left: 130, right: 200, top: 110, bottom: 126},
+    // Second visual line stays separate.
+    {left: 20, right: 110, top: 146, bottom: 162}
+  ]);
+  assert.deepEqual(segments, [
+    {left: 20, right: 200, bottom: 138},
+    {left: 20, right: 110, bottom: 162}
+  ]);
+});
+
+test('mergeUnderlineRects: multi-line code block tokens in one blockGroup collapse to one bottom segment', () => {
+  const segments = mergeUnderlineRects([
+    {left: 30, right: 90, top: 200, bottom: 218, blockGroup: 'block-1'},
+    {left: 90, right: 220, top: 200, bottom: 218, blockGroup: 'block-1'},
+    {left: 30, right: 150, top: 220, bottom: 238, blockGroup: 'block-1'},
+    {left: 30, right: 110, top: 240, bottom: 258, blockGroup: 'block-1'}
+  ]);
+  assert.deepEqual(segments, [
+    {left: 30, right: 220, bottom: 258}
+  ]);
+});
+
+test('syncUnifiedUnderlines: inline math + prose draws one continuous segment at max(bottom) and unwraps cleanly', () => {
+  const row = element('div', {'data-chat-node-key': 'row-math'});
+  row.rect = {left: 10, top: 50, right: 310, bottom: 170, width: 300, height: 120};
+  const p = element('p');
+  const before = element('span', {
+    className: 'dshAnnoOwn dshAnnoMark',
+    'data-dsh-anno-id': '2-1',
+    'data-dsh-anno-cluster': 'row-math|2-1',
+    text: '前面文字'
+  });
+  before.rect = {left: 20, top: 70, right: 80, bottom: 86, width: 60, height: 16};
+  const formula = element('span', {
+    className: 'katex dshAnnoMark dshAnnoAtomic',
+    'data-dsh-anno-id': '2-1',
+    'data-dsh-anno-cluster': 'row-math|2-1'
+  });
+  formula.rect = {left: 80, top: 62, right: 130, bottom: 98, width: 50, height: 36};
+  const after = element('span', {
+    className: 'dshAnnoOwn dshAnnoMark',
+    'data-dsh-anno-id': '2-1',
+    'data-dsh-anno-cluster': 'row-math|2-1',
+    text: '后面文字'
+  });
+  after.rect = {left: 130, top: 70, right: 200, bottom: 86, width: 70, height: 16};
+  p.append(before, formula, after);
+  row.appendChild(p);
+  decorationDocument.body.appendChild(row);
+
+  syncUnifiedUnderlines(row);
+
+  assert.equal(row.classList.contains('dshAnnoHasUnifiedLayer'), true);
+  assert.equal(before.classList.contains('dshAnnoMarkUnified'), true);
+  assert.equal(formula.classList.contains('dshAnnoMarkUnified'), true);
+  assert.equal(after.classList.contains('dshAnnoMarkUnified'), true);
+  const layer = row.querySelector('.dshAnnoUnderlineLayer');
+  assert.ok(layer, 'unified underline overlay layer must be mounted');
+  assert.equal(layer.getAttribute('aria-hidden'), 'true');
+  const segs = layer.querySelectorAll('.dshAnnoUnderlineSeg');
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].style.left, '10px');
+  assert.equal(segs[0].style.top, '49px');
+  assert.equal(segs[0].style.width, '180px');
+
+  unwrapRow(row);
+  assert.equal(row.querySelector('.dshAnnoUnderlineLayer'), null);
+  assert.equal(row.classList.contains('dshAnnoHasUnifiedLayer'), false);
+  assert.equal(formula.classList.contains('dshAnnoMarkUnified'), false);
+});
+
+test('syncUnifiedUnderlines: multi-line pre code block tokens merge into one bottom segment', () => {
+  const row = element('div', {'data-chat-node-key': 'row-code'});
+  row.rect = {left: 0, top: 100, right: 400, bottom: 300, width: 400, height: 200};
+  const pre = element('pre');
+  const code = element('code');
+  const tok1 = element('span', {
+    className: 'dshAnnoOwn dshAnnoMark',
+    'data-dsh-anno-id': '3-1',
+    'data-dsh-anno-cluster': 'row-code|3-1',
+    text: 'const'
+  });
+  tok1.rect = {left: 24, top: 120, right: 70, bottom: 138, width: 46, height: 18};
+  const tok2 = element('span', {
+    className: 'dshAnnoOwn dshAnnoMark',
+    'data-dsh-anno-id': '3-1',
+    'data-dsh-anno-cluster': 'row-code|3-1',
+    text: ' value = 42;'
+  });
+  tok2.rect = {left: 70, top: 120, right: 210, bottom: 138, width: 140, height: 18};
+  const tok3 = element('span', {
+    className: 'dshAnnoOwn dshAnnoMark',
+    'data-dsh-anno-id': '3-1',
+    'data-dsh-anno-cluster': 'row-code|3-1',
+    text: 'return value;'
+  });
+  tok3.rect = {left: 24, top: 142, right: 160, bottom: 160, width: 136, height: 18};
+  code.append(tok1, tok2, tok3);
+  pre.appendChild(code);
+  row.appendChild(pre);
+  decorationDocument.body.appendChild(row);
+
+  syncUnifiedUnderlines(row);
+
+  assert.equal(row.classList.contains('dshAnnoHasUnifiedLayer'), true);
+  assert.equal(tok1.classList.contains('dshAnnoMarkUnified'), true);
+  assert.equal(tok2.classList.contains('dshAnnoMarkUnified'), true);
+  assert.equal(tok3.classList.contains('dshAnnoMarkUnified'), true);
+  const segs = row.querySelectorAll('.dshAnnoUnderlineSeg');
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].style.left, '24px');
+  assert.equal(segs[0].style.top, '61px');
+  assert.equal(segs[0].style.width, '186px');
+
+  unwrapRow(row);
+  assert.equal(row.querySelector('.dshAnnoUnderlineLayer'), null);
+  assert.equal(row.classList.contains('dshAnnoHasUnifiedLayer'), false);
+});
+
+test('syncUnifiedUnderlines: falls back cleanly on zero-box synthetic DOM and skips plain prose', () => {
+  const zeroRow = element('div', {'data-chat-node-key': 'row-zero'});
+  zeroRow.rect = {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0};
+  const formula = element('span', {
+    className: 'katex dshAnnoMark dshAnnoAtomic',
+    'data-dsh-anno-id': '4-1',
+    'data-dsh-anno-cluster': 'row-zero|4-1'
+  });
+  formula.rect = {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0};
+  zeroRow.appendChild(formula);
+  syncUnifiedUnderlines(zeroRow);
+  assert.equal(zeroRow.querySelector('.dshAnnoUnderlineLayer'), null);
+  assert.equal(formula.classList.contains('dshAnnoMarkUnified'), false);
+
+  const proseRow = element('div', {'data-chat-node-key': 'row-prose'});
+  proseRow.rect = {left: 0, top: 0, right: 300, bottom: 80, width: 300, height: 80};
+  const plain = element('span', {
+    className: 'dshAnnoOwn dshAnnoMark',
+    'data-dsh-anno-id': '4-2',
+    'data-dsh-anno-cluster': 'row-prose|4-2',
+    text: '纯文本批注'
+  });
+  plain.rect = {left: 10, top: 10, right: 90, bottom: 26, width: 80, height: 16};
+  proseRow.appendChild(plain);
+  syncUnifiedUnderlines(proseRow);
+  assert.equal(proseRow.querySelector('.dshAnnoUnderlineLayer'), null);
+  assert.equal(plain.classList.contains('dshAnnoMarkUnified'), false);
+});
+
+test('syncUnifiedUnderlines: Plan 3b grid display formula measures right-column > .katex and never spans left gutter', () => {
+  // 1) Formula clip + annotation on display math (with left-gutter .dshAnnoDisplayTags).
+  const row = element('div', {'data-chat-node-key': 'row-grid-math'});
+  row.rect = {left: 10, top: 40, right: 410, bottom: 260, width: 400, height: 220};
+
+  const display = element('span', {
+    className: 'katex-display dshAnnoFormulaHost dshAnnoMark dshAnnoAtomic',
+    'data-dsh-anno-id': '2-1',
+    'data-dsh-anno-cluster': 'row-grid-math|2-1',
+    'data-dsh-anno-formula-id': 'F2-1'
+  });
+  // Full grid box spans column 1 ([F2-1] at x=20..64) + gap + column 2 (x=72..400).
+  display.rect = {left: 20, top: 60, right: 400, bottom: 112, width: 380, height: 52};
+  const innerKatex = element('span', {className: 'katex'});
+  // Column 2 centered formula hugs x=160..312.
+  innerKatex.rect = {left: 160, top: 62, right: 312, bottom: 106, width: 152, height: 44};
+  const tags = element('span', {className: 'dshAnnoOwn dshAnnoDisplayTags'});
+  tags.rect = {left: 20, top: 70, right: 64, bottom: 104, width: 44, height: 34};
+  display.append(innerKatex, tags);
+
+  // 2) Tagged display math (\tag{}) with .dshAnnoDisplayTags only (no dshAnnoFormulaHost):
+  // right column > .katex spans full column 2 width (x=72..400) including .katex-tag.
+  const taggedDisplay = element('span', {
+    className: 'katex-display dshAnnoMark dshAnnoAtomic',
+    'data-dsh-anno-id': '2-2',
+    'data-dsh-anno-cluster': 'row-grid-math|2-2'
+  });
+  taggedDisplay.rect = {left: 20, top: 130, right: 400, bottom: 180, width: 380, height: 50};
+  const taggedInner = element('span', {className: 'katex'});
+  taggedInner.rect = {left: 72, top: 132, right: 400, bottom: 174, width: 328, height: 42};
+  taggedInner.appendChild(element('span', {className: 'katex-tag', text: '(1)'}));
+  const taggedGroup = element('span', {className: 'dshAnnoOwn dshAnnoDisplayTags'});
+  taggedDisplay.append(taggedInner, taggedGroup);
+
+  // 3) Plain non-grid display math (no .dshAnnoFormulaHost and no .dshAnnoDisplayTags):
+  // preserves existing outer-box measurement.
+  const plainDisplay = element('span', {
+    className: 'katex-display dshAnnoMark dshAnnoAtomic',
+    'data-dsh-anno-id': '2-3',
+    'data-dsh-anno-cluster': 'row-grid-math|2-3'
+  });
+  plainDisplay.rect = {left: 20, top: 196, right: 400, bottom: 236, width: 380, height: 40};
+  const plainInner = element('span', {className: 'katex'});
+  plainInner.rect = {left: 150, top: 198, right: 270, bottom: 232, width: 120, height: 34};
+  plainDisplay.appendChild(plainInner);
+
+  row.append(display, taggedDisplay, plainDisplay);
+  decorationDocument.body.appendChild(row);
+
+  syncUnifiedUnderlines(row);
+
+  const segs = Array.from(row.querySelectorAll('.dshAnnoUnderlineSeg'));
+  assert.equal(segs.length, 3);
+  // First segment: right-column centered formula only (left = 160 - 10 = 150px, width = 152px).
+  assert.equal(segs[0].style.left, '150px');
+  assert.equal(segs[0].style.width, '152px');
+  assert.equal(segs[0].style.top, '67px');
+  // Second segment: right-column tagged formula only (left = 72 - 10 = 62px, width = 328px).
+  assert.equal(segs[1].style.left, '62px');
+  assert.equal(segs[1].style.width, '328px');
+  assert.equal(segs[1].style.top, '135px');
+  // Third segment: non-grid display math keeps outer rect (left = 20 - 10 = 10px, width = 380px).
+  assert.equal(segs[2].style.left, '10px');
+  assert.equal(segs[2].style.width, '380px');
+});
+
+test('decorateRowFormulas: re-syncs unified underline after mounting grid left gutter on a marked display formula', () => {
+  activeDocument = decorationDocument;
+  const row = element('div', {'data-chat-turn': '2', 'data-chat-node-key': 'row-grid-resync'});
+  row.rect = {left: 10, top: 50, right: 410, bottom: 180, width: 400, height: 130};
+  const display = element('span', {
+    className: 'katex-display dshAnnoMark dshAnnoAtomic',
+    'data-dsh-anno-id': '2-1',
+    'data-dsh-anno-cluster': 'row-grid-resync|2-1'
+  });
+  display.rect = {left: 20, top: 70, right: 400, bottom: 120, width: 380, height: 50};
+  const innerKatex = element('span', {className: 'katex'});
+  innerKatex.rect = {left: 140, top: 72, right: 320, bottom: 114, width: 180, height: 42};
+  display.appendChild(innerKatex);
+  row.appendChild(display);
+  decorationDocument.body.appendChild(row);
+
+  // Before decorateRowFormulas runs, display has no left gutter so underline spans full outer box.
+  syncUnifiedUnderlines(row);
+  let segs = row.querySelectorAll('.dshAnnoUnderlineSeg');
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].style.left, '10px');
+  assert.equal(segs[0].style.width, '380px');
+
+  // After decorateRowFormulas mounts .dshAnnoFormulaHost + .dshAnnoDisplayTags, the underline
+  // must immediately re-sync to column 2 (> .katex) without waiting for resize.
+  decorateRowFormulas(row, [{id: 'F2-1', turn: 2, index: 1, element: display, messageKey: 'row-grid-resync'}]);
+  segs = row.querySelectorAll('.dshAnnoUnderlineSeg');
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].style.left, '130px');
+  assert.equal(segs[0].style.width, '180px');
 });

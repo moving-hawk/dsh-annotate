@@ -432,7 +432,10 @@ function createAnnotationReader(options) {
     if (scrollToAnchor !== false) {
       var bodyRect = current.body.getBoundingClientRect();
       var targetRect = target.getBoundingClientRect();
-      current.body.scrollTop += targetRect.top - bodyRect.top - current.body.clientHeight / 2 + targetRect.height / 2;
+      // A target already fully inside the reader stays put: centering it would
+      // push the first-line heading out of the viewport on the opening pass.
+      if (targetRect.top < bodyRect.top || targetRect.bottom > bodyRect.bottom)
+        current.body.scrollTop += targetRect.top - bodyRect.top - current.body.clientHeight / 2 + targetRect.height / 2;
     }
   }
 

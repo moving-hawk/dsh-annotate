@@ -3,3 +3,4 @@ node_modules/
 .screenshots/
 __pycache__/
 *.pyc
+MODELS.md

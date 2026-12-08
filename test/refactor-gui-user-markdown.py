@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.17.3 sent user message Markdown rendering: synthetic-host black-box suite.
+"""Sent user message Markdown rendering: synthetic-host black-box suite.
 
 The host renders a sent user message as a plain inline text node inside
 `div[data-message-bubble]`; the plugin hides that bubble (keeping it as the
@@ -353,7 +353,7 @@ def run_suite(driver, wait):
                 time.sleep(0.3)
         raise last
 
-    # v0.17.3 question quote blocks. The contract is selector-based:
+    # Question quote blocks. The contract is selector-based:
     # .dshAnnoQuoteBlock[data-dsh-anno-quote] with a weakened
     # [data-dsh-anno-quote-origin] and a normal [data-dsh-anno-quote-note].
     QUOTE_DUMP_DEF = r'''
@@ -422,7 +422,7 @@ window.__quoteDump = function(rich){
 
     def check_quote_block(dump, anno_id, label, expect_note=True,
                           expect_katex_origin=0, expect_code=False):
-        """Shared v0.17.3 quote-block invariants for one block in a message."""
+        """Shared quote-block invariants for one block in a message."""
         block = None
         for entry in (dump or {}).get('blocks', []):
             if entry['id'] == anno_id:
@@ -705,7 +705,7 @@ return t?{text:t.innerText,katex:t.querySelectorAll('.katex').length,
           plain_tip['rich'] == 0, plain_tip)
     hide_tip()
 
-    # ------------------------- phase 4b: v0.17.3 question quote blocks
+    # ------------------------- phase 4b: question quote blocks
     quote_helper()
     quote_evidence = {'version': state['version'], 'cases': {}, 'checks': []}
 
@@ -1257,7 +1257,7 @@ LEGACY_GET_ROW = ('return document.querySelector(\'#transcript '
 
 
 def run_legacy_fence_after(driver, wait):
-    """v0.17.3 after regression for the legacy `1. ``` ` sent message.
+    """After regression for the legacy `1. ``` ` sent message.
 
     The user's already-sent message text (list marker and fence opener on the
     same line) is injected through the fixture helper and must now render as

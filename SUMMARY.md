@@ -1,4 +1,33 @@
-# dsh-annotate 重构验收摘要
+# dsh-annotate 验证基线与验收摘要
+
+## v0.18.2 自动化验证基线（当前）
+
+- 日期：**2026-12-07**；版本：**0.18.2**；分支：`dev/polish`。
+- 全量校验命令：`npm run verify`（依次执行 `node scripts/build.mjs`、`tsc --noEmit`、`eslint .`、`node scripts/build.mjs --check`、`node --check lib/client.js`、`node --check index.mjs`、`node --test test/*.test.mjs`）；全量门禁与 9 个测试文件均已全绿通过（退出码 `0`）。
+- 单元测试结果：**396/396 通过**（0 失败，0 跳过，0 取消；全量运行耗时约 `2.2 s`）。覆盖范围包括文本边界与 Markdown 预处理（`markdownKeepBreaks`、`escapeHtmlAngles`、`normalizeLegacyFences`）、公式投影/局部提取与 Formula Clip CSS Grid 左栏纯文字角标/引用样式契约（无边框无底色、悬停预览正文主色）（`extractDisplayFormulas`、`partialFormulaText`、`--dshAnnoFormula` `@supports (color: light-dark(...))` 降级与暗色兜底、3b 网格右栏 `> .katex` 统一虚线测量与 `decorateRowFormulas` 触发重算）、追问轮次统一至来源回复轮（`addAnnotation`、`requoteToSourceTurn`、`noteCopyCandidate`、无跨轮自动改号、跨轮暂存条与侧栏「待发送」Tab 分组/排序、Fork `1..cut` 继承与 `counters` 重算、`sentTurn` 收据与 `sentTurn <= cut` 继承排除、`atSeq` 切点解析与子会话轮次向下收敛、无轮次 durable 行的回填任务保留、旧记录发送轮次按 `receiptOffset` 定位）、草稿改写与原子回滚（`deleteAnno` 在 `draftProjection() === null` 时的 fail-closed 保护、`rewriteDraftTags`、`editDraft`、同轮已发送/未发送共存重排保护）、tip 观察器替换与悬停预览、排序健壮性（`byCreation` / `historyByC` / `historyPendingOrder` / `historyOverlapsFor`）、大纲几何签名/滚动跟随/指针与忙态守卫、Reader 定位与剪贴板降级、安装脚本与 9 项插件设置，共 9 个测试文件：
+  - [composer-ux.test.mjs](<test/composer-ux.test.mjs>)
+  - [formula-clip.test.mjs](<test/formula-clip.test.mjs>)
+  - [install.test.mjs](<test/install.test.mjs>)
+  - [outline.test.mjs](<test/outline.test.mjs>)
+  - [perf-pruning.test.mjs](<test/perf-pruning.test.mjs>)
+  - [pure.test.mjs](<test/pure.test.mjs>)
+  - [reader.test.mjs](<test/reader.test.mjs>)
+  - [refactor.test.mjs](<test/refactor.test.mjs>)
+  - [settings.test.mjs](<test/settings.test.mjs>)
+- 性能基准实测（`node test/perf-bench.mjs`，合成工作负载：10 rows、3,894 KaTeX、84 headings、93 factorial bangs、193.9 KB）：
+
+| 基准项目 | 优化前 | 优化后 | 加速比 | 关键指标变化 |
+|---|---|---|---|---|
+| `decoratableTextNodes`（10 rows, 3,894 KaTeX） | `319.47 ms` | `6.66 ms` | **48.0x** | `acceptNode` 31,329 → 8,133；`closest` 31,329 → 10 |
+| `hasUntaggedReply`（10 rows, 93 factorial bangs） | `328.76 ms` | `6.74 ms` | **48.8x** | `createTreeWalker` 10 → 0；`acceptNode` 31,329 → 0 |
+| `outline.refresh()`（84 headings 稳态） | `395.64 ms` | `301 ms` | **1.3x** | `headingRect` 84 → 0；`scrollerRect` 85 → 1 |
+| 稳态周期巡检（`maintainAssistantRows + decorateAll({safety: true})`） | `891.53 ms` | `54.08 ms` | **16.5x** | `createTreeWalker` 13 → 0；`acceptNode` 45,746 → 0；`closest` 45,746 → 0；`headingRect` 84 → 0；`scrollerRect` 85 → 0 |
+
+*(注：上表性能基准与单元测试耗时均为**当前运行环境实测值**，同机重复运行存在约 ±10% 正常波动；上述 396 项 Node 单测（9 个 `test/*.test.mjs` 文件）与 `perf-bench.mjs` 运行于合成 DOM / 桩环境，不触碰真实 `~/.dsh/sessions`；本轮未运行隔离 Firefox GUI 套件，上述结果亦不代表真实宿主生产环境（`:3080`）端到端验收。操作说明见 [README](<README.md>)，架构与配置契约见 [DESIGN](<DESIGN.md>)。)*
+
+---
+
+## 历史归档：v0.17.3 GUI 联调审计记录（2026-11-05）
 
 - 日期：**2026-11-05**；版本：**0.17.3**；分支：`master`。
 - 测试环境：系统 Firefox 159.0.1、Selenium 4.47.0、系统 geckodriver。
@@ -7,15 +36,15 @@
 
 ---
 
-## 1. 首轮黑盒审计实测（v0.17.3 基线状态）
+### 1. 首轮黑盒审计实测（v0.17.3 基线状态）
 
 由独立审计（Terra）在真实 Firefox 下对合成 Fixture 与隔离 Host 进行纯 GUI 黑盒验证。
 
-### 1.1 通过项
+#### 1.1 通过项
 - **Fixture 交互通过项**：悬浮工具条弹出、待发送状态 hover 提示、输入框编号转换为引用 chip、三 Tab 侧栏展示与折叠、Reader 原文预览浮窗、笔记完整 CRUD 链路。
 - **隔离 Host 交互通过项**：在隔离真实宿主（`http://127.0.0.1:38380/`，挂载隔离 profile 与本地确定性 provider）中，完成真实的文本输入、发送与本地模型回复流转。
 
-### 1.2 发现并确认的 2 个 GUI 失败缺陷
+#### 1.2 发现并确认的 2 个 GUI 失败缺陷
 1. **Fixture 环境未知/无效 token 前置吞没前文**：
    - 现象：在输入包含未登记或无效的 `!n-m!` 编号且其后存在有效引用时，分段解析逻辑过早截断文本，导致未知 token 之前的正常文本丢失。
    - 证据截图：[14_t13_unknown_before_el.png](<.screenshots/audit-20261105/14_t13_unknown_before_el.png>)、[15_t13_unknown_after_el.png](<.screenshots/audit-20261105/15_t13_unknown_after_el.png>)。
@@ -23,22 +52,22 @@
    - 现象：宿主原生消息气泡被插件替换为富文本容器后，原生 `@` 会话引用卡片（`[data-ref-chip]`）随原生气泡一并被隐藏（虽然 `@` 纯文本与 summary 仍存，但原生交互 chip 不可见）。
    - 证据截图：[05_host_native_reference_before_el.png](<.screenshots/audit-20261105/host-final/05_host_native_reference_before_el.png>)、[07_host_native_context.png](<.screenshots/audit-20261105/host-final/07_host_native_context.png>)。
 
-### 1.3 明确未验证与阻塞项
+#### 1.3 明确未验证与阻塞项
 - **未验证场景**：深色模式、宿主刷新切会话、附件列表（attachments，位于 bubble 外部）与气泡内附加块（extraBlocks）的真实共存、分屏布局、编辑器拖动小高度/长文本。
 - **窄屏边界说明**：窄屏仅有 500x700 fixture 空侧栏截图判读，不能宣称真实 host 通过。
 - **测试阻塞项**：自动化驱动模拟选区失败，剪贴板复制路径在黑盒驱动中被阻塞。
 
 ---
 
-## 2. 修复后自动回归与 GUI 复验
+### 2. 修复后自动回归与 GUI 复验
 
 针对首轮发现的 2 个缺陷，代码修复后通过了全量自动化回归套件，并由独立审计（Terra）完成针对性 GUI 复验。
 
-### 2.1 修复逻辑与契约明确
+#### 2.1 修复逻辑与契约明确
 - **未知 token 安全隔离**：重构 `planUserRich` 分段状态机，分离输出边界 `cursor` 与正则游标 `scan`，未识别或未加载编号严格按普通字面文本输出，不吞没前文；`locateLooseRow` 容错匹配严格锚定当前 token 起点，防止跨后续同 id 引用吞文。
 - **原生控件优先降级守卫**：引入 `userRichHasNativeContent` 守卫。若原生气泡内包含原生按钮（`button`、`[role="button"]`）或会话引用卡片（`[data-ref-chip]`），插件主动放弃富文本容器接管，完整保留宿主原生纯文本气泡展示。结构边界清晰：附件列表（attachments）位于 bubble 外部；附加块（extraBlocks）位于 bubble 内部（现已由按钮守卫与合成 button 动态恢复覆盖）。
 
-### 2.2 自动化回归结果（非真实 E2E，全量合成集成）
+#### 2.2 自动化回归结果（非真实 E2E，全量合成集成）
 全量 8 套 Firefox 自动化集成脚本全部以 exit 0 通过，各套件结构化证据如下：
 - **native 动态恢复**：8 项断言通过，见证据 [native-preserve.json](<.screenshots/audit-runtime/evidence/native-preserve.json>)；
 - **官方 renderer**：通过，见证据 [renderer.json](<.screenshots/refactor/evidence/renderer.json>)；
@@ -50,7 +79,7 @@
 
 *(注：状态数与 check 项为观测断言数，非独立测试 case 数量；均属于合成集成验证，不代表真实宿主生产环境 E2E)*。
 
-### 2.3 修复后黑盒 GUI 复验结果（Terra）
+#### 2.3 修复后黑盒 GUI 复验结果（Terra）
 1. **未知 token 吞文修复验证：PASS**
    - 验证环境：Fixture；
    - 表现：输入包含未知编号与有效引用的复合文本后，发送后未知编号保持原样字面显示，前置文本完整保留，不再发生截断或吞文；
@@ -62,7 +91,7 @@
 
 ---
 
-## 3. 明确局限与边界声明
+### 3. 当时记录的局限与边界声明
 
 1. **真实宿主与 Fixture 边界**：Fixture 为严格隔离的合成宿主，主要用于单项交互与几何探针，不可作为真实宿主的端到端验收依据；真实宿主行为由 `:38380` 验证，严禁指向生产 `:3080`。
 2. **原生控件消息不提供富文本排版**：包含原生会话卡片或交互按钮的消息，优先保留宿主原生显示与交互，此类消息明确不接管 Markdown 与追问引用块渲染。
@@ -72,8 +101,8 @@
 
 ---
 
-## 4. 运行环境与审计收尾说明
+### 4. 运行环境与审计收尾说明
 
 1. **测试控制台日志边界**：本次自动化测试使用的 Selenium Firefox 驱动不支持 `get_log('browser')`，因此未采集浏览器底层控制台日志；Fixture 测试套件中注入的 `window.onerror`、未捕获 rejection、CSP 违规监听与网络外连钩子属于集成级断言，不等同于完整的浏览器 console 日志。
 2. **进程与服务状态**：隔离宿主服务 `:38380` 与静态 Fixture 服务 `:38173` 在测试结束后已显式全部关闭，所检查的 38173/38380/3080 三端口中仅 3080 仍监听；所有测试截图与结构化 JSON 均保留在工作区；临时 profile、凭据与缓存已清理（runtime 合成 DSH_HOME、.credentials、登录 token、profile/home/tmp/cache/selenium-cache/provider/workspace/pids/overlay 及 refactor 测试缓存均已清除，token 扫描无命中）。
-3. **操作入口**：相关运行与审计指引见 [AUDIT-RUNTIME](<test/AUDIT-RUNTIME.md>)，实现契约见 [DESIGN](<DESIGN.md>)，用户说明见 [README](<README.md>)。
+3. **操作入口**：实现契约见 [DESIGN](<DESIGN.md>)，用户说明见 [README](<README.md>)。

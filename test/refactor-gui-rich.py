@@ -39,7 +39,7 @@ with firefox('rich') as driver:
         wait.until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'#source-1 [data-dsh-anno-marker]'))==2)
         rich=observe('06-code-question')
         quote=rich['state']['store']['items'][1]['anchor']['quote']
-        # v0.17.2: a code selection is a verbatim plain-text quote, no fence.
+        # A code selection is a verbatim plain-text quote, no fence.
         assert quote==actual.strip(),rich
         assert '```' not in quote and 'javascript' not in quote,quote
         assert rich['state']['store']['items'][1]['anchor']['kind']=='code',rich
@@ -50,7 +50,7 @@ with firefox('rich') as driver:
         rebuilt=observe('07-remounted')
         assert rebuilt['katex']==2 and rebuilt['mathml']==2 and rebuilt['nestedMarkers']==0,rebuilt
         assert rebuilt['state']['store']['items']==before and len(set(m['id'] for m in rebuilt['markers']))==2,rebuilt
-        # v0.16: creating a question never touches the composer; there is no
+        # Creating a question never touches the composer; there is no
         # automatic chip and no insertion/contract rejection beyond the two
         # deliberate fixture guard probes.
         assert rebuilt['state']['draft']=='' and rebuilt['state']['occurrences']==[],rebuilt

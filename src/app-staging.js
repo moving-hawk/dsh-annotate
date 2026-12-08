@@ -14,8 +14,7 @@ function createStagingDock(host, lifetime, store, composer, actions) {
 
   function readDock(sid) {
     if (!sessionMatches(sid)) return null;
-    var turn = host.lastTurn() + 1;
-    var pending = store.pending().filter(function(item) { return item.turn === turn; }).sort(byCreation);
+    var pending = store.pending().slice().sort(byCreation);
     var shell = host.shellOf(sid), snapshot = host.readSnapshot(shell);
     var units = snapshot && host.draftProjection(shell, snapshot);
     var scopes = units ? composerDraftScopes(snapshot.draft, function(id) { return store.get(id); }, units) :

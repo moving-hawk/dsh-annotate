@@ -3,6 +3,7 @@ var STYLE_ID = 'dsh-annotate-style';
 var STORE_PREFIX = 'dsh-annotate/v1/';
 var FORK_CUT_KEY = 'dsh-annotate/v1/fork-cuts';
 var OWN_CLASS = 'dshAnnoOwn';
+var TOKEN_SHORTCUT_RE = /!(?:F?\d+)-(\d+)!/;
 var ROW_SELECTOR = '[data-chat-flow-kind="assistant"][data-chat-node-key],' +
     '[data-chat-flow-kind="assistant-step"][data-chat-node-key]';
 // A durable user message is either a normal transcript row ("user") or a
@@ -419,7 +420,9 @@ function extractDisplayFormulas(markdownText) {
       if (!next) break;
       var index = cursor + next.index;
       var after = index + next.token.length;
-      var close = formulaIndexOfUnescaped(masked, next.token === '$$' ? '$$' : '\\]', after);
+      var isBracket = next.token !== '$$';
+      var closer = isBracket ? '\\]' : '$$';
+      var close = formulaIndexOfUnescaped(masked, closer, after);
       if (close >= 0) {
         var prefix = formulaLeadPrefix(line, index);
         if (prefix) lead = prefix;
@@ -428,12 +431,26 @@ function extractDisplayFormulas(markdownText) {
         cursor = close + next.token.length;
         continue;
       }
-      // A lone opener starts a multi-line block; it ends at the next line
-      // containing the unescaped closing delimiter.
-      var parts = [line.slice(after)], end = i + 1, closedAt = -1;
-      var closer = next.token === '$$' ? '$$' : '\\]';
+      // `\[` is a flow construct: it only opens a block at the start of the
+      // line. Prose before it can only use the same-line `\[...\]` form.
+      if (isBracket && line.slice(0, index).trim()) {
+        cursor = after;
+        continue;
+      }
+      // A lone opener starts a multi-line block, but only an independent `$$`
+      // line is a real flow opener; a `$$` with prose on either side is a bare
+      // delimiter in prose and must not swallow the following paragraphs.
+      var standalone = !isBracket && !line.slice(0, index).trim() &&
+          !line.slice(after).trim();
+      var parts = [line.slice(after)], end = i + 1, closedAt = -1, aborted = false;
       while (end < lines.length) {
-        var at = formulaIndexOfUnescaped(lines[end], closer, 0);
+        // Inline code is opaque: `$$` inside a code span never closes math.
+        var scanned = maskInlineFormulaCode(lines[end]);
+        if (!standalone && (!lines[end].trim() || FORMULA_FENCE_OPEN.test(lines[end]))) {
+          aborted = true;
+          break;
+        }
+        var at = formulaIndexOfUnescaped(scanned, closer, 0);
         if (at >= 0) {
           parts.push(lines[end].slice(0, at));
           closedAt = end;
@@ -441,6 +458,12 @@ function extractDisplayFormulas(markdownText) {
         }
         parts.push(lines[end]);
         end += 1;
+      }
+      if (aborted) {
+        // The opener was bare prose punctuation, not math: resume scanning this
+        // line (and, later, the following lines) instead of consuming to EOF.
+        cursor = after;
+        continue;
       }
       var prefixBlock = formulaLeadPrefix(line, index);
       if (prefixBlock) lead = prefixBlock;
@@ -496,7 +519,8 @@ function annotationRowExact(item) {
 }
 
 function byCreation(a, b) {
-  return (a.createdAt || 0) - (b.createdAt || 0) || (a.c || 0) - (b.c || 0) ||
+  return (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) ||
+      (Number(a.c) || 0) - (Number(b.c) || 0) ||
       (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
 }
 
@@ -692,6 +716,13 @@ function isValidItem(item) {
   if (typeof item.anchor.quote !== 'string' || !item.anchor.quote) return false;
   return true;
 }
+
+// A send turn is only meaningful as a 1-based user-turn number. Records written
+// before `sentTurn` existed (and corrupt values) fail this test, so callers fall
+// back to the legacy `turn`-based rules instead of trusting a bogus number.
+function isValidSentTurn(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
 // Host TokenSpan offsets count each reference, quote, or command as one
 // unit. Rebuild that text from the clipboard projection without touching DOM.
 function draftDetectText(draft, units) {
@@ -790,8 +821,9 @@ function formulaSourceTex(element) {
   return tex.length > FORMULA_TEX_LIMIT ? tex.slice(0, FORMULA_TEX_LIMIT) : tex;
 }
 
-/** @param {Element|null|undefined} row @returns {number} */
-function formulaRowTurn(row) {
+// The 1-based turn a rendered transcript row belongs to. Escalating to the
+// closest `[data-chat-turn]` holder covers rows that do not carry it directly.
+function rowTurnOf(row) {
   if (!row || typeof row.getAttribute !== 'function') return 0;
   var direct = Number(row.getAttribute('data-chat-turn'));
   if (Number.isSafeInteger(direct) && direct > 0) return direct;
@@ -799,6 +831,11 @@ function formulaRowTurn(row) {
   if (!holder) return 0;
   var inherited = Number(holder.getAttribute('data-chat-turn'));
   return Number.isSafeInteger(inherited) && inherited > 0 ? inherited : 0;
+}
+
+/** @param {Element|null|undefined} row @returns {number} */
+function formulaRowTurn(row) {
+  return rowTurnOf(row);
 }
 
 // The valid `.katex-display` blocks of one assistant row, in document order.
@@ -971,10 +1008,14 @@ function createStore() {
       if (raw) {
         var parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.items)) {
-          // v0.16 drops the tNcM/v1 shapes outright: only canonical ids are
-          // loaded, with no legacy migration.
+          // Only canonical ids are loaded; non-canonical records are dropped at
+          // load with no migration.
           data.items = parsed.items.filter(isValidItem).map(function(item) {
             item.type = isNote(item) ? 'note' : 'question';
+            // `sentTurn` is additive: legacy records without it load unchanged,
+            // and a corrupt value is dropped so the fork rule falls back to the
+            // parent's user-message evidence instead of trusting it.
+            if (item.sentTurn != null && !isValidSentTurn(item.sentTurn)) delete item.sentTurn;
             return item;
           });
         }
@@ -1078,6 +1119,27 @@ function createStore() {
     version: function() {
       return rev;
     },
+    // Cheap internal undo point for one mutation: the composer takes it right
+    // before a delete/renumber and restores it when the matching draft rewrite
+    // is rejected, so a failed draft edit never leaves records renumbered
+    // behind a draft that still references the old ids.
+    snapshotData: function() {
+      return {
+        items: JSON.parse(JSON.stringify(data.items)),
+        counters: Object.assign({}, data.counters)
+      };
+    },
+    restoreData: function(snapshot) {
+      if (!snapshot || !Array.isArray(snapshot.items)) return false;
+      data = {
+        items: JSON.parse(JSON.stringify(snapshot.items)),
+        counters: Object.assign({}, snapshot.counters || {})
+      };
+      rev += 1;
+      persist();
+      emit();
+      return true;
+    },
     load: load,
     list: function() {
       return data.items.slice();
@@ -1112,7 +1174,7 @@ function createStore() {
       return true;
     },
     // Delete one record. Deleting a note renumbers that source turn's notes;
-    // deleting an unsent question renumbers that question turn's unsent
+    // deleting an unsent question renumbers that source turn's unsent
     // questions. Sent question numbers never move (and a deleted sent number is
     // not reused). Returns false when the id is unknown, otherwise the
     // {oldId:newId} renumber map (empty object when no id changed).
@@ -1144,53 +1206,39 @@ function createStore() {
       commit();
       return changes;
     },
-    // After a send, move every unsent question to `turn` and number them
-    // consecutively by createdAt, starting after any sent question already in
-    // that turn. Sent questions are untouched. Returns {oldId:newId} or false.
-    movePendingTo: function(turn) {
-      var pending = data.items
-                        .filter(function(item) {
-                          return isQuestion(item) && !item.sentAt;
-                        })
-                        .sort(byCreation);
-      if (!pending.length) return false;
-      var offset = 0, i;
-      for (i = 0; i < data.items.length; i++) {
-        var sent = data.items[i];
-        if (isQuestion(sent) && sent.sentAt && sent.turn === turn && sent.c > offset)
-          offset = sent.c;
-      }
-      var changes = {}, changed = false, touched = {};
-      for (i = 0; i < pending.length; i++) {
-        var item = pending[i];
-        touched[item.turn] = true;
-        var c = offset + i + 1;
-        var id = turn + '-' + c;
-        if (item.turn !== turn || item.c !== c || item.id !== id) {
-          changes[item.id] = id;
-          changed = true;
-          item.turn = turn;
-          item.c = c;
-          item.id = id;
-        }
-      }
-      touched[turn] = true;
-      Object.keys(touched).forEach(function(turnKey) {
-        syncCounter(Number(turnKey), false);
-      });
-      if (!changed) return false;
-      commit();
-      return changes;
-    },
-    markSent: function(ids) {
+    // Mark questions as sent. `target` is either an id array (one optional
+    // `sentTurn` applies to every id) or a Map/plain object keyed by id whose
+    // value is that id's send turn. An already-sent question keeps its original
+    // `sentAt`; its `sentTurn` is written (or confirmed) whenever the caller
+    // supplies a valid turn, so a durable receipt can replace a local echo.
+    markSent: function(target, sentTurn) {
       var at = Date.now();
       var changed = false;
+      var mapped = !!target && typeof target === 'object' && typeof target.indexOf !== 'function';
+      function requested(id) {
+        if (!mapped) return target.indexOf(id) >= 0;
+        if (typeof target.has === 'function') return target.has(id);
+        return Object.prototype.hasOwnProperty.call(target, id);
+      }
+      function turnOf(id) {
+        if (!mapped) return sentTurn;
+        var value = typeof target.get === 'function' ? target.get(id) : target[id];
+        return isValidSentTurn(value) ? value : sentTurn;
+      }
       for (var i = 0; i < data.items.length; i++) {
-        if (isQuestion(data.items[i]) && ids.indexOf(data.items[i].id) >= 0 &&
-            !data.items[i].sentAt) {
-          data.items[i].sentAt = at;
-          changed = true;
+        var item = data.items[i];
+        if (!isQuestion(item) || !requested(item.id)) continue;
+        var turn = turnOf(item.id);
+        var touched = false;
+        if (!item.sentAt) {
+          item.sentAt = at;
+          touched = true;
         }
+        if (isValidSentTurn(turn) && item.sentTurn !== turn) {
+          item.sentTurn = turn;
+          touched = true;
+        }
+        if (touched) changed = true;
       }
       if (changed) commit();
       return changed;

@@ -16,20 +16,35 @@ var OUTLINE_HIDDEN_ATTR = 'data-dsh-anno-hidden-rail';
 var OUTLINE_RAIL_WIDTH = 40;
 var OUTLINE_ANCHORED_LEFT = 12;
 var OUTLINE_MIN_HEIGHT = 140;
+var OUTLINE_TICK_PITCH = 10;
+var OUTLINE_RAIL_INSET = 1;
+var OUTLINE_FADE_PX = 24;
 var OUTLINE_CLOSE_DELAY = 180;
 var OUTLINE_CLOSE_KEY = 'outlineClose';
+var OUTLINE_DEFERRED_TREE_KEY = 'outlineDeferredTree';
 var OUTLINE_REFRESH_KEY = 'outlineRefresh';
 var OUTLINE_SCROLL_KEY = 'outlineScroll';
 var OUTLINE_LOAD_KEY = 'outlineLoad';
 var OUTLINE_NAV_LOCK_KEY = 'outlineNavLock';
 var OUTLINE_LANDING_FRAME_KEY = 'outlineLanding';
 var OUTLINE_FLASH_KEY = 'outlineFlash';
+var OUTLINE_POINTER_GUARD_KEY = 'outlinePointerGuard';
 var OUTLINE_LOAD_RETRIES = 55;
 var OUTLINE_LOAD_RETRY_DELAY = 60;
 var OUTLINE_FLASH_RETRIES = 25;
 var OUTLINE_FLASH_DELAY = 80;
 var OUTLINE_NAV_LOCK_DELAY = 700;
+// A lost pointerup (native drag, window blur, touch cancel) must never leave
+// the Navigator tree frozen behind a stuck pointer-down flag.
+var OUTLINE_POINTER_GUARD_DELAY = 3000;
 var OUTLINE_READING_LINE_OFFSET = 80;
+// Keyboard scrolling is reader intent exactly like a wheel gesture: it must
+// release the landing lock instead of being pulled back to the clicked turn.
+var OUTLINE_SCROLL_KEYS = {
+  PageUp: true, PageDown: true, Home: true, End: true,
+  ArrowUp: true, ArrowDown: true, ' ': true
+};
+var OUTLINE_EDITABLE_SELECTOR = 'input,textarea,select,[contenteditable]';
 var OUTLINE_TURN_TOP_MARGIN = 24;
 var OUTLINE_MIN_RATIO = 0.02;
 var OUTLINE_MAX_RATIO = 0.98;
@@ -47,8 +62,49 @@ var OUTLINE_BLOCK_TAGS = /^(?:P|DIV|LI|H[1-6]|BR|PRE|BLOCKQUOTE|TR|TD|TH|SECTION
 var OUTLINE_OFFICIAL_SKIP =
     '[data-chat-aside],[data-chat-flow],[data-sidebar],[data-session-panel],' +
     '[data-composer-seat],aside';
+var OUTLINE_FLOW_SELECTOR =
+    '[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"],' +
+    '[data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"],' +
+    '[data-chat-flow-kind="system"],[data-chat-flow-kind="assistant"],' +
+    '[data-chat-flow-kind="assistant-step"]';
 
 // ---------------------------- pure helpers ----------------------------
+
+function preferredRailScrollBehavior() {
+  try {
+    if (window && typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return 'auto';
+    }
+  } catch (_) {
+  }
+  return 'smooth';
+}
+
+function computeRailFollowScroll(opts) {
+  var o = opts || {};
+  var viewHeight = Number(o.viewHeight) || 0;
+  var totalHeight = Number(o.totalHeight) || 0;
+  if (!(viewHeight > 0) || !(totalHeight > viewHeight + 1) || o.activeIndex == null)
+    return null;
+  var activeIndex = Number(o.activeIndex);
+  if (!isFinite(activeIndex) || activeIndex < 0) return null;
+  var scrollTop = Number(o.scrollTop) || 0;
+  var markTop = Number(o.markTop) || 0;
+  var markHeight = Number(o.markHeight) || 0;
+  var inset = o.inset != null ? Number(o.inset) : OUTLINE_RAIL_INSET;
+  var pitch = o.pitch != null ? Number(o.pitch) : OUTLINE_TICK_PITCH;
+  var fadePx = o.fadePx != null ? Number(o.fadePx) : OUTLINE_FADE_PX;
+  var placed = o.placed === true;
+  var center = (markHeight > 0 && (markTop > 0 || activeIndex === 0)) ?
+      markTop + markHeight / 2 :
+      activeIndex * pitch + inset + pitch / 2;
+  if (placed && center >= scrollTop + fadePx && center <= scrollTop + viewHeight - fadePx)
+    return null;
+  var target = Math.max(0, Math.min(totalHeight - viewHeight, center - viewHeight / 2));
+  if (Math.abs(target - scrollTop) <= 0.5) return null;
+  return {targetTop: target};
+}
 
 function currentOutlineResponseLimit() {
   var val = typeof getPluginSetting === 'function' ? getPluginSetting('outlineResponseLimit') : OUTLINE_RESPONSE_LIMIT;
@@ -791,11 +847,18 @@ function createOutlineRail(host, lifetime, store, actions) {
   // official rail) after the first pass, so `sync()` compares this signature to
   // notice that outline-only turns arrived and the ladder must be rebuilt.
   var projectionSignatureAtRefresh = '';
+  var lastRefreshState = null;
   var openGroups = new Set();
   var summaryEl = null;
   var turnNoEl = null;
   var promptEl = null;
   var ladderSignature = null;
+  var treeSignature = null;
+  var cardPointerDown = false;
+  var railPointerInside = false;
+  var railFollow = {placed: false, activeTurn: null, count: 0, height: 0};
+  var headingFollow = {id: null, height: 0};
+  var deferredTreeRefresh = false;
   var pinned = false;
   var onlyAnnotated = false;
   var hideOfficial = true;
@@ -1007,6 +1070,7 @@ function createOutlineRail(host, lifetime, store, actions) {
 
   function setHideOfficial(next) {
     hideOfficial = next === true;
+    lastRefreshState = null;
     writeHideSetting();
     applyOfficialHide();
     updateOfficialState();
@@ -1076,6 +1140,7 @@ function createOutlineRail(host, lifetime, store, actions) {
     ensureStarredLoaded();
     if (starredTurns.has(number)) starredTurns.delete(number);
     else starredTurns.add(number);
+    lastRefreshState = null;
     persistStarredTurns(currentStarSession());
     updateStarState();
     applyActiveTurn();
@@ -1184,7 +1249,10 @@ function createOutlineRail(host, lifetime, store, actions) {
     promptEl = makeElement('span', 'dshAnnoOutlinePrompt');
     summaryEl.appendChild(turnNoEl);
     summaryEl.appendChild(promptEl);
-    summaryEl.addEventListener('click', function() { if (displayedTurn != null) scrollToTurn(displayedTurn); });
+    summaryEl.addEventListener('click', function() {
+      lifetime.cancel(OUTLINE_CLOSE_KEY);
+      if (displayedTurn != null) scrollToTurn(displayedTurn);
+    });
     head.appendChild(summaryEl);
 
     var controls = makeElement('div', 'dshAnnoOutlineControls');
@@ -1195,6 +1263,10 @@ function createOutlineRail(host, lifetime, store, actions) {
     filterOnlyEl.appendChild(makeSvgIcon(FILTER_ICON));
     filterOnlyEl.addEventListener('click', function() {
       onlyAnnotated = !onlyAnnotated;
+      treeSignature = null;
+      deferredTreeRefresh = false;
+      lastRefreshState = null;
+      lifetime.cancel(OUTLINE_CLOSE_KEY);
       updateFilterState();
       renderTree();
       positionCard();
@@ -1222,6 +1294,7 @@ function createOutlineRail(host, lifetime, store, actions) {
     pinEl.appendChild(makeSvgIcon(PIN_ICON));
     pinEl.addEventListener('click', function() {
       pinned = !pinned;
+      lastRefreshState = null;
       lifetime.cancel(OUTLINE_CLOSE_KEY);
       updatePinState();
     });
@@ -1240,9 +1313,22 @@ function createOutlineRail(host, lifetime, store, actions) {
     cardEl.appendChild(treeEl);
     railEl.appendChild(cardEl);
 
-    ticksEl.addEventListener('scroll', positionCard);
+    ticksEl.addEventListener('scroll', function() {
+      updateTickFades();
+      positionCard();
+    });
     cardEl.addEventListener('mouseenter', function() { lifetime.cancel(OUTLINE_CLOSE_KEY); });
-    railEl.addEventListener('mouseleave', scheduleCloseHover);
+    cardEl.addEventListener('mousedown', onCardPointerDown);
+    cardEl.addEventListener('mouseup', onCardPointerUp);
+    railEl.addEventListener('mouseenter', function() {
+      railPointerInside = true;
+    });
+    railEl.addEventListener('mouseleave', function(event) {
+      railPointerInside = false;
+      scheduleCloseHover(event);
+      if (railFollow.activeTurn !== activeTurnNo()) syncTickViewport();
+      if (displayedTurn != null && displayedTurn === activeTurnNo()) updateActiveHeading();
+    });
     railEl.addEventListener('focusout', scheduleCloseHover);
     railEl.addEventListener('keydown', function(event) {
       if (event.key !== 'Escape' || displayedTurn == null) return;
@@ -1273,11 +1359,60 @@ function createOutlineRail(host, lifetime, store, actions) {
     filterOnlyEl.title = onlyAnnotated ? '显示全部（当前仅看含批注）' : '仅看含批注';
   }
 
+  function elementMatchesPseudo(element, selector) {
+    if (!element || typeof element.matches !== 'function') return false;
+    try {
+      return element.matches(selector) === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isOutlineHovered() {
+    if (elementMatchesPseudo(railEl, ':hover') || elementMatchesPseudo(cardEl, ':hover'))
+      return true;
+    if (document && typeof document.querySelectorAll === 'function') {
+      var tips = document.querySelectorAll('.dshAnnoTip');
+      for (var i = 0; i < tips.length; i++) {
+        if (elementMatchesPseudo(tips[i], ':hover')) return true;
+      }
+    }
+    return false;
+  }
+
+  function onCardPointerDown() {
+    cardPointerDown = true;
+    lifetime.cancel(OUTLINE_CLOSE_KEY);
+    lifetime.cancel(OUTLINE_POINTER_GUARD_KEY);
+    lifetime.later(function() {
+      onCardPointerUp();
+    }, OUTLINE_POINTER_GUARD_DELAY, OUTLINE_POINTER_GUARD_KEY);
+  }
+
+  function flushDeferredTreeRefresh() {
+    if (!deferredTreeRefresh || cardPointerDown) return;
+    deferredTreeRefresh = false;
+    if (displayedTurn != null) renderTree();
+  }
+
+  function onCardPointerUp() {
+    lifetime.cancel(OUTLINE_POINTER_GUARD_KEY);
+    if (!cardPointerDown) return;
+    cardPointerDown = false;
+    if (deferredTreeRefresh) {
+      lifetime.cancel(OUTLINE_DEFERRED_TREE_KEY);
+      lifetime.later(flushDeferredTreeRefresh, 0, OUTLINE_DEFERRED_TREE_KEY);
+    }
+  }
+
   function showPreview(turn) {
     lifetime.cancel(OUTLINE_CLOSE_KEY);
     if (pinned) return;
     if (displayedTurn !== turn) {
       openGroups.clear();
+      treeSignature = null;
+      deferredTreeRefresh = false;
+      headingFollow = {id: null, height: 0};
       displayedTurn = turn;
       renderTree();
     }
@@ -1290,6 +1425,11 @@ function createOutlineRail(host, lifetime, store, actions) {
   function hidePreview() {
     displayedTurn = null;
     openGroups.clear();
+    treeSignature = null;
+    deferredTreeRefresh = false;
+    headingFollow = {id: null, height: 0};
+    lifetime.cancel(OUTLINE_DEFERRED_TREE_KEY);
+    lifetime.cancel(OUTLINE_POINTER_GUARD_KEY);
     if (cardEl) cardEl.style.display = 'none';
     hideItemPreview();
   }
@@ -1297,13 +1437,20 @@ function createOutlineRail(host, lifetime, store, actions) {
   function scheduleCloseHover(event) {
     var related = event && event.relatedTarget;
     var relatedEl = related && related.nodeType === 3 ? related.parentElement : related;
-    if (relatedEl && typeof relatedEl.closest === 'function' && relatedEl.closest('.dshAnnoTip'))
+    if (relatedEl && railEl && typeof railEl.contains === 'function' && railEl.contains(relatedEl)) {
+      lifetime.cancel(OUTLINE_CLOSE_KEY);
       return;
+    }
+    if (relatedEl && typeof relatedEl.closest === 'function' && relatedEl.closest('.dshAnnoTip')) {
+      lifetime.cancel(OUTLINE_CLOSE_KEY);
+      return;
+    }
     lifetime.cancel(OUTLINE_CLOSE_KEY);
     lifetime.later(function() {
-      if (pinned) return;
+      if (pinned || cardPointerDown || isOutlineHovered()) return;
       var active = document && document.activeElement;
-      if (active && railEl && railEl.contains(active) && active.matches(':focus-visible')) return;
+      if (active && railEl && typeof railEl.contains === 'function' &&
+          railEl.contains(active) && elementMatchesPseudo(active, ':focus-visible')) return;
       hidePreview();
     }, OUTLINE_CLOSE_DELAY, OUTLINE_CLOSE_KEY);
   }
@@ -1328,6 +1475,46 @@ function createOutlineRail(host, lifetime, store, actions) {
     if (!(height >= OUTLINE_MIN_HEIGHT)) return null;
     var left = Math.max(8, Math.min(Number(box.left) + 6, viewWidth - OUTLINE_RAIL_WIDTH - 8));
     return {top: top, left: left, height: height, viewWidth: viewWidth};
+  }
+
+  function readInlineStyleProp(el, name) {
+    if (!el || !el.style) return '';
+    if (typeof el.style.getPropertyValue === 'function')
+      return String(el.style.getPropertyValue(name) || '').trim();
+    return el.style[name] != null ? String(el.style[name]).trim() : '';
+  }
+
+  function syncStyleProp(el, name, value) {
+    if (!value || !el || !el.style || typeof el.style.setProperty !== 'function') return;
+    if (readInlineStyleProp(el, name) !== value) el.style.setProperty(name, value);
+  }
+
+  function syncRailViewportVars() {
+    var scroller = scrollContainer();
+    if (!scroller || !railEl) return;
+    var vpHeight = readInlineStyleProp(scroller, '--dsh-conversation-viewport-height');
+    if (!vpHeight) {
+      var clientH = Number(scroller.clientHeight);
+      if (isFinite(clientH) && clientH > 0) vpHeight = Math.round(clientH) + 'px';
+    }
+    syncStyleProp(railEl, '--dsh-conversation-viewport-height', vpHeight);
+
+    var composerHeight = readInlineStyleProp(scroller, '--dsh-composer-height');
+    if (!composerHeight) {
+      var seat = composerSeat();
+      if (seat) {
+        var seatH = seat.offsetHeight != null ? Number(seat.offsetHeight) : NaN;
+        if (!(seatH > 0) && typeof seat.getBoundingClientRect === 'function') {
+          var seatRect = seat.getBoundingClientRect();
+          if (seatRect && seatRect.height != null) {
+            var rectH = Number(seatRect.height);
+            if (isFinite(rectH) && (rectH > 0 || (rectH >= 0 && !(seatH >= 0)))) seatH = rectH;
+          }
+        }
+        if (isFinite(seatH) && seatH >= 0) composerHeight = Math.round(seatH) + 'px';
+      }
+    }
+    syncStyleProp(railEl, '--dsh-composer-height', composerHeight);
   }
 
   function positionRail() {
@@ -1363,7 +1550,9 @@ function createOutlineRail(host, lifetime, store, actions) {
       railEl.style.height = Math.round(box.height) + 'px';
       cardEl.style.maxWidth = Math.max(0, box.viewWidth - box.left - OUTLINE_RAIL_WIDTH - 14) + 'px';
     }
+    syncRailViewportVars();
     railEl.setAttribute('data-dsh-anno-outline-ready', '');
+    syncTickViewport();
     positionCard();
     return true;
   }
@@ -1384,6 +1573,9 @@ function createOutlineRail(host, lifetime, store, actions) {
     if (!railEl) return;
     railEl.style.display = 'none';
     railEl.removeAttribute('data-dsh-anno-outline-ready');
+    railFollow = {placed: false, activeTurn: null, count: 0, height: 0};
+    setClassFlag(ticksEl, 'is-fade-top', false);
+    setClassFlag(ticksEl, 'is-fade-bottom', false);
   }
 
   // ---------------------------- collection ----------------------------
@@ -1410,24 +1602,35 @@ function createOutlineRail(host, lifetime, store, actions) {
     return normalizeText(row && row.textContent);
   }
 
+  function measureScrollerMetrics(scroller) {
+    if (!scroller || typeof scroller.getBoundingClientRect !== 'function') return null;
+    var box = scroller.getBoundingClientRect();
+    if (!box) return null;
+    var height = Number(box.height) || 0;
+    var scrollHeight = Number(scroller.scrollHeight) || height;
+    var clientHeight = Number(scroller.clientHeight) || height;
+    var scrollTop = Number(scroller.scrollTop) || 0;
+    return {
+      top: Number(box.top) || 0,
+      height: height,
+      scrollHeight: scrollHeight,
+      clientHeight: clientHeight,
+      scrollTop: scrollTop,
+      travel: scrollHeight - clientHeight
+    };
+  }
+
   // Content offset of one element inside the scrollport, as a fraction of the
   // scrollable travel. A collapsed/hidden element reports a zero box and is
   // left unmeasured (null) rather than pinned to a fabricated position.
-  function contentRatio(element, scroller) {
-    if (!element || !scroller || typeof element.getBoundingClientRect !== 'function' ||
-        typeof scroller.getBoundingClientRect !== 'function')
-      return null;
+  function contentRatio(element, scroller, scrollerMetrics) {
+    if (!element || typeof element.getBoundingClientRect !== 'function') return null;
+    var metrics = scrollerMetrics !== undefined ? scrollerMetrics : measureScrollerMetrics(scroller);
+    if (!metrics || !(metrics.travel > 0)) return null;
     var rect = element.getBoundingClientRect();
-    var box = scroller.getBoundingClientRect();
-    if (!rect || !box) return null;
+    if (!rect) return null;
     if (!(rect.width || rect.height || rect.top || rect.bottom)) return null;
-    var boxHeight = Number(box.height) || 0;
-    var scrollHeight = Number(scroller.scrollHeight) || boxHeight;
-    var clientHeight = Number(scroller.clientHeight) || boxHeight;
-    var travel = scrollHeight - clientHeight;
-    if (!(travel > 0)) return null;
-    var scrollTop = Number(scroller.scrollTop) || 0;
-    return (Number(rect.top) - Number(box.top) + scrollTop) / travel;
+    return (Number(rect.top) - metrics.top + metrics.scrollTop) / metrics.travel;
   }
 
   function measureMetrics(scroller) {
@@ -1485,12 +1688,13 @@ function createOutlineRail(host, lifetime, store, actions) {
   // user/steering bubble text for legacy automation prefixes and use the
   // structural trigger kind even when its collapsible body is not mounted.
   // Only assistant Markdown contributes H1/H2/H3 headings.
-  function collectTurns(root, scroller) {
+  function collectTurns(root, scroller, prequeriedFlowNodes) {
     var turns = [];
     if (!root || typeof root.querySelectorAll !== 'function') return turns;
     var byTurn = {};
     var rowOwned = {};
     var domOrder = 0;
+    var scrollerMetrics = measureScrollerMetrics(scroller);
 
     function ensure(number) {
       if (!byTurn[number]) {
@@ -1522,11 +1726,7 @@ function createOutlineRail(host, lifetime, store, actions) {
 
     // Single document-order traversal across input rows and assistant blocks so
     // humanInputs and headings record their true relative timeline order.
-    var flowNodes = root.querySelectorAll(
-        '[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"],' +
-        '[data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"],' +
-        '[data-chat-flow-kind="system"],[data-chat-flow-kind="assistant"],' +
-        '[data-chat-flow-kind="assistant-step"]');
+    var flowNodes = prequeriedFlowNodes || root.querySelectorAll(OUTLINE_FLOW_SELECTOR);
     var seen = new Set();
     var i;
     for (i = 0; i < flowNodes.length; i++) {
@@ -1539,7 +1739,7 @@ function createOutlineRail(host, lifetime, store, actions) {
         if (!blockTurn) continue;
         var owner = ensure(blockTurn);
         if (!owner.element) owner.element = flowNode;
-        if (owner.topRatio == null) owner.topRatio = contentRatio(flowNode, scroller);
+        if (owner.topRatio == null) owner.topRatio = contentRatio(flowNode, scroller, scrollerMetrics);
         noteMessageKey(owner, flowNode.getAttribute('data-chat-node-key') || '');
         var replyPreview = outlineResponseText(flowNode);
         if (replyPreview) owner.responsePreview = replyPreview;
@@ -1570,7 +1770,7 @@ function createOutlineRail(host, lifetime, store, actions) {
             text: truncate(textValue, 120),
             messageKey: messageKey,
             element: heading,
-            topRatio: contentRatio(heading, scroller),
+            topRatio: contentRatio(heading, scroller, scrollerMetrics),
             domOrder: ++domOrder
           });
         }
@@ -1596,7 +1796,8 @@ function createOutlineRail(host, lifetime, store, actions) {
       if (preferred || firstRow || !node.element) node.element = flowNode;
       var rowKey = flowNode.getAttribute('data-chat-node-key') || '';
       noteMessageKey(node, rowKey);
-      if (preferred || firstRow || node.topRatio == null) node.topRatio = contentRatio(flowNode, scroller);
+      if (preferred || firstRow || node.topRatio == null)
+        node.topRatio = contentRatio(flowNode, scroller, scrollerMetrics);
       if (human && preview) {
         var inputSeq = node.humanInputs.length + 1;
         node.humanInputs.push({
@@ -1622,7 +1823,7 @@ function createOutlineRail(host, lifetime, store, actions) {
       var anyNode = ensure(anyTurn);
       if (!anyNode.element) anyNode.element = anyRow;
       noteMessageKey(anyNode, anyRow.getAttribute('data-chat-node-key') || '');
-      if (anyNode.topRatio == null) anyNode.topRatio = contentRatio(anyRow, scroller);
+      if (anyNode.topRatio == null) anyNode.topRatio = contentRatio(anyRow, scroller, scrollerMetrics);
     }
 
     turns.sort(function(left, right) {
@@ -1666,23 +1867,40 @@ function createOutlineRail(host, lifetime, store, actions) {
     }
   }
 
+  function resolveStoreItem(item) {
+    if (!item || !item.id) return item;
+    if (store && typeof store.get === 'function') {
+      var latest = store.get(item.id);
+      if (latest) return latest;
+    }
+    return item;
+  }
+
   function makePill(item) {
     var kind = outlineKindOf(item);
     var button = makeElement('button', 'dshAnnoOutlineItem is-' + kind, {
       type: 'button', 'data-dsh-anno-outline-item': String(item.id), 'data-anno-kind': kind
     });
     button.textContent = item.id;
-    button.addEventListener('mouseenter', function() { previewItem(item, button); });
-    button.addEventListener('mouseleave', function(event) { leavePreview(button, event); });
-    button.addEventListener('click', function() {
+    button.addEventListener('mousedown', function() {
+      onCardPointerDown();
       hideItemPreview();
-      jumpToItem(item, button);
+    });
+    button.addEventListener('mouseup', onCardPointerUp);
+    button.addEventListener('mouseenter', function() { previewItem(resolveStoreItem(item), button); });
+    button.addEventListener('mouseleave', function(event) { leavePreview(button, event); });
+    button.addEventListener('click', function(event) {
+      if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      onCardPointerUp();
+      lifetime.cancel(OUTLINE_CLOSE_KEY);
+      hideItemPreview();
+      jumpToItem(resolveStoreItem(item), button);
     });
     button.addEventListener('contextmenu', function(event) {
       event.preventDefault();
       event.stopPropagation();
       hideItemPreview();
-      openReaderItem(item, button);
+      openReaderItem(resolveStoreItem(item), button);
     });
     return button;
   }
@@ -1713,8 +1931,10 @@ function createOutlineRail(host, lifetime, store, actions) {
         list.hidden = !open;
       }
       toggle.addEventListener('click', function() {
+        lifetime.cancel(OUTLINE_CLOSE_KEY);
         if (openGroups.has(key)) openGroups.delete(key);
         else openGroups.add(key);
+        treeSignature = null;
         syncDisclosure();
         positionCard();
       });
@@ -1723,6 +1943,21 @@ function createOutlineRail(host, lifetime, store, actions) {
     }
     group.appendChild(list);
     return group;
+  }
+
+  function resolveHeadingElement(heading) {
+    if (!heading) return null;
+    if (isElementLive(heading.element)) return heading.element;
+    if (cache.allTree && Array.isArray(cache.allTree.turns)) {
+      for (var i = 0; i < cache.allTree.turns.length; i++) {
+        var list = cache.allTree.turns[i].headings || [];
+        for (var j = 0; j < list.length; j++) {
+          if (list[j].id === heading.id && isElementLive(list[j].element))
+            return list[j].element;
+        }
+      }
+    }
+    return heading.element || null;
   }
 
   function resolveInputElement(input) {
@@ -1780,6 +2015,7 @@ function createOutlineRail(host, lifetime, store, actions) {
         inputBtn.appendChild(mark);
         inputBtn.appendChild(label);
         inputBtn.addEventListener('click', function() {
+          clearNavLock(false);
           scrollToTurnElement(resolveInputElement(input));
         });
         inputRow.appendChild(inputBtn);
@@ -1792,7 +2028,10 @@ function createOutlineRail(host, lifetime, store, actions) {
       });
       var button = makeElement('button', 'dshAnnoOutlineHeadingText', {type: 'button', title: heading.text});
       button.textContent = heading.text || ('H' + heading.level);
-      button.addEventListener('click', function() { scrollToElement(heading.element); });
+      button.addEventListener('click', function() {
+        lifetime.cancel(OUTLINE_CLOSE_KEY);
+        scrollToElement(resolveHeadingElement(heading));
+      });
       row.appendChild(button);
       if (heading.items.length) row.appendChild(renderItems(heading.items, heading.id));
       wrap.appendChild(row);
@@ -1806,15 +2045,42 @@ function createOutlineRail(host, lifetime, store, actions) {
     return cache.turns.length ? cache.turns[0].turn : null;
   }
 
+  function treeItemSignature(item) {
+    return [item.id, outlineKindOf(item), item.updatedAt || 0, item.note || ''];
+  }
+
+  function buildTreeSignature(current, view, extraInputs, showResponse, showHint) {
+    return JSON.stringify([
+      displayedTurn,
+      onlyAnnotated,
+      current.promptPreview || '',
+      showResponse ? (view.responsePreview || '') : '',
+      view.loaded !== false,
+      showHint,
+      currentOutlineCollapseThreshold(),
+      Array.from(openGroups).sort(),
+      view.items.map(treeItemSignature),
+      view.headings.map(function(node) {
+        return [node.id, node.level, node.text || '', node.domOrder, node.items.map(treeItemSignature)];
+      }),
+      extraInputs.map(function(input) {
+        return [input.id, input.kind, input.text || '', input.messageKey || '', input.domOrder];
+      })
+    ]);
+  }
+
   function renderTree() {
     if (!treeEl || displayedTurn == null || !cache.allTree) return;
-    clearElement(treeEl);
     var current = cache.allTree.turns.find(function(node) { return node.turn === displayedTurn; });
-    if (!current) { hidePreview(); return; }
+    if (!current) {
+      if (cardPointerDown) {
+        deferredTreeRefresh = true;
+        return;
+      }
+      hidePreview();
+      return;
+    }
     var promptText = current.promptPreview || ('第 ' + current.turn + ' 轮');
-    turnNoEl.textContent = '#' + current.turn;
-    promptEl.textContent = promptText;
-    summaryEl.title = current.promptPreview ? ('#' + current.turn + ' ' + current.promptPreview) : promptText;
     var view = onlyAnnotated ? Object.assign({}, current, {
       headings: current.headings.filter(function(node) { return node.items.length; }),
       humanInputs: []
@@ -1825,6 +2091,24 @@ function createOutlineRail(host, lifetime, store, actions) {
     // An unloaded turn has no headings by construction; the hint tells the
     // reader that the tick (or the title) pages its history in first.
     var showHint = view.loaded === false && !view.headings.length && !extraInputs.length;
+    var nextTreeSignature = buildTreeSignature(current, view, extraInputs, showResponse, showHint);
+    var hasTreeDom = !!(treeEl.firstChild ||
+        (treeEl.childNodes && treeEl.childNodes.length > 0) ||
+        (treeEl.children && treeEl.children.length > 0));
+    if (treeSignature === nextTreeSignature && hasTreeDom) {
+      updateActiveHeading(current);
+      return;
+    }
+    if (cardPointerDown && hasTreeDom) {
+      deferredTreeRefresh = true;
+      return;
+    }
+    deferredTreeRefresh = false;
+    turnNoEl.textContent = '#' + current.turn;
+    promptEl.textContent = promptText;
+    summaryEl.title = current.promptPreview ? ('#' + current.turn + ' ' + current.promptPreview) : promptText;
+    clearElement(treeEl);
+    headingFollow = {id: null, height: 0};
     if (view.items.length || view.headings.length || extraInputs.length || showResponse || showHint) {
       treeEl.style.display = '';
       var turnNode = renderTurnNode(view, showResponse);
@@ -1842,6 +2126,7 @@ function createOutlineRail(host, lifetime, store, actions) {
     } else {
       treeEl.style.display = 'none';
     }
+    treeSignature = nextTreeSignature;
     updateActiveHeading(current);
   }
 
@@ -1897,6 +2182,114 @@ function createOutlineRail(host, lifetime, store, actions) {
     return button;
   }
 
+  function setClassFlag(element, token, enabled) {
+    if (!element || !token) return;
+    if (element.classList && typeof element.classList.contains === 'function' &&
+        typeof element.classList.add === 'function' && typeof element.classList.remove === 'function') {
+      var has = element.classList.contains(token);
+      if (enabled && !has) element.classList.add(token);
+      else if (!enabled && has) element.classList.remove(token);
+      return;
+    }
+    var parts = String(element.className || '').split(/\s+/).filter(Boolean);
+    var idx = parts.indexOf(token);
+    if (enabled && idx < 0) {
+      parts.push(token);
+      element.className = parts.join(' ');
+    } else if (!enabled && idx >= 0) {
+      parts.splice(idx, 1);
+      element.className = parts.join(' ');
+    }
+  }
+
+  function updateTickFades() {
+    if (!ticksEl) return;
+    var viewHeight = Number(ticksEl.clientHeight) || 0;
+    var turns = cache.allTree && cache.allTree.turns ? cache.allTree.turns : [];
+    var count = turns.length;
+    var totalHeight = Number(ticksEl.scrollHeight) ||
+        (count ? count * OUTLINE_TICK_PITCH + OUTLINE_RAIL_INSET * 2 : 0);
+    var top = Number(ticksEl.scrollTop) || 0;
+    var scrollable = viewHeight > 0 && totalHeight > viewHeight + 1;
+    setClassFlag(ticksEl, 'is-fade-top', scrollable && top > 1);
+    setClassFlag(ticksEl, 'is-fade-bottom', scrollable && top < totalHeight - viewHeight - 1);
+  }
+
+  function scrollContainerTo(el, top, behavior) {
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') {
+      try {
+        el.scrollTo({top: top, behavior: behavior});
+        return;
+      } catch (_) {
+      }
+    }
+    el.scrollTop = top;
+  }
+
+  function syncTickViewport() {
+    if (!railEl || railEl.style.display === 'none' || !ticksEl || !cache.allTree) return;
+    var viewHeight = Number(ticksEl.clientHeight) || 0;
+    if (!(viewHeight > 0)) {
+      railFollow.activeTurn = null;
+      railFollow.count = 0;
+      railFollow.height = 0;
+      updateTickFades();
+      return;
+    }
+    var turns = cache.allTree.turns || [];
+    var count = turns.length;
+    var totalHeight = Number(ticksEl.scrollHeight) ||
+        (count ? count * OUTLINE_TICK_PITCH + OUTLINE_RAIL_INSET * 2 : 0);
+    updateTickFades();
+    var active = activeTurnNo();
+    var activeIndex = -1;
+    if (active != null) {
+      for (var i = 0; i < turns.length; i++) {
+        if (turns[i] && turns[i].turn === active) {
+          activeIndex = i;
+          break;
+        }
+      }
+    }
+    if (railFollow.placed &&
+        (railPointerInside || elementMatchesPseudo(ticksEl, ':hover') || elementMatchesPseudo(cardEl, ':hover'))) {
+      return;
+    }
+    if (railFollow.placed && railFollow.activeTurn === active &&
+        railFollow.count === count && railFollow.height === viewHeight) {
+      return;
+    }
+    var wasPlaced = railFollow.placed;
+    var behavior = (!wasPlaced || count !== railFollow.count || viewHeight !== railFollow.height) ?
+        'instant' :
+        preferredRailScrollBehavior();
+    railFollow = {placed: true, activeTurn: active, count: count, height: viewHeight};
+    if (activeIndex >= 0) {
+      var activeMark = typeof ticksEl.querySelector === 'function' ?
+          ticksEl.querySelector('[data-dsh-anno-outline-tick="' + active + '"]') : null;
+      var markTop = activeMark ? Number(activeMark.offsetTop) || 0 : 0;
+      var markHeight = activeMark ? Number(activeMark.offsetHeight) || 0 : 0;
+      var plan = computeRailFollowScroll({
+        activeIndex: activeIndex,
+        count: count,
+        viewHeight: viewHeight,
+        totalHeight: totalHeight,
+        scrollTop: Number(ticksEl.scrollTop) || 0,
+        markTop: markTop,
+        markHeight: markHeight,
+        inset: OUTLINE_RAIL_INSET,
+        pitch: OUTLINE_TICK_PITCH,
+        fadePx: OUTLINE_FADE_PX,
+        placed: wasPlaced
+      });
+      if (plan) {
+        scrollContainerTo(ticksEl, plan.targetTop, behavior);
+        updateTickFades();
+      }
+    }
+  }
+
   function applyActiveTurn() {
     var active = activeTurnNo();
     if (!ticksEl) return;
@@ -1911,6 +2304,7 @@ function createOutlineRail(host, lifetime, store, actions) {
       if (turnNo === busyTurn) marks[i].setAttribute('aria-busy', 'true');
       else marks[i].removeAttribute('aria-busy');
     }
+    syncTickViewport();
   }
 
   function updateActiveHeading(current) {
@@ -1920,17 +2314,59 @@ function createOutlineRail(host, lifetime, store, actions) {
     var target = travel > 0 ? (metrics.scrollTop + metrics.activeOffset) / travel : null;
     /** @type {OutlineHeadingNode|null} */
     var heading = null;
-    if (target != null && displayedTurn === activeTurnNo()) {      var turn = current || cache.allTree.turns.find(function(node) { return node.turn === displayedTurn; });
+    if (target != null && displayedTurn === activeTurnNo()) {
+      var turn = current || cache.allTree.turns.find(function(node) { return node.turn === displayedTurn; });
       if (turn) turn.headings.forEach(function(node) {
         if (node.ratio != null && node.ratio <= target && (!heading || node.ratio >= heading.ratio)) heading = node;
       });
     }
     var rows = treeEl.querySelectorAll('[data-dsh-anno-outline-heading]');
+    var activeRow = null;
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       var active = heading && heading.id === row.getAttribute('data-dsh-anno-outline-heading');
+      if (active) activeRow = row;
       row.className = 'dshAnnoOutlineHeading is-level-' + row.getAttribute('data-level') + (active ? ' is-active' : '');
     }
+    if (!treeEl || displayedTurn !== activeTurnNo()) {
+      headingFollow = {id: null, height: 0};
+      return;
+    }
+    var treeViewHeight = Number(treeEl.clientHeight) || 0;
+    var treeTotalHeight = Number(treeEl.scrollHeight) || 0;
+    if (!(treeViewHeight > 0) || !(treeTotalHeight > treeViewHeight + 1)) {
+      headingFollow = {id: null, height: treeViewHeight};
+      return;
+    }
+    if (railPointerInside || elementMatchesPseudo(cardEl, ':hover')) return;
+    var activeId = heading ? heading.id : null;
+    if (!activeRow || !activeId) {
+      headingFollow = {id: null, height: treeViewHeight};
+      return;
+    }
+    if (headingFollow.id === activeId && headingFollow.height === treeViewHeight) return;
+    headingFollow = {id: activeId, height: treeViewHeight};
+    var rowTop = Number(activeRow.offsetTop) || 0;
+    var rowHeight = Number(activeRow.offsetHeight) || 0;
+    if (rowHeight > 0 && activeRow.offsetParent && activeRow.offsetParent !== treeEl &&
+        activeRow.offsetParent === treeEl.offsetParent) {
+      rowTop -= Number(treeEl.offsetTop) || 0;
+    } else if (!(rowHeight > 0) && typeof activeRow.getBoundingClientRect === 'function' &&
+        typeof treeEl.getBoundingClientRect === 'function') {
+      var rowRect = activeRow.getBoundingClientRect();
+      var treeRect = treeEl.getBoundingClientRect();
+      if (rowRect && treeRect && Number(rowRect.height) > 0 && Number(treeRect.height) > 0) {
+        rowTop = Number(rowRect.top) - Number(treeRect.top) + (Number(treeEl.scrollTop) || 0);
+        rowHeight = Number(rowRect.height);
+      }
+    }
+    var currentTop = Number(treeEl.scrollTop) || 0;
+    if (rowTop >= currentTop + 12 && rowTop + rowHeight <= currentTop + treeViewHeight - 12) return;
+    var center = rowTop + rowHeight / 2;
+    var maxTreeScroll = Math.max(0, treeTotalHeight - treeViewHeight);
+    var targetTop = Math.max(0, Math.min(maxTreeScroll, center - treeViewHeight / 2));
+    if (Math.abs(targetTop - currentTop) <= 0.5) return;
+    scrollContainerTo(treeEl, targetTop, preferredRailScrollBehavior());
   }
 
   // ---------------------------- actions ----------------------------
@@ -1944,6 +2380,7 @@ function createOutlineRail(host, lifetime, store, actions) {
 
   function scrollToElement(element) {
     if (!element) return;
+    clearNavLock(false);
     if (act && typeof act.scrollToElement === 'function') {
       try {
         act.scrollToElement(element);
@@ -2104,6 +2541,16 @@ function createOutlineRail(host, lifetime, store, actions) {
     clearNavLock(true);
   }
 
+  // PageUp/PageDown/Home/End/Arrow/space scroll the reader from the keyboard.
+  // A composer or text field owns those keys, so they are not reader intent.
+  function onReaderKeyIntent(event) {
+    if (!event || !OUTLINE_SCROLL_KEYS[event.key]) return;
+    var target = event.target;
+    if (target && typeof target.closest === 'function' &&
+        target.closest(OUTLINE_EDITABLE_SELECTOR)) return;
+    onReaderScrollIntent();
+  }
+
   function turnElement(turnNo) {
     var root = currentRoot();
     var i, j;
@@ -2241,8 +2688,15 @@ function createOutlineRail(host, lifetime, store, actions) {
     function current() { return epochAtStart === sessionEpoch && token === loadToken; }
     if (pendingLoad && typeof pendingLoad.then === 'function') {
       setBusy(entry.turn);
-      Promise.resolve(pendingLoad).then(function() {
+      Promise.resolve(pendingLoad).then(function(loaded) {
         if (!current()) return;
+        // An explicit refusal is final: never burn the ~3.3s retry window on a
+        // page the host already told us it cannot load.
+        if (loaded === false) {
+          pendingJump = null;
+          setBusy(null);
+          return;
+        }
         tryConsumeOlder();
         refresh();
         landTurn(entry.turn, epochAtStart, token, 0);
@@ -2292,6 +2746,7 @@ function createOutlineRail(host, lifetime, store, actions) {
 
   function jumpToItem(item, element) {
     if (!item) return;
+    clearNavLock(false);
     if (act && typeof act.jumpToItem === 'function') {
       try {
         act.jumpToItem(item, element);
@@ -2312,9 +2767,11 @@ function createOutlineRail(host, lifetime, store, actions) {
 
   // ---------------------------- refresh / lifecycle ----------------------------
 
-  function scheduleRefresh(delay) {
+  function scheduleRefresh(delay, force) {
     lifetime.cancel(OUTLINE_REFRESH_KEY);
-    lifetime.later(refresh, typeof delay === 'number' ? delay : 120, OUTLINE_REFRESH_KEY);
+    lifetime.later(function() {
+      refresh(force ? {force: true} : undefined);
+    }, typeof delay === 'number' ? delay : 120, OUTLINE_REFRESH_KEY);
   }
 
   function releaseOutlineSubscription() {
@@ -2421,16 +2878,89 @@ function createOutlineRail(host, lifetime, store, actions) {
     return !!target.container && target.container !== mountHost;
   }
 
-  function refresh() {
+  function flowNodeKey(node) {
+    if (!node || typeof node.getAttribute !== 'function') return '';
+    return (node.getAttribute('data-chat-node-key') || '') + ':' +
+        (node.getAttribute('data-chat-turn') || '') + ':' +
+        (node.getAttribute('data-chat-flow-kind') || '');
+  }
+
+  function starSignature() {
+    if (!starredTurns.size) return '';
+    return normalizeStarredTurns(Array.from(starredTurns)).join(',');
+  }
+
+  function buildRefreshState(root, projSig, flowNodes, scroller) {
+    var storeVersion = store && typeof store.version === 'function' ? store.version() : null;
+    if (storeVersion == null) return null;
+    var count = flowNodes ? flowNodes.length : 0;
+    var lastNode = count > 0 ? flowNodes[count - 1] : null;
+    var lastChildren = lastNode ?
+        (lastNode.childNodes && lastNode.childNodes.length ? lastNode.childNodes : lastNode.children) :
+        null;
+    var lastChildCount = lastChildren ? lastChildren.length : 0;
+    var lastChildRef = lastChildCount > 0 ? lastChildren[lastChildCount - 1] : null;
+    return {
+      root: root,
+      projSig: projSig,
+      storeVersion: storeVersion,
+      flowCount: count,
+      firstKey: count > 0 ? flowNodeKey(flowNodes[0]) : '',
+      lastKey: lastNode ? flowNodeKey(lastNode) : '',
+      lastChildCount: lastChildCount,
+      lastChildRef: lastChildRef,
+      collapseThreshold: currentOutlineCollapseThreshold(),
+      responseLimit: currentOutlineResponseLimit(),
+      starSig: starSignature(),
+      onlyAnnotated: onlyAnnotated,
+      // Sidebar/dock toggles and composer growth resize the scrollport without
+      // ever firing window.resize, so the steady-state cache must fold the
+      // geometry in or the rail keeps stale metrics.
+      geometry: scroller ? Math.round(Number(scroller.clientHeight) || 0) + ':' +
+          Math.round(Number(scroller.clientWidth) || 0) + ':' +
+          Math.round(Number(scroller.scrollHeight) || 0) : ''
+    };
+  }
+
+  function sameRefreshState(prev, next) {
+    if (!prev || !next) return false;
+    return prev.root === next.root &&
+        prev.projSig === next.projSig &&
+        prev.storeVersion === next.storeVersion &&
+        prev.flowCount === next.flowCount &&
+        prev.firstKey === next.firstKey &&
+        prev.lastKey === next.lastKey &&
+        prev.lastChildCount === next.lastChildCount &&
+        prev.lastChildRef === next.lastChildRef &&
+        prev.collapseThreshold === next.collapseThreshold &&
+        prev.responseLimit === next.responseLimit &&
+        prev.starSig === next.starSig &&
+        prev.onlyAnnotated === next.onlyAnnotated &&
+        prev.geometry === next.geometry;
+  }
+
+  function refresh(options) {
     loadSettingOnce();
     applyOfficialHide();
     ensureOutlineSubscription();
     ensureStarredLoaded();
+    var force = !!(options && options.force === true);
     var root = currentRoot();
     var scroller = scrollContainer();
     var entries = outlineEntries();
-    projectionSignatureAtRefresh = projectionSignature(entries);
-    var domTurns = collectTurns(root, scroller);
+    var projSig = projectionSignature(entries);
+    var flowNodes = root && typeof root.querySelectorAll === 'function' ?
+        root.querySelectorAll(OUTLINE_FLOW_SELECTOR) : null;
+    var nextState = buildRefreshState(root, projSig, flowNodes, scroller);
+    var railLive = !!(railEl && railEl.parentNode && railEl.style.display !== 'none' &&
+        (!document || typeof document.contains !== 'function' || document.contains(railEl)));
+    if (!force && !pendingJump && railLive && root && cache.turns.length > 0 &&
+        sameRefreshState(lastRefreshState, nextState)) {
+      positionRail();
+      return;
+    }
+    projectionSignatureAtRefresh = projSig;
+    var domTurns = collectTurns(root, scroller, flowNodes);
     var rawTurns = mergeTurnSources(domTurns, entries);
     cache.rawTurns = rawTurns;
     cache.turns = mergeOutlineTurns(rawTurns);
@@ -2439,22 +2969,29 @@ function createOutlineRail(host, lifetime, store, actions) {
     cache.metrics = measureMetrics(scroller);
     cache.ticks = computeRailTicks(cache.turns, items, cache.metrics);
     ensureRail();
-    if (!railEl) return;
+    if (!railEl) {
+      lastRefreshState = null;
+      return;
+    }
     if (!root || !cache.turns.length) {
       hideRail();
       pinned = false;
       updatePinState();
       hidePreview();
       ladderSignature = null;
+      treeSignature = null;
+      lastRefreshState = null;
       clearElement(ticksEl);
       clearElement(treeEl);
+    headingFollow = {id: null, height: 0};
       return;
     }
     updateFilterState();
     renderTicks();
     renderTree();
-    positionRail();
+    var positioned = positionRail();
     preserveNavLanding();
+    lastRefreshState = positioned ? nextState : null;
     if (pendingJump && pendingJump.epoch === sessionEpoch && pendingJump.token === loadToken) {
       var landed = turnElement(pendingJump.turn);
       if (landed) {
@@ -2494,7 +3031,7 @@ function createOutlineRail(host, lifetime, store, actions) {
     } else if (projectionSignature(entries) !== projectionSignatureAtRefresh) {
       stale = true;
     }
-    if (stale) refresh();
+    if (stale) refresh({force: true});
   }
 
   function syncScroll() {
@@ -2513,13 +3050,15 @@ function createOutlineRail(host, lifetime, store, actions) {
     positionRail();
   }
 
-  function onScroll() {
+  function onScroll(event) {
+    if (event && event.target && railEl && typeof railEl.contains === 'function' &&
+        railEl.contains(event.target)) return;
     lifetime.cancel(OUTLINE_SCROLL_KEY);
     lifetime.later(syncScroll, 60, OUTLINE_SCROLL_KEY);
   }
 
   function onResize() {
-    scheduleRefresh(150);
+    scheduleRefresh(150, true);
   }
 
   function start() {
@@ -2533,18 +3072,23 @@ function createOutlineRail(host, lifetime, store, actions) {
       unlisten.push(lifetime.listen(document, 'scroll', onScroll, true));
       unlisten.push(lifetime.listen(document, 'wheel', onReaderScrollIntent, {passive: true, capture: true}));
       unlisten.push(lifetime.listen(document, 'touchstart', onReaderScrollIntent, {passive: true, capture: true}));
+      unlisten.push(lifetime.listen(document, 'keydown', onReaderKeyIntent, true));
     }
-    if (window && typeof window.addEventListener === 'function')
+    if (window && typeof window.addEventListener === 'function') {
       unlisten.push(lifetime.listen(window, 'resize', onResize, false));
+      unlisten.push(lifetime.listen(window, 'mouseup', onCardPointerUp, true));
+      unlisten.push(lifetime.listen(window, 'pointercancel', onCardPointerUp, true));
+      unlisten.push(lifetime.listen(window, 'blur', onCardPointerUp, false));
+    }
     if (store && typeof store.subscribe === 'function')
       unlisten.push(lifetime.add(store.subscribe(function() {
         scheduleRefresh(120);
       })));
     if (typeof subscribePluginSettings === 'function')
       unlisten.push(lifetime.add(subscribePluginSettings(function() {
-        refresh();
+        refresh({force: true});
       })));
-    refresh();
+    refresh({force: true});
   }
 
   function resetSession() {
@@ -2552,13 +3096,20 @@ function createOutlineRail(host, lifetime, store, actions) {
     loadToken += 1;
     busyTurn = null;
     pendingJump = null;
+    lastRefreshState = null;
     clearNavLock(true);
     lifetime.cancel(OUTLINE_LOAD_KEY);
     lifetime.cancel(OUTLINE_FLASH_KEY);
     releaseOutlineSubscription();
     lifetime.cancel(OUTLINE_CLOSE_KEY);
+    lifetime.cancel(OUTLINE_DEFERRED_TREE_KEY);
     lifetime.cancel(OUTLINE_REFRESH_KEY);
     lifetime.cancel(OUTLINE_SCROLL_KEY);
+    cardPointerDown = false;
+    railPointerInside = false;
+    railFollow = {placed: false, activeTurn: null, count: 0, height: 0};
+    headingFollow = {id: null, height: 0};
+    deferredTreeRefresh = false;
     pinned = false;
     onlyAnnotated = false;
     hidePreview();
@@ -2572,8 +3123,10 @@ function createOutlineRail(host, lifetime, store, actions) {
     updatePinState();
     updateFilterState();
     ladderSignature = null;
+    treeSignature = null;
     clearElement(ticksEl);
     clearElement(treeEl);
+    headingFollow = {id: null, height: 0};
     hideRail();
     if (railEl && railEl.parentNode && (!document || railEl.parentNode !== document.body)) {
       railEl.parentNode.removeChild(railEl);
@@ -2583,6 +3136,7 @@ function createOutlineRail(host, lifetime, store, actions) {
 
   function dispose() {
     resetSession();
+    lifetime.cancel(OUTLINE_POINTER_GUARD_KEY);
     for (var i = 0; i < unlisten.length; i++) {
       try {
         unlisten[i]();
@@ -2609,5 +3163,5 @@ function createOutlineRail(host, lifetime, store, actions) {
   }
 
   return {start: start, refresh: refresh, sync: sync, bindSession: bindSession,
-    resetSession: resetSession, dispose: dispose};
+    scheduleCloseHover: scheduleCloseHover, resetSession: resetSession, dispose: dispose};
 }

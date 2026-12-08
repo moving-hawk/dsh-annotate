@@ -171,11 +171,64 @@ function isTableDelimiter(value) {
   return /^\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?$/.test(text);
 }
 
+// A delimiter preceded by an odd backslash run is escaped, not a delimiter.
+function escapedAt(text, index) {
+  var count = 0;
+  for (var i = index - 1; i >= 0 && text.charAt(i) === '\\'; i--) count += 1;
+  return count % 2 === 1;
+}
+
+// Position of the next backtick run whose length is exactly `run`, or -1 when
+// the opener has no closer on this line. CommonMark only closes a code span
+// with a run of the same length, so a longer run is skipped as a whole.
+function closingBacktickAt(line, from, run) {
+  var i = from;
+  while (i < line.length) {
+    if (line.charAt(i) !== '`') {
+      i += 1;
+      continue;
+    }
+    var length = 1;
+    while (line.charAt(i + length) === '`') length += 1;
+    if (length === run) return i;
+    i += length;
+  }
+  return -1;
+}
+
+// Unescaped `$$` delimiters outside inline code on one line. Both the hard-break
+// state machine and `escapeHtmlAngles` need the same notion of "does this run
+// of dollars really open/close display math", so they share one counter.
+function mathDelimiterCount(line) {
+  var count = 0, i = 0, codeRun = 0;
+  while (i < line.length) {
+    var ch = line.charAt(i);
+    if (ch === '`') {
+      var run = 1;
+      while (line.charAt(i + run) === '`') run += 1;
+      if (codeRun === 0) {
+        if (closingBacktickAt(line, i + run, run) >= 0) codeRun = run;
+      } else if (run === codeRun) {
+        codeRun = 0;
+      }
+      i += run;
+      continue;
+    }
+    if (codeRun === 0 && ch === '$' && line.charAt(i + 1) === '$' && !escapedAt(line, i)) {
+      count += 1;
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  return count;
+}
+
 // The user message is plain text rendered with `omitHtml: true`, so a literal
 // `<Tag>` in prose would be parsed as an HTML node and dropped. Escape only a
-// `<` that can start a tag, and never inside inline code or `$...$` math (where
-// `<` is literal content). Autolinks and angle-bracket link destinations are
-// left alone: they are real Markdown and render as links.
+// `<` that can start a tag, and never inside inline code or `$...$` / `$$...$$`
+// math (where `<` is literal content). Autolinks and angle-bracket link
+// destinations are left alone: they are real Markdown and render as links.
 function escapeHtmlAngles(line) {
   if (line.indexOf('<') < 0) return line;
   var out = '';
@@ -192,19 +245,36 @@ function escapeHtmlAngles(line) {
     if (ch === '`') {
       var run = 1;
       while (line.charAt(i + run) === '`') run += 1;
-      if (codeRun === 0) codeRun = run;
-      else if (run === codeRun) codeRun = 0;
+      if (codeRun === 0) {
+        // An unmatched backtick run is literal text; treating it as an open
+        // code span would hide the rest of the line from `<Tag>` escaping.
+        if (closingBacktickAt(line, i + run, run) >= 0) codeRun = run;
+      } else if (run === codeRun) {
+        codeRun = 0;
+      }
       out += line.slice(i, i + run);
       i += run;
       continue;
     }
-    if (codeRun === 0 && i >= mathEnd && ch === '$' && line.charAt(i + 1) !== '$') {
-      var close = line.indexOf('$', i + 1);
-      if (close > i + 1) {
-        mathEnd = close + 1;
-        out += line.slice(i, close + 1);
-        i = close + 1;
-        continue;
+    if (codeRun === 0 && i >= mathEnd && ch === '$') {
+      if (line.charAt(i + 1) === '$') {
+        var dollarClose = line.indexOf('$$', i + 2);
+        while (dollarClose >= 0 && escapedAt(line, dollarClose))
+          dollarClose = line.indexOf('$$', dollarClose + 2);
+        if (dollarClose >= 0) {
+          mathEnd = dollarClose + 2;
+          out += line.slice(i, mathEnd);
+          i = mathEnd;
+          continue;
+        }
+      } else {
+        var close = line.indexOf('$', i + 1);
+        if (close > i + 1) {
+          mathEnd = close + 1;
+          out += line.slice(i, close + 1);
+          i = close + 1;
+          continue;
+        }
       }
     }
     if (codeRun === 0 && i >= mathEnd && ch === '<') {
@@ -224,13 +294,13 @@ function escapeHtmlAngles(line) {
 }
 
 // ---------------------- legacy malformed fences ----------------------
-// A sent message can contain a list marker and a fence on the same line. The
-// v0.17.0 projection put only the first line of a list-item code block behind
-// the container prefix (`1. ```` ``` ````), and an external paste can look the
-// same. CommonMark reads that as an empty fenced block inside the list item,
-// leaks the code line into a paragraph, and then treats the later standalone
-// closing ```` ``` ```` as a brand new unclosed fence that swallows the rest of
-// the message into a code block (the reported bug).
+// A sent message can contain a list marker and a fence on the same line: only
+// the first line of a list-item code block follows the container prefix
+// (`1. ```` ``` ````), and an external paste can look the same. CommonMark reads
+// that as an empty fenced block inside the list item, leaks the code line into a
+// paragraph, and then treats the later standalone closing ```` ``` ```` as a
+// brand new unclosed fence that swallows the rest of the message into a code
+// block.
 //
 // Repair only that malformed shape; a standalone fence line is never touched so
 // a historical whole-code quote still renders as a code block. The marker keeps
@@ -252,12 +322,34 @@ function fenceCloseIndex(lines, from, open) {
   return -1;
 }
 
+// A legal fence opener/close pair. Lines inside it are somebody's code sample,
+// so the legacy repair must pass them through byte-for-byte.
+var LEGAL_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+var LEGAL_FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
+function isLegalFenceClose(line, open) {
+  var match = LEGAL_FENCE_CLOSE.exec(line);
+  return !!match && match[1].charAt(0) === open.charAt(0) &&
+      match[1].length >= open.length;
+}
+
 function normalizeLegacyFences(text) {
   var source = String(text == null ? '' : text);
   if (source.indexOf('```') < 0 && source.indexOf('~~~') < 0) return source;
   var lines = source.split('\n');
-  var out = [], changed = false;
+  var out = [], changed = false, outerFence = null;
   for (var i = 0; i < lines.length; i++) {
+    if (outerFence) {
+      if (isLegalFenceClose(lines[i], outerFence)) outerFence = null;
+      out.push(lines[i]);
+      continue;
+    }
+    var legal = LEGAL_FENCE_OPEN.exec(lines[i]);
+    if (legal) {
+      outerFence = legal[1];
+      out.push(lines[i]);
+      continue;
+    }
     var match = LEGACY_LIST_FENCE.exec(lines[i]);
     if (!match) {
       out.push(lines[i]);
@@ -301,6 +393,7 @@ function markdownKeepBreaks(value) {
   var lines = text.split('\n');
   var out = [];
   var fence = null;
+  var fenceIndent = 0;
   var math = false;
   var table = false;
   for (var i = 0; i < lines.length; i++) {
@@ -308,7 +401,9 @@ function markdownKeepBreaks(value) {
     var trimmed = trimLine(line);
     var next = lines[i + 1];
     if (fence) {
-      var close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      // A fence opened inside a list item is closed at the same content column
+      // (its own indent plus up to three spaces), not only at column 0-3.
+      var close = new RegExp('^ {0,' + (fenceIndent + 3) + '}(`{3,}|~{3,})[ \\t]*$').exec(line);
       if (close && close[1].charAt(0) === fence.charAt(0) && close[1].length >= fence.length)
         fence = null;
       out.push(line);
@@ -319,21 +414,28 @@ function markdownKeepBreaks(value) {
       if (trimmed.length >= 2 && trimmed.slice(-2) === '$$') math = false;
       continue;
     }
-    var open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    var open = /^( {0,3})(`{3,}|~{3,})/.exec(line);
     if (open) {
-      fence = open[1];
+      fence = open[2];
+      fenceIndent = open[1].length;
+      out.push(line);
+      continue;
+    }
+    // 4-space/tab indented code lines are literal too, and outrank a `$$` run
+    // that is only the line's indented content.
+    if (/^ {4,}|^\t/.test(line)) {
       out.push(line);
       continue;
     }
     if (trimmed.slice(0, 2) === '$$') {
-      out.push(line);
-      if (!(trimmed.length >= 4 && trimmed.slice(-2) === '$$')) math = true;
-      continue;
-    }
-    // 4-space/tab indented code lines are literal too.
-    if (/^ {4,}|^\t/.test(line)) {
-      out.push(line);
-      continue;
+      // `$$E=mc^2$$ 已知` closes on its own line: an even delimiter count means
+      // no math block stays open. An odd count (or a bare `$$`) is deliberately
+      // conservative: no later line gets a hard break.
+      if (mathDelimiterCount(trimmed) % 2 === 1) {
+        out.push(line);
+        math = true;
+        continue;
+      }
     }
     if (table) {
       if (trimmed && line.indexOf('|') >= 0) {

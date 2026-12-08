@@ -35,7 +35,7 @@ function coreHarness() {
   const api = new Function('localStorage', coreSource + `
     return {
       createStore, isNote, isQuestion, annotationRowText, annotationRowExact, allocateTag,
-      normalizeText, truncate, locationText, isValidItem, isFormulaId
+      normalizeText, truncate, locationText, isValidItem, isFormulaId, byCreation
     };`)(storage.localStorage);
   return {api, localStorage: storage.localStorage, map: storage.map};
 }
@@ -197,6 +197,8 @@ function composerHarness(options = {}) {
     insertText(text, span) {
       calls.insertText.push({text, span});
       if (options.insertText) return options.insertText(text, span) === true;
+      if (options.rejectInsertAt && calls.insertText.length === options.rejectInsertAt)
+        return false;
       const start = rawIndexFromDetect(span.start);
       const end = rawIndexFromDetect(span.end);
       applyRaw(start, end, text);
@@ -230,10 +232,13 @@ function composerHarness(options = {}) {
     }
   };
   const host = {
+    source: null,
+    lastTurn: () => (options.lastTurn == null ? 1 : options.lastTurn),
     shellOf: () => shell,
     readSnapshot: () => snapshot,
-    draftProjection: () => (snapshot.occurrences || []).slice(),
-    insertText: (target, text, span) => target.insertText(text, span)
+    draftProjection: options.draftProjection || (() => (snapshot.occurrences || []).slice()),
+    insertText: (target, text, span) => target.insertText(text, span),
+    registerSource(source) { host.source = source; }
   };
   const timers = new Map();
   let timerSeq = 0;
@@ -275,7 +280,7 @@ function composerHarness(options = {}) {
     }
     return ran;
   }
-  return {composer, store, calls, actions, snapshot: () => snapshot, timers, runTimers};
+  return {composer, host, store, calls, actions, snapshot: () => snapshot, timers, runTimers};
 }
 
 const pendingQuestion = (id, turn, c, createdAt) => ({
@@ -371,6 +376,363 @@ test('composer: deleting a note rewrites N-prefixed draft tokens after renumberi
   assert.equal(h.store.get('N1-1').note, 'b');
 });
 
+function noteRecord(id, c, createdAt, note) {
+  return {
+    id, turn: 1, c, type: 'note', createdAt, updatedAt: createdAt, sentAt: null,
+    note, anchor: {quote: 'q' + c}
+  };
+}
+
+test('composer: a rejected draft rewrite rolls a renumbering delete back', () => {
+  let deleted = 0;
+  const h = composerHarness({
+    draft: '看 !N1-2!',
+    items: [noteRecord('N1-1', 1, 1, 'a'), noteRecord('N1-2', 2, 2, 'b')],
+    insertText: () => false
+  });
+  h.actions.onDeleted = () => { deleted += 1; };
+  assert.equal(h.composer.deleteAnno('N1-1'), false);
+  assert.equal(deleted, 0, 'a rolled-back delete must not report onDeleted');
+  assert.equal(h.store.get('N1-1').note, 'a');
+  assert.equal(h.store.get('N1-2').note, 'b');
+  assert.equal(h.snapshot().draft, '看 !N1-2!');
+  assert.deepEqual(h.actions.toasts, []);
+});
+
+test('composer: a frozen draft blocks a renumbering delete before the store changes', () => {
+  const h = composerHarness({
+    draft: '看 !N1-2!',
+    items: [noteRecord('N1-1', 1, 1, 'a'), noteRecord('N1-2', 2, 2, 'b')]
+  });
+  h.snapshot().phase = 'submitting';
+  const version = h.store.version();
+  assert.equal(h.composer.deleteAnno('N1-1'), false);
+  assert.equal(h.store.version(), version);
+  assert.equal(h.store.get('N1-1').note, 'a');
+  assert.equal(h.store.get('N1-2').note, 'b');
+  assert.equal(h.snapshot().draft, '看 !N1-2!');
+});
+
+test('composer: an unaffected draft still deletes normally in a frozen phase', () => {
+  const h = composerHarness({
+    draft: '与编号无关的文字',
+    items: [noteRecord('N1-1', 1, 1, 'a'), noteRecord('N1-2', 2, 2, 'b')]
+  });
+  h.snapshot().phase = 'submitting';
+  assert.equal(h.composer.deleteAnno('N1-1'), true);
+  assert.equal(h.store.get('N1-1').note, 'b');
+  assert.equal(h.snapshot().draft, '与编号无关的文字');
+});
+
+test('composer: movePendingTo is removed and same-turn delete keeps sent questions intact', () => {
+  const h = composerHarness({
+    draft: '看 !1-1! 与 !1-3!',
+    items: [
+      sentQuestion('1-1', 1, 1, 10),
+      pendingQuestion('1-2', 1, 2, 20),
+      pendingQuestion('1-3', 1, 3, 30)
+    ]
+  });
+  assert.equal(h.composer.movePendingTo, undefined);
+  assert.equal(h.store.movePendingTo, undefined);
+  assert.equal(h.composer.deleteAnno('1-2'), true);
+  assert.equal(h.store.get('1-1').sentAt, 11);
+  assert.equal(h.store.get('1-2').createdAt, 30);
+  assert.equal(h.store.get('1-3'), null);
+  assert.equal(h.snapshot().draft, '看 !1-1! 与 !1-2!');
+  assert.deepEqual(h.store.nextTag(1, 'question'), {turn: 1, c: 3, id: '1-3'});
+});
+
+test('composer: a sent question reference in the same turn never blocks deleting an earlier pending question', () => {
+  const h = composerHarness({
+    draft: '引用 !1-2! 的答复',
+    items: [
+      pendingQuestion('1-1', 1, 1, 10),
+      sentQuestion('1-2', 1, 2, 20)
+    ]
+  });
+  h.snapshot().phase = 'sending';
+  assert.equal(h.composer.deleteAnno('1-1'), true);
+  assert.equal(h.store.get('1-1'), null);
+  assert.ok(h.store.get('1-2') && h.store.get('1-2').sentAt);
+  assert.equal(h.snapshot().draft, '引用 !1-2! 的答复');
+});
+
+test('composer: deleting a later pending question guards an earlier unsent question shifted past a sent one', () => {
+  // 1-1 (pending), 1-2 (sent), 1-3 (pending): removing 1-3 causes renumberGroup
+  // to move 1-1 -> 1-3 (after max sent c = 2). A draft citing !1-1! must block
+  // while frozen and roll back if the rewrite fails.
+  const frozen = composerHarness({
+    draft: '看 !1-1!',
+    items: [
+      pendingQuestion('1-1', 1, 1, 10),
+      sentQuestion('1-2', 1, 2, 20),
+      pendingQuestion('1-3', 1, 3, 30)
+    ]
+  });
+  frozen.snapshot().phase = 'submitting';
+  const version = frozen.store.version();
+  assert.equal(frozen.composer.deleteAnno('1-3'), false);
+  assert.equal(frozen.store.version(), version);
+  assert.ok(frozen.store.get('1-1'));
+  assert.ok(frozen.store.get('1-3'));
+
+  const rejected = composerHarness({
+    draft: '看 !1-1!',
+    items: [
+      pendingQuestion('1-1', 1, 1, 10),
+      sentQuestion('1-2', 1, 2, 20),
+      pendingQuestion('1-3', 1, 3, 30)
+    ],
+    insertText: () => false
+  });
+  assert.equal(rejected.composer.deleteAnno('1-3'), false);
+  assert.ok(rejected.store.get('1-1'));
+  assert.ok(rejected.store.get('1-3'));
+  assert.equal(rejected.snapshot().draft, '看 !1-1!');
+});
+
+test('composer: unavailable draftProjection fails closed on deleteAnno and rolls back on mid-flight loss', () => {
+  // 1) Non-empty draft referencing a renumbered sibling: blocked before store mutates.
+  let deleted = 0;
+  const cited = composerHarness({
+    draft: '看 !1-2!',
+    items: [pendingQuestion('1-1', 1, 1, 10), pendingQuestion('1-2', 1, 2, 20)],
+    draftProjection: () => null
+  });
+  cited.actions.onDeleted = () => { deleted += 1; };
+  const citedVer = cited.store.version();
+  assert.equal(cited.composer.deleteAnno('1-1'), false);
+  assert.equal(cited.store.version(), citedVer);
+  assert.equal(deleted, 0);
+  assert.ok(cited.store.get('1-1'));
+  assert.ok(cited.store.get('1-2'));
+  assert.equal(cited.snapshot().draft, '看 !1-2!');
+
+  // 2) Non-empty draft with unknown structure (e.g. legacy quote without offsets)
+  // while a sibling would renumber: fail-closed, never mutate store.
+  const opaque = composerHarness({
+    draft: '含未知引用块的正文',
+    items: [pendingQuestion('1-1', 1, 1, 10), pendingQuestion('1-2', 1, 2, 20)],
+    draftProjection: () => null
+  });
+  const opaqueVer = opaque.store.version();
+  assert.equal(opaque.composer.deleteAnno('1-1'), false);
+  assert.equal(opaque.store.version(), opaqueVer);
+  assert.ok(opaque.store.get('1-1'));
+  assert.ok(opaque.store.get('1-2'));
+
+  // 3) Single-item turn (no sibling renumber), but draft cites the deleted id itself: blocked.
+  const selfCited = composerHarness({
+    draft: '看 !1-1!',
+    items: [pendingQuestion('1-1', 1, 1, 10)],
+    draftProjection: () => null
+  });
+  const selfVer = selfCited.store.version();
+  assert.equal(selfCited.composer.deleteAnno('1-1'), false);
+  assert.equal(selfCited.store.version(), selfVer);
+  assert.ok(selfCited.store.get('1-1'));
+
+  // 4) Completely empty draft with unavailable projection: nothing at risk, delete succeeds.
+  const emptyDraft = composerHarness({
+    draft: '',
+    items: [pendingQuestion('1-1', 1, 1, 10), pendingQuestion('1-2', 1, 2, 20)],
+    draftProjection: () => null
+  });
+  assert.equal(emptyDraft.composer.deleteAnno('1-1'), true);
+  assert.equal(emptyDraft.store.get('1-2'), null);
+  assert.equal(emptyDraft.store.get('1-1').createdAt, 20);
+
+  // 5) Projection succeeds on pre-flight checks then turns null during rewriteDraftTags:
+  // store mutation rolls back cleanly.
+  let projectionCalls = 0;
+  let raceDeleted = 0;
+  const race = composerHarness({
+    draft: '看 !1-2!',
+    items: [pendingQuestion('1-1', 1, 1, 10), pendingQuestion('1-2', 1, 2, 20)],
+    draftProjection: () => (++projectionCalls <= 2 ? [] : null)
+  });
+  race.actions.onDeleted = () => { raceDeleted += 1; };
+  assert.equal(race.composer.deleteAnno('1-1'), false);
+  assert.equal(raceDeleted, 0);
+  assert.equal(race.store.get('1-1').createdAt, 10);
+  assert.equal(race.store.get('1-2').createdAt, 20);
+  assert.equal(race.snapshot().draft, '看 !1-2!');
+});
+
+test('composer: requote and note copy allocate under anchor.sourceTurn with fallbacks', async () => {
+  // 1) Explicit anchor.sourceTurn wins over host.lastTurn().
+  const sent = {
+    id: '1-1', turn: 1, c: 1, type: 'question', createdAt: 1, updatedAt: 1, sentAt: 2,
+    note: 'old', anchor: {sourceTurn: 1, quote: 'turn one passage'}, previousTags: []
+  };
+  const note = {
+    id: 'N2-1', turn: 2, c: 1, type: 'note', createdAt: 3, updatedAt: 3, sentAt: null,
+    note: 'note body', anchor: {sourceTurn: 2, quote: 'turn two passage'}
+  };
+  const h = composerHarness({draft: '!N2-1!', lastTurn: 5, items: [sent, note]});
+  h.composer.register();
+  const serialized = await h.host.source.codec.serialize('1-1');
+  assert.match(serialized, /!1-2! “turn one passage”（历史批注：!1-1!）/);
+  const requoted = h.store.get('1-2');
+  assert.ok(requoted && requoted.turn === 1 && requoted.c === 2 && requoted.sentAt === null);
+  assert.match(composerSource, /function requoteToSourceTurn\(id\)/);
+  assert.doesNotMatch(composerSource, /requoteToCurrentTurn/);
+
+  h.composer.scan();
+  const copiedNote = h.store.get('2-1');
+  assert.ok(copiedNote && copiedNote.turn === 2 && copiedNote.c === 1);
+  assert.equal(h.snapshot().draft, '!2-1! note body');
+
+  // 2) Missing anchor.sourceTurn falls back to item.turn / note.turn, then host.lastTurn(), then 1.
+  const sentNoSource = {
+    id: '3-1', turn: 3, c: 1, type: 'question', createdAt: 1, updatedAt: 1, sentAt: 2,
+    note: '', anchor: {quote: 'no sourceTurn'}, previousTags: []
+  };
+  const sentZeroTurn = {
+    id: '0-1', turn: 0, c: 1, type: 'question', createdAt: 1, updatedAt: 1, sentAt: 2,
+    note: '', anchor: {quote: 'zero turn'}, previousTags: []
+  };
+  const noteNoSource = {
+    id: 'N4-1', turn: 4, c: 1, type: 'note', createdAt: 1, updatedAt: 1, sentAt: null,
+    note: 'from note', anchor: {quote: 'note no sourceTurn'}
+  };
+  const noteZeroTurn = {
+    id: 'N0-1', turn: 0, c: 1, type: 'note', createdAt: 1, updatedAt: 1, sentAt: null,
+    note: 'fallback turn', anchor: {quote: 'note zero turn'}
+  };
+  const hFallback = composerHarness({
+    draft: '', lastTurn: 6,
+    items: [sentNoSource, sentZeroTurn, noteNoSource, noteZeroTurn]
+  });
+  hFallback.composer.register();
+  await hFallback.host.source.codec.serialize('3-1');
+  assert.equal(hFallback.store.get('3-2').turn, 3);
+  await hFallback.host.source.codec.serialize('0-1');
+  assert.equal(hFallback.store.get('6-1').turn, 6);
+  await hFallback.host.source.codec.serialize('N4-1');
+  assert.equal(hFallback.store.get('4-1').turn, 4);
+  await hFallback.host.source.codec.serialize('N0-1');
+  assert.equal(hFallback.store.get('6-2').turn, 6);
+
+  const hFloor = composerHarness({
+    draft: '', lastTurn: 0,
+    items: [
+      {id: '0-1', turn: 0, c: 1, type: 'question', createdAt: 1, updatedAt: 1, sentAt: 2,
+        note: '', anchor: {quote: 'floor q'}, previousTags: []},
+      {id: 'N0-1', turn: 0, c: 1, type: 'note', createdAt: 1, updatedAt: 1, sentAt: null,
+        note: 'floor n', anchor: {quote: 'floor n'}}
+    ]
+  });
+  hFloor.composer.register();
+  await hFloor.host.source.codec.serialize('0-1');
+  assert.equal(hFloor.store.get('1-1').turn, 1);
+  await hFloor.host.source.codec.serialize('N0-1');
+  assert.equal(hFloor.store.get('1-2').turn, 1);
+});
+
+test('app: addAnnotation assigns turn from anchor.sourceTurn with lastTurn and 1 fallbacks', () => {
+  const core = coreHarness();
+  let lastTurn = 5;
+  const hostStub = {
+    lastTurn: () => lastTurn,
+    assistantRows: () => [],
+    query: () => null,
+    queryAll: () => [],
+    formulaOutline: () => null,
+    subscribeFormulaOutline: () => () => {}
+  };
+  const appFactory = new Function(
+      'localStorage', 'React', 'h', 'require', 'window', 'document', 'NodeFilter', 'hostStub',
+      coreSource + '\n' + lifetimeSource + `
+      var clusterPicks = new Map(), clusterMembers = new Map(), clusterOfAnno = new Map();
+      function clearClusters() {}
+      function createAnnotationReader() { return {hide() {}, toggle() {}, dispose() {}}; }
+      function createAnnotationHost() { return hostStub; }
+      function createAnnotationOverlays() {
+        return {reset() {}, toast() {}, hideTip() {}, hideChooser() {}, closeEditor() {},
+          hideToast() {}, positionToast() {}, openEditor() {}, cancelFormulaTip() {},
+          closeOutside() {}, hasEditor() { return false; }, anchorRectOf() { return null; },
+          scheduleItemTip() {}, leaveItemTip() {}, showChooser() {}};
+      }
+      function createChipDock() { return {start() {}, reset() {}, schedule() {}, stripTitles() {}}; }
+      function createComposer() {
+        return {register() {}, reset() {}, scan() {}, schedule() {}, onInput() {}, deleteAnno() {}};
+      }
+      function createStagingDock() { return {register() {}, refresh() {}, dispose() {}}; }
+      function createBangPicker() { return {attach() {}, close() {}, refresh() {}, dispose() {}}; }
+      function createOutlineRail() { return {start() {}, resetSession() {}, bindSession() {}, refresh() {}, sync() {}, dispose() {}}; }
+      function createSessionFlow() { return {start() {}, detectSent() {}, isDetecting() { return false; }}; }
+      function teardownAllUserRich() {}
+      ` + appSource.replace(
+          'return {start: start, dispose: dispose};',
+          'return {start: start, dispose: dispose, store: store, addAnnotation: addAnnotation};') +
+      '\nreturn {createApp};');
+  const app = appFactory(
+      core.localStorage, {}, () => null, () => ({}), {}, {body: {}},
+      {SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3},
+      hostStub).createApp({});
+  app.store.load('s-add');
+
+  const qFromSource = app.addAnnotation({sourceTurn: 2, quote: 'q2'}, '', [], 'question');
+  assert.equal(qFromSource.id, '2-1');
+  assert.equal(qFromSource.turn, 2);
+
+  const nFromSource = app.addAnnotation({sourceTurn: 2, quote: 'n2'}, 'memo', [], 'note');
+  assert.equal(nFromSource.id, 'N2-1');
+  assert.equal(nFromSource.turn, 2);
+
+  const qFromLastTurn = app.addAnnotation({quote: 'no sourceTurn'}, '', [], 'question');
+  assert.equal(qFromLastTurn.id, '5-1');
+  assert.equal(qFromLastTurn.turn, 5);
+
+  lastTurn = 0;
+  const qFromFloor = app.addAnnotation({sourceTurn: 0, quote: 'floor'}, '', [], 'question');
+  assert.equal(qFromFloor.id, '1-1');
+  assert.equal(qFromFloor.turn, 1);
+  const nFromFloor = app.addAnnotation({quote: 'floor note'}, 'x', [], 'note');
+  assert.equal(nFromFloor.id, 'N1-1');
+  assert.equal(nFromFloor.turn, 1);
+});
+
+test('composer: a draft token inside a quote atom is not a renumber target', () => {
+  // The same token text also appears inside a non-annotate atomic unit: the
+  // rewrite skips it, so the affected check must skip it too and let the
+  // record delete go through without touching the quote block.
+  const h = composerHarness({
+    draft: '引用 !2-1! 原文',
+    items: [pendingQuestion('2-1', 2, 1, 10)],
+    occurrences: [{source: 'quote', ref: 'q1', offset: 3, length: 5}]
+  });
+  assert.equal(h.composer.deleteAnno('2-1'), true);
+  assert.equal(h.store.get('2-1'), null);
+  assert.equal(h.snapshot().draft, '引用 !2-1! 原文');
+  assert.equal(h.snapshot().occurrences.length, 1);
+  assert.equal(h.calls.insertText.length, 0);
+  assert.deepEqual(h.actions.toasts, []);
+});
+
+test('composer: a mid-way draft rename failure restores already-rewritten tags', () => {
+  // Edits are applied right-to-left: the first insert succeeds (`!2-3!` -> `!2-2!`),
+  // the second (`!2-2!` -> `!2-1!`) is rejected. The successful rename must be
+  // undone before the store rollback, otherwise the draft keeps stale ids.
+  const h = composerHarness({
+    draft: '引用 !2-2! 与 !2-3! 的答复',
+    items: [
+      pendingQuestion('2-1', 2, 1, 10),
+      pendingQuestion('2-2', 2, 2, 20),
+      pendingQuestion('2-3', 2, 3, 30)
+    ],
+    rejectInsertAt: 2
+  });
+  assert.equal(h.composer.deleteAnno('2-1'), false);
+  assert.equal(h.snapshot().draft, '引用 !2-2! 与 !2-3! 的答复');
+  assert.equal(h.snapshot().draft.includes('!2-1!'), false);
+  assert.ok(h.store.get('2-1'));
+  assert.ok(h.store.get('2-2'));
+  assert.ok(h.store.get('2-3'));
+});
+
 test('composer: deleting one chip occurrence keeps the record and the other occurrence', () => {
   const h = composerHarness({
     draft: 'a !2-1! b !2-1! c',
@@ -383,7 +745,7 @@ test('composer: deleting one chip occurrence keeps the record and the other occu
   assert.equal(h.composer.deleteAnno('2-1', null, {occurrenceId: 'o1'}), true);
   assert.equal(h.snapshot().draft, 'a b !2-1! c');
   assert.ok(h.store.get('2-1'));
-  assert.match(h.actions.toasts[0], /已移除引用 !2-1!，已发送的追问记录保留/);
+  assert.deepEqual(h.actions.toasts, []);
 });
 
 test('composer: a pending record survives when another occurrence still references it', () => {
@@ -398,6 +760,66 @@ test('composer: a pending record survives when another occurrence still referenc
   assert.equal(h.composer.deleteAnno('2-1', null, {occurrenceId: 'o1'}), true);
   assert.equal(h.snapshot().draft, 'a b !2-1! c');
   assert.ok(h.store.get('2-1'));
+  assert.deepEqual(h.actions.toasts, []);
+});
+
+test('composer: clicking chip × on the sole pending occurrence keeps the question record intact', () => {
+  let deletedCallbacks = 0;
+  const scheduledDocks = [];
+  const h = composerHarness({
+    draft: '请问 !2-1! 为什么',
+    items: [pendingQuestion('2-1', 2, 1, 10)],
+    occurrences: [
+      {source: 'annotate', ref: '2-1', occurrenceId: 'o1', offset: 3, length: 5}
+    ]
+  });
+  h.actions.onDeleted = () => { deletedCallbacks += 1; };
+  h.actions.scheduleChipDock = delay => { scheduledDocks.push(delay); };
+  assert.equal(h.composer.deleteAnno('2-1', null, {occurrenceId: 'o1'}), true);
+  assert.equal(h.snapshot().draft, '请问 为什么');
+  assert.equal(h.snapshot().occurrences.length, 0);
+  assert.ok(h.store.get('2-1'), 'pending question record must stay in store');
+  assert.equal(deletedCallbacks, 1);
+  assert.deepEqual(scheduledDocks, [40]);
+  assert.deepEqual(h.actions.toasts, []);
+
+  // Direct deletion without an occurrence (e.g. double-click / sidebar / staging) still removes the record.
+  assert.equal(h.composer.deleteAnno('2-1'), true);
+  assert.equal(h.store.get('2-1'), null);
+  assert.deepEqual(h.actions.toasts, []);
+});
+
+test('composer: clicking chip × on a note occurrence keeps the note record intact', () => {
+  const h = composerHarness({
+    draft: '参考 !N1-1! 说明',
+    items: [{
+      id: 'N1-1', turn: 1, c: 1, type: 'note', createdAt: 5, updatedAt: 5, sentAt: null,
+      note: '私有笔记', anchor: {quote: '原文'}
+    }],
+    occurrences: [
+      {source: 'annotate', ref: 'N1-1', occurrenceId: 'n1', offset: 3, length: 6}
+    ]
+  });
+  assert.equal(h.composer.deleteAnno('N1-1', null, {occurrenceId: 'n1'}), true);
+  assert.equal(h.snapshot().draft, '参考 说明');
+  assert.ok(h.store.get('N1-1'), 'note record must stay in store');
+  assert.deepEqual(h.actions.toasts, []);
+});
+
+test('composer: deleting a stale or sent reference without occurrence stays silent', () => {
+  const stale = composerHarness({draft: '旧 !9-9! 引用', items: []});
+  assert.equal(stale.composer.deleteAnno('9-9'), true);
+  assert.equal(stale.snapshot().draft, '旧 引用');
+  assert.deepEqual(stale.actions.toasts, []);
+
+  const sent = composerHarness({
+    draft: '已发送 !2-1! 引用',
+    items: [sentQuestion('2-1', 2, 1, 10)]
+  });
+  assert.equal(sent.composer.deleteAnno('2-1'), true);
+  assert.equal(sent.snapshot().draft, '已发送 引用');
+  assert.ok(sent.store.get('2-1'));
+  assert.deepEqual(sent.actions.toasts, []);
 });
 
 // ---------------------------------------------------------------------------
@@ -441,7 +863,7 @@ function sessionHarness() {
   const actions = {
     resetSessionUI() {}, decorateAll() {}, decorateUserRows() {}, maintainAssistantRows() {},
     scheduleDecorate() {}, positionToast() {}, scheduleChipDock() {}, scheduleChipScan() {},
-    movePendingTo() { return false; }, onBackfill() {}
+    onBackfill() {}
   };
   const state = {sessionId: null, disposed: false};
   const document = {body: {}};
@@ -493,6 +915,657 @@ test('fork hook: a replacement installed after the wrapper is not clobbered', ()
 });
 
 // ---------------------------------------------------------------------------
+// Phase 2 receipts: loose-row fallback and the renumber grace window
+// ---------------------------------------------------------------------------
+function receiptSessionHarness(options = {}) {
+  const core = coreHarness();
+  const intervals = [];
+  let currentTurn = options.lastTurn == null ? 1 : options.lastTurn;
+  let currentSid = options.sessionId || 's1';
+  let snapshot = options.snapshot || null;
+  let pendingSubmissionTexts = options.pendingSubmissionTexts || (() => []);
+  const state = {backfills: 0, laterDelays: []};
+  const host = {
+    currentSessionId: () => currentSid,
+    currentSessionRoot: () => null,
+    sessionService: () => options.service || null,
+    lastTurn: () => currentTurn,
+    subscribeInput: () => {},
+    parentSessionOf: sid => (options.parentSessionOf ? options.parentSessionOf(sid) : ''),
+    query: () => null,
+    queryAll: () => [],
+    chatSnapshot: () => (typeof snapshot === 'function' ? snapshot() : snapshot),
+    pendingSubmissionTexts: () => pendingSubmissionTexts(),
+    shellOf: () => null,
+    readSnapshot: () => null,
+    isComposerTarget: () => false,
+    inSession: () => false
+  };
+  const lifetime = {
+    add: fn => fn,
+    observe() {},
+    interval(fn) { intervals.push(fn); return () => {}; },
+    later(_fn, delay) { state.laterDelays.push(delay); },
+    cancel() {},
+    has: () => false,
+    resetSession() {}
+  };
+  const actions = {
+    resetSessionUI() {},
+    decorateAll() {},
+    decorateUserRows() {},
+    maintainAssistantRows() {},
+    scheduleDecorate() {},
+    positionToast() {},
+    scheduleChipDock() {},
+    scheduleChipScan() {},
+    onBackfill() { state.backfills += 1; }
+  };
+  const api = new Function('localStorage', 'document',
+      coreSource + '\n' + composerSource + '\n' + sessionSource +
+      '\nreturn {createSessionFlow, createStore};')(core.localStorage, {body: null});
+  const store = api.createStore();
+  store.load(currentSid);
+  (options.items || []).forEach(item => store.add(item));
+  const flow = api.createSessionFlow(
+      host, lifetime, store, {sessionId: null, disposed: false}, actions);
+  return {
+    flow, store, state, localStorage: core.localStorage,
+    start() { flow.start(); return this; },
+    tick() { intervals.forEach(fn => fn()); },
+    setLastTurn(turn) { currentTurn = turn; },
+    setSessionId(sid) { currentSid = sid; },
+    setPendingSubmissionTexts(fn) { pendingSubmissionTexts = fn; }
+  };
+}
+
+test('receipts: a whitespace-normalized sent row is detected through the loose fallback', () => {
+  const item = Object.assign(pendingQuestion('2-1', 2, 1, 10), {
+    anchor: {quote: '第一行\n第二行'}
+  });
+  // The host normalizes the quote's newline into a space before the durable
+  // user node is published, so the byte-exact row never appears.
+  const sent = '!2-1!\n\n第一行 第二行\n\n这是评论';
+  const snapshot = {
+    order: ['u1'],
+    nodes: new Map([['u1', {kind: 'user', data: {content: [{type: 'text', text: sent}]}}]])
+  };
+  const h = receiptSessionHarness({
+    lastTurn: 2,
+    items: [item],
+    snapshot,
+    pendingSubmissionTexts: () => ['local echo']
+  });
+  h.start();
+  const marked = h.store.get('2-1');
+  assert.ok(marked && marked.sentAt != null, 'the loose row still counts as a send receipt');
+  assert.equal(marked.note, '这是评论', 'the typed comment is backfilled from the loose row');
+  assert.equal(h.state.backfills, 1);
+});
+
+test('session flow: bindSession and new replies never renumber pending questions across turns', () => {
+  const h = receiptSessionHarness({
+    lastTurn: 3,
+    items: [
+      Object.assign(pendingQuestion('1-1', 1, 1, 10), {anchor: {sourceTurn: 1, quote: 'q1'}}),
+      Object.assign(pendingQuestion('2-1', 2, 1, 20), {anchor: {sourceTurn: 2, quote: 'q2'}})
+    ]
+  });
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    h.start();
+    assert.deepEqual(h.store.pending().map(item => [item.id, item.turn]), [['1-1', 1], ['2-1', 2]]);
+    h.setLastTurn(4);
+    h.tick();
+    clock += 5000;
+    h.tick();
+    h.setLastTurn(6);
+    clock += 5000;
+    h.tick();
+    assert.deepEqual(h.store.pending().map(item => [item.id, item.turn]), [['1-1', 1], ['2-1', 2]]);
+    assert.ok(h.state.laterDelays.includes(400) && h.state.laterDelays.includes(1200),
+        'new turns still schedule follow-up user-row decoration');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('fork inheritance: keeps sent/pending questions and notes for turns 1..cut and rebuilds counters', () => {
+  const h = receiptSessionHarness({sessionId: 'child-1', lastTurn: 2});
+  const parentItems = [
+    {id: '1-1', turn: 1, c: 1, type: 'question', createdAt: 1, updatedAt: 1, sentAt: 10,
+      note: 's1', anchor: {sourceTurn: 1, quote: 'p1 sent'}},
+    {id: '1-2', turn: 1, c: 2, type: 'question', createdAt: 2, updatedAt: 2, sentAt: null,
+      note: '', anchor: {sourceTurn: 1, quote: 'p1 pending'}},
+    {id: 'N1-1', turn: 1, c: 1, type: 'note', createdAt: 3, updatedAt: 3, sentAt: null,
+      note: 'n1', anchor: {sourceTurn: 1, quote: 'p1 note'}},
+    // Turn 2 has a gap (2-1 deleted after send, 2-2 pending, 2-3 sent) to check counter max.
+    {id: '2-2', turn: 2, c: 2, type: 'question', createdAt: 4, updatedAt: 4, sentAt: null,
+      note: '', anchor: {sourceTurn: 2, quote: 'p2 pending'}},
+    {id: '2-3', turn: 2, c: 3, type: 'question', createdAt: 5, updatedAt: 5, sentAt: 20,
+      note: 's2', anchor: {sourceTurn: 2, quote: 'p2 sent'}},
+    {id: 'N2-2', turn: 2, c: 2, type: 'note', createdAt: 6, updatedAt: 6, sentAt: null,
+      note: 'n2', anchor: {sourceTurn: 2, quote: 'p2 note'}},
+    // Turn 3 (> cut) must be excluded entirely.
+    {id: '3-1', turn: 3, c: 1, type: 'question', createdAt: 7, updatedAt: 7, sentAt: 30,
+      note: 's3', anchor: {sourceTurn: 3, quote: 'p3 sent'}},
+    {id: '3-2', turn: 3, c: 2, type: 'question', createdAt: 8, updatedAt: 8, sentAt: null,
+      note: '', anchor: {sourceTurn: 3, quote: 'p3 pending'}},
+    {id: 'N3-1', turn: 3, c: 1, type: 'note', createdAt: 9, updatedAt: 9, sentAt: null,
+      note: 'n3', anchor: {sourceTurn: 3, quote: 'p3 note'}}
+  ];
+  h.localStorage.setItem('dsh-annotate/v1/parent-1', JSON.stringify({
+    version: 2, items: parentItems, counters: {Q1: 2, N1: 1, Q2: 3, N2: 2, Q3: 2, N3: 1}
+  }));
+  h.localStorage.setItem('dsh-annotate/v1/fork-cuts', JSON.stringify({
+    'child-1': {parentId: 'parent-1', cutTurn: 2, at: 100}
+  }));
+  h.start();
+
+  assert.deepEqual(
+      h.store.list().map(item => item.id),
+      ['1-1', '1-2', 'N1-1', '2-2', '2-3', 'N2-2']);
+  assert.deepEqual(
+      h.store.pending().map(item => item.id),
+      ['1-2', '2-2']);
+  const persisted = JSON.parse(h.localStorage.getItem('dsh-annotate/v1/child-1'));
+  assert.deepEqual(persisted.counters, {Q1: 2, N1: 1, Q2: 3, N2: 2});
+  assert.deepEqual(h.store.nextTag(2, 'question'), {turn: 2, c: 4, id: '2-4'});
+  assert.deepEqual(h.store.nextTag(3, 'question'), {turn: 3, c: 1, id: '3-1'});
+});
+
+test('fork inheritance: a question sent after the cut is excluded even when it annotates an earlier turn', () => {
+  // Turn 7 body carries four records. Three of them existed at the end of turn
+  // 7; the fourth is a question on the same body that was only sent in turn 8,
+  // so it belongs to the parent's later history and must stay out of the child.
+  const h = receiptSessionHarness({sessionId: 'child-1', lastTurn: 10});
+  const parentItems = [
+    {id: 'N7-1', turn: 7, c: 1, type: 'note', createdAt: 1, updatedAt: 1, sentAt: null,
+      note: 'n7', anchor: {sourceTurn: 7, quote: 'p7 note'}},
+    {id: '7-1', turn: 7, c: 1, type: 'question', createdAt: 2, updatedAt: 2, sentAt: 10,
+      sentTurn: 7, note: 's7', anchor: {sourceTurn: 7, quote: 'p7 sent'}},
+    {id: '7-2', turn: 7, c: 2, type: 'question', createdAt: 3, updatedAt: 3, sentAt: null,
+      note: '', anchor: {sourceTurn: 7, quote: 'p7 pending'}},
+    {id: '7-3', turn: 7, c: 3, type: 'question', createdAt: 4, updatedAt: 4, sentAt: 11,
+      sentTurn: 8, note: 's8', anchor: {sourceTurn: 7, quote: 'p7 sent in turn 8'}}
+  ];
+  h.localStorage.setItem('dsh-annotate/v1/parent-1', JSON.stringify({
+    version: 2, items: parentItems, counters: {N7: 1, Q7: 3}
+  }));
+  h.localStorage.setItem('dsh-annotate/v1/fork-cuts', JSON.stringify({
+    'child-1': {parentId: 'parent-1', cutTurn: 7, at: 100}
+  }));
+  h.start();
+
+  assert.deepEqual(h.store.list().map(item => item.id), ['N7-1', '7-1', '7-2']);
+  assert.deepEqual(h.store.pending().map(item => item.id), ['7-2']);
+  assert.equal(h.store.get('7-3'), null, 'the post-cut send must not be inherited');
+  // Counters only see what was actually inherited, so the next ids stay
+  // consecutive instead of leaving a hole for the excluded record.
+  const persisted = JSON.parse(h.localStorage.getItem('dsh-annotate/v1/child-1'));
+  assert.deepEqual(persisted.counters, {N7: 1, Q7: 2});
+  assert.deepEqual(h.store.nextTag(7, 'question'), {turn: 7, c: 3, id: '7-3'});
+  assert.deepEqual(h.store.nextTag(7, 'note'), {turn: 7, c: 2, id: 'N7-2'});
+});
+
+test('fork inheritance: legacy sent questions fall back to the parent user-message evidence', () => {
+  // Records written before `sentTurn` existed carry only `sentAt`, so the fork
+  // rule reads the per-id earliest send turn captured from the parent snapshot.
+  const h = receiptSessionHarness({sessionId: 'child-1', lastTurn: 10});
+  const parentItems = [
+    {id: '1-1', turn: 1, c: 1, type: 'question', createdAt: 1, updatedAt: 1, sentAt: 10,
+      note: 's1', anchor: {sourceTurn: 1, quote: 'p1 sent'}},
+    {id: '7-1', turn: 7, c: 1, type: 'question', createdAt: 2, updatedAt: 2, sentAt: 11,
+      note: 's7', anchor: {sourceTurn: 7, quote: 'p7 sent at cut'}},
+    {id: '7-4', turn: 7, c: 4, type: 'question', createdAt: 3, updatedAt: 3, sentAt: 12,
+      note: 's8', anchor: {sourceTurn: 7, quote: 'p7 sent after cut'}},
+    {id: 'N7-1', turn: 7, c: 1, type: 'note', createdAt: 4, updatedAt: 4, sentAt: null,
+      note: 'n7', anchor: {sourceTurn: 7, quote: 'p7 note'}}
+  ];
+  h.localStorage.setItem('dsh-annotate/v1/parent-1', JSON.stringify({
+    version: 2, items: parentItems, counters: {Q1: 1, Q7: 4, N7: 1}
+  }));
+  h.localStorage.setItem('dsh-annotate/v1/fork-cuts', JSON.stringify({
+    'child-1': {
+      parentId: 'parent-1', cutTurn: 7, at: 100, sentCovered: true,
+      sentTurns: {'1-1': 1, '7-1': 7, '7-4': 8}
+    }
+  }));
+  h.start();
+
+  assert.deepEqual(h.store.list().map(item => item.id), ['1-1', '7-1', 'N7-1']);
+  assert.equal(h.store.get('7-4'), null, 'a send after the cut is not inherited');
+});
+
+test('fork inheritance: a cut without send evidence keeps the legacy turn rule', () => {
+  // An empty snapshot proves nothing about when a legacy record was sent, so the
+  // pre-existing `turn <= cut` behavior is preserved instead of dropping records.
+  const h = receiptSessionHarness({sessionId: 'child-1', lastTurn: 3});
+  h.localStorage.setItem('dsh-annotate/v1/parent-1', JSON.stringify({
+    version: 2,
+    items: [
+      {id: '2-1', turn: 2, c: 1, type: 'question', createdAt: 1, updatedAt: 1, sentAt: 10,
+        note: 's2', anchor: {sourceTurn: 2, quote: 'p2 sent'}}
+    ],
+    counters: {Q2: 1}
+  }));
+  h.localStorage.setItem('dsh-annotate/v1/fork-cuts', JSON.stringify({
+    'child-1': {parentId: 'parent-1', cutTurn: 3, at: 100}
+  }));
+  h.start();
+
+  assert.deepEqual(h.store.list().map(item => item.id), ['2-1']);
+});
+
+function forkService() {
+  const service = {
+    calls: 0,
+    fork(options) {
+      service.calls += 1;
+      if (options && typeof options.onCreated === 'function') options.onCreated('child-1');
+      return {id: 'child-1'};
+    }
+  };
+  return service;
+}
+
+// One chat target snapshot shaped like the installed host publishes it: user
+// nodes in `order`, a `nodes` map, and the per-turn timeline whose `end.seq` is
+// the inclusive fork boundary the host UI hands to `sessions.fork` as `atSeq`.
+function chatSnapshotOf(turns) {
+  const order = [], nodes = new Map(), turnOrder = [], turnsById = new Map();
+  turns.forEach((entry, index) => {
+    const key = 'u' + (index + 1);
+    const turn = {turn: entry.turn, start: {seq: entry.end - 8}, end: {seq: entry.end},
+      status: 'closed'};
+    order.push(key);
+    turnOrder.push(entry.turn);
+    nodes.set(key, {
+      kind: 'user', anchorSeq: entry.end, location: {kind: 'turn', turn},
+      data: {content: [{type: 'text', text: entry.text}]}
+    });
+    turnsById.set(entry.turn, turn);
+  });
+  return {order, nodes, timeline: {turnOrder, turns: turnsById}};
+}
+
+const noteItem = (id, turn, c, createdAt) => ({
+  id, turn, c, type: 'note', createdAt, updatedAt: createdAt, sentAt: null,
+  note: 'n' + turn, anchor: {sourceTurn: turn, quote: 'note quote ' + id}
+});
+
+test('fork hook: records the parent user-message send evidence together with the cut', () => {
+  const service = forkService();
+  const live = chatSnapshotOf([
+    {turn: 1, end: 10, text: '!1-1! “quote 1-1”\n\n第一轮就问过了'},
+    {turn: 8, end: 80, text: '!7-4! “quote 7-4”\n\n第八轮补充'}
+  ]);
+  // The parent records predate `sentTurn` and the snapshot is read at fork time.
+  let snapshot = null;
+  const h = receiptSessionHarness({
+    sessionId: 'parent-1', lastTurn: 10, service, snapshot: () => snapshot,
+    items: [sentQuestion('1-1', 1, 1, 10), sentQuestion('7-4', 7, 4, 20)]
+  });
+  h.start();
+  snapshot = live;
+  service.fork({sessionId: 'parent-1', onCreated() {}});
+
+  const cuts = JSON.parse(h.localStorage.getItem('dsh-annotate/v1/fork-cuts'));
+  assert.equal(service.calls, 1);
+  assert.equal(cuts['child-1'].parentId, 'parent-1');
+  assert.equal(cuts['child-1'].cutTurn, 10);
+  assert.equal(cuts['child-1'].sentCovered, true);
+  assert.deepEqual(cuts['child-1'].sentTurns, {'1-1': 1, '7-4': 8});
+
+  // Without a chat snapshot there is no evidence to record, and the cut keeps
+  // exactly its previous shape.
+  const bareService = forkService();
+  const bare = receiptSessionHarness({
+    sessionId: 'parent-2', lastTurn: 4, service: bareService,
+    items: [sentQuestion('1-1', 1, 1, 10)]
+  });
+  bare.start();
+  bareService.fork({sessionId: 'parent-2', onCreated() {}});
+  const bareCuts = JSON.parse(bare.localStorage.getItem('dsh-annotate/v1/fork-cuts'));
+  assert.equal(bareService.calls, 1);
+  assert.equal(bareCuts['child-1'].cutTurn, 4);
+  assert.equal('sentCovered' in bareCuts['child-1'], false);
+  assert.equal('sentTurns' in bareCuts['child-1'], false);
+});
+
+test('fork inheritance: an atSeq cut only inherits the turns complete at that boundary', () => {
+  // The parent has two turns. `1-1` annotates turn 1 but was sent in turn 2, so
+  // forking at turn 1's closing event (seq 10) must leave it behind even though
+  // the parent transcript still renders turn 2.
+  const service = forkService();
+  const snapshot = chatSnapshotOf([
+    {turn: 1, end: 10, text: '第一轮提问'},
+    {turn: 2, end: 20, text: '!1-1! “quote 1-1”\n\n为什么'}
+  ]);
+  const h = receiptSessionHarness({
+    sessionId: 'parent-1', lastTurn: 2, service, snapshot,
+    items: [
+      noteItem('N1-1', 1, 1, 1),
+      Object.assign(sentQuestion('1-1', 1, 1, 2), {
+        sentTurn: 2, anchor: {sourceTurn: 1, quote: 'quote 1-1'}
+      }),
+      Object.assign(pendingQuestion('1-2', 1, 2, 3), {
+        anchor: {sourceTurn: 1, quote: 'quote 1-2'}
+      })
+    ]
+  });
+  h.start();
+  service.fork({sessionId: 'parent-1', atSeq: 10, increaseTitle: true});
+
+  const cuts = JSON.parse(h.localStorage.getItem('dsh-annotate/v1/fork-cuts'));
+  assert.equal(cuts['child-1'].cutTurn, 1, 'the cut is the boundary turn, not the parent last turn');
+
+  // Bind the child: one inherited turn is rendered and inheritance runs.
+  h.setSessionId('child-1');
+  h.setLastTurn(1);
+  h.tick();
+
+  assert.deepEqual(
+      h.store.list().map(item => item.id).sort(),
+      ['1-2', 'N1-1'],
+      'the send after the cut stays out while the note and the unsent question inherit');
+});
+
+test('fork hook: a legacy send is located by its reference row, not by a bare mention', () => {
+  // `1-1` is a legacy record (`sentAt`, no `sentTurn`) whose id is also mentioned
+  // in turn 1's prose; its actual row was only sent in turn 2. A bare mention
+  // must not pass for the send row, so forking at turn 1's close leaves it out.
+  const service = forkService();
+  let live = null;
+  const snapshot = chatSnapshotOf([
+    {turn: 1, end: 10, text: '!1-3! “quote 1-3”\n\n第 1 轮正文里还提到 !1-1! 这个编号'},
+    {turn: 2, end: 20, text: '!1-1! “quote 1-1”\n\n为什么'}
+  ]);
+  const h = receiptSessionHarness({
+    sessionId: 'parent-1', lastTurn: 2, service, snapshot: () => live,
+    items: [
+      Object.assign(sentQuestion('1-1', 1, 1, 1), {anchor: {sourceTurn: 1, quote: 'quote 1-1'}}),
+      Object.assign(sentQuestion('1-3', 1, 3, 2), {anchor: {sourceTurn: 1, quote: 'quote 1-3'}})
+    ]
+  });
+  h.start();
+  // The snapshot is only readable now; the legacy records still carry no turn.
+  live = snapshot;
+  service.fork({sessionId: 'parent-1', atSeq: 10});
+
+  const cuts = JSON.parse(h.localStorage.getItem('dsh-annotate/v1/fork-cuts'));
+  assert.equal(cuts['child-1'].cutTurn, 1);
+  assert.deepEqual(cuts['child-1'].sentTurns, {'1-1': 2, '1-3': 1});
+
+  h.setSessionId('child-1');
+  h.setLastTurn(1);
+  h.tick();
+  assert.deepEqual(h.store.list().map(item => item.id), ['1-3'],
+      'the turn-2 send stays out, the turn-1 send inherits');
+});
+
+test('fork hook: an unresolvable atSeq leaves the cut to the child rows', () => {
+  // A boundary the snapshot cannot map to a turn must not silently become the
+  // parent's last rendered turn.
+  const service = forkService();
+  const h = receiptSessionHarness({
+    sessionId: 'parent-1', lastTurn: 2, service,
+    items: [noteItem('N1-1', 1, 1, 1), noteItem('N2-1', 2, 1, 2)]
+  });
+  h.start();
+  service.fork({sessionId: 'parent-1', atSeq: 999});
+
+  let cuts = JSON.parse(h.localStorage.getItem('dsh-annotate/v1/fork-cuts'));
+  assert.equal(cuts['child-1'].cutTurn, null, 'no guessed cut is recorded');
+
+  h.setSessionId('child-1');
+  h.setLastTurn(1);
+  h.tick();
+  cuts = JSON.parse(h.localStorage.getItem('dsh-annotate/v1/fork-cuts'));
+  assert.deepEqual(h.store.list().map(item => item.id), ['N1-1']);
+  assert.equal(cuts['child-1'].cutTurn, 1, 'the child rows supply the real cut');
+});
+
+test('fork inheritance: a recorded cut deeper than the child rows converges down', () => {
+  // A stale record (older host, or a build that could not read the fork field)
+  // names two turns while the child only rendered one.
+  const h = receiptSessionHarness({sessionId: 'child-1', lastTurn: 1});
+  h.localStorage.setItem('dsh-annotate/v1/parent-1', JSON.stringify({
+    version: 2,
+    items: [noteItem('N1-1', 1, 1, 1), noteItem('N2-1', 2, 1, 2)],
+    counters: {N1: 1, N2: 1}
+  }));
+  h.localStorage.setItem('dsh-annotate/v1/fork-cuts', JSON.stringify({
+    'child-1': {parentId: 'parent-1', cutTurn: 2, at: 100}
+  }));
+  h.start();
+
+  assert.deepEqual(h.store.list().map(item => item.id), ['N1-1']);
+});
+
+test('receipts: a durable row without a turn keeps the job until the turn arrives', () => {
+  // The durable node is published before its turn coordinate is readable. If the
+  // job were dropped then, the send turn would only ever be recoverable by a
+  // later gap sweep, never by the receipt that matched the row.
+  let snapshot = chatSnapshotOf([{turn: 0, end: 50, text: '!2-1! “quote 2-1”\n\n先看这个'}]);
+  const h = receiptSessionHarness({
+    lastTurn: 1,
+    items: [pendingQuestion('2-1', 2, 1, 10)],
+    snapshot: () => snapshot
+  });
+  h.start();
+
+  const marked = h.store.get('2-1');
+  assert.ok(marked.sentAt != null, 'the row is a send receipt even without a turn');
+  assert.equal(marked.sentTurn, undefined, 'a row with no turn cannot name one');
+  // 250ms is the settle-sync pass; the only longer delay is a backfill retry,
+  // which a dropped job would no longer schedule.
+  assert.ok(h.state.laterDelays.some(delay => delay > 250 && delay <= 600),
+      'the turn-less receipt keeps its backfill job and retry');
+
+  // The same row now publishes its turn; the retained job fills the field.
+  snapshot = chatSnapshotOf([{turn: 2, end: 50, text: '!2-1! “quote 2-1”\n\n先看这个'}]);
+  h.tick();
+  assert.equal(h.store.get('2-1').sentTurn, 2);
+});
+
+test('receipts: re-entering a session fills a missing sentTurn from the durable row', () => {
+  // A question proven only by a local echo keeps `sentAt` without `sentTurn`, and
+  // its backfill job is gone after a session switch.
+  let snapshot = null;
+  let echoes = ['!2-1! “quote 2-1”\n\n先看这个'];
+  const h = receiptSessionHarness({
+    sessionId: 'parent-1',
+    lastTurn: 2,
+    items: [pendingQuestion('2-1', 2, 1, 10)],
+    snapshot: () => snapshot,
+    pendingSubmissionTexts: () => echoes
+  });
+  h.start();
+  assert.ok(h.store.get('2-1').sentAt != null);
+  assert.equal(h.store.get('2-1').sentTurn, undefined);
+
+  // Leave the session and come back; only then does the durable row publish.
+  echoes = [];
+  h.setSessionId('other');
+  h.tick();
+  snapshot = chatSnapshotOf([{turn: 2, end: 50, text: '!2-1! “quote 2-1”\n\n先看这个'}]);
+  h.setSessionId('parent-1');
+  h.tick();
+
+  assert.equal(h.store.get('2-1').sentTurn, 2);
+});
+
+test('receipts: the durable user turn is recorded as the question sentTurn', () => {
+  const snapshot = {
+    order: ['u5'],
+    nodes: new Map([['u5', {
+      kind: 'user',
+      location: {turn: 5},
+      data: {content: [{type: 'text', text: '!2-1! “quote 2-1”\n\n为什么'}]}
+    }]])
+  };
+  const h = receiptSessionHarness({
+    lastTurn: 5,
+    items: [pendingQuestion('2-1', 2, 1, 10)],
+    snapshot
+  });
+  h.start();
+
+  const marked = h.store.get('2-1');
+  assert.ok(marked.sentAt != null);
+  assert.equal(marked.sentTurn, 5);
+  assert.equal(marked.note, '为什么');
+});
+
+test('receipts: a local echo marks the send and the durable node supplies sentTurn later', () => {
+  let snapshot = null;
+  let echoes = ['!2-1! “quote 2-1”\n\n先看这个'];
+  const h = receiptSessionHarness({
+    lastTurn: 4,
+    items: [pendingQuestion('2-1', 2, 1, 10)],
+    snapshot: () => snapshot,
+    pendingSubmissionTexts: () => echoes
+  });
+  h.start();
+
+  const echo = h.store.get('2-1');
+  assert.ok(echo.sentAt != null, 'an echo is already an authoritative send receipt');
+  assert.equal(echo.sentTurn, undefined, 'an echo cannot name the user turn');
+
+  // The durable node lands in turn 5; the retained backfill job fills the field.
+  echoes = [];
+  snapshot = {
+    order: ['u5'],
+    nodes: new Map([['u5', {
+      kind: 'user',
+      location: {turn: 5},
+      data: {content: [{type: 'text', text: '!2-1! “quote 2-1”\n\n先看这个'}]}
+    }]])
+  };
+  h.tick();
+  assert.equal(h.store.get('2-1').sentTurn, 5);
+});
+
+test('staging: displays all pending questions across multiple source turns sorted by creation', () => {
+  const stagingSource = source('app-staging');
+  const h = (tag, props, ...nodes) => ({tag, props, children: nodes.flat().filter(Boolean)});
+  let component = null;
+  const React = {
+    useEffect() {},
+    useState(initial) { return [initial, () => {}]; }
+  };
+  const items = [
+    {id: '3-1', turn: 3, c: 1, type: 'question', createdAt: 30, sentAt: null, anchor: {sourceTurn: 3, quote: 'q3'}},
+    {id: '1-2', turn: 1, c: 2, type: 'question', createdAt: 10, sentAt: null, anchor: {sourceTurn: 1, quote: 'q1'}},
+    {id: '4-1', turn: 4, c: 1, type: 'question', createdAt: 20, sentAt: null, anchor: {sourceTurn: 4, quote: 'q4'}}
+  ];
+  const snapshot = {draft: '!4-1!', draftRev: 1, phase: 'idle'};
+  const api = new Function('React', 'h',
+      coreSource + '\n' + composerSource + '\n' + stagingSource +
+      '\nreturn {createStagingDock};')(React, h);
+  const dock = api.createStagingDock({
+    registerInputDock(_opts, render) { component = render; },
+    currentSessionId: () => 's1',
+    lastTurn: () => 4,
+    shellOf: () => ({}),
+    readSnapshot: () => snapshot,
+    draftProjection: () => [],
+    insertText: () => true
+  }, {add: fn => fn}, {
+    sessionId: () => 's1',
+    pending: () => items,
+    get: id => items.find(item => item.id === id) || null,
+    subscribe: () => () => {}
+  }, {deleteAnno() {}}, {});
+  assert.equal(dock.register(), true);
+  const tree = component({session: {sessionId: 's1'}});
+  const capsules = tree.children;
+  assert.deepEqual(capsules.map(c => c.props.key), ['1-2', '4-1', '3-1']);
+  assert.match(capsules[0].props.className, /\bis-pending\b/);
+  assert.match(capsules[1].props.className, /\bis-used\b/);
+  assert.match(capsules[2].props.className, /\bis-pending\b/);
+});
+
+test('history sidebar: questions tab labels use reply turn and current tab sorts pending cross-turn', () => {
+  const h = (tag, props, ...nodes) => ({tag, props: props || {}, children: nodes.flat().filter(Boolean)});
+  const states = [];
+  let cursor = 0;
+  let HistoryBody = null;
+  const React = {
+    useEffect() {},
+    useState(initial) {
+      const idx = cursor++;
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial;
+      return [states[idx], next => {
+        states[idx] = typeof next === 'function' ? next(states[idx]) : next;
+      }];
+    }
+  };
+  const items = [
+    {id: '3-2', turn: 3, c: 2, type: 'question', createdAt: 5, sentAt: null, note: '', anchor: {sourceTurn: 3, quote: 'p32'}},
+    {id: '1-2', turn: 1, c: 2, type: 'question', createdAt: 2, sentAt: null, note: '', anchor: {sourceTurn: 1, quote: 'p12'}},
+    {id: '1-1', turn: 1, c: 1, type: 'question', createdAt: 99, sentAt: null, note: '', anchor: {sourceTurn: 1, quote: 'p11'}},
+    {id: '2-1', turn: 2, c: 1, type: 'question', createdAt: 1, sentAt: null, note: '', anchor: {sourceTurn: 2, quote: 'p21'}},
+    {id: '3-1', turn: 3, c: 1, type: 'question', createdAt: 10, sentAt: 50, note: 'c3', anchor: {sourceTurn: 3, quote: 's31'}},
+    {id: '1-3', turn: 1, c: 3, type: 'question', createdAt: 11, sentAt: 51, note: 'c1', anchor: {sourceTurn: 1, quote: 's13'}}
+  ];
+  const api = new Function('React', 'h',
+      coreSource + '\n' + historySource +
+      '\nreturn {registerAnnotationHistory, historyPendingOrder};')(React, h);
+  // NaN guard on corrupt fields.
+  assert.equal(
+      Number.isNaN(api.historyPendingOrder({turn: 'bad', c: 1, createdAt: 'oops'}, {turn: 1, c: 1, createdAt: 0})),
+      false);
+  assert.ok(api.historyPendingOrder({turn: 1, c: 2, createdAt: 1}, {turn: 2, c: 1, createdAt: 1}) < 0);
+  assert.ok(api.historyPendingOrder({turn: 1, c: 1, createdAt: 50}, {turn: 1, c: 2, createdAt: 1}) < 0);
+  assert.ok(api.historyPendingOrder({turn: 1, c: 1, createdAt: 1}, {turn: 1, c: 1, createdAt: 2}) < 0);
+
+  const looksLikeMarkdown = () => false;
+  const regApi = new Function('React', 'h', 'looksLikeMarkdown', 'RichMarkdown',
+      coreSource + '\n' + historySource +
+      '\nreturn {registerAnnotationHistory};')(React, h, looksLikeMarkdown, () => null);
+  regApi.registerAnnotationHistory({
+    lastTurn: () => 3,
+    registerHistory(_meta, body) { HistoryBody = body; },
+    registerShortcut() {}
+  }, {
+    sessionId: () => 's1',
+    list: () => items,
+    get: id => items.find(i => i.id === id) || null,
+    subscribe: () => () => {}
+  }, {decorateAll() {}, deleteAnno() {}, jumpTo() {}, toggleReader() {}, toast() {}});
+
+  const render = () => { cursor = 0; return HistoryBody(); };
+  const findAllNodes = (node, pred) => {
+    if (!node || typeof node === 'string') return [];
+    const out = pred(node) ? [node] : [];
+    for (const child of node.children || []) out.push(...findAllNodes(child, pred));
+    return out;
+  };
+  const textOf = node => (typeof node === 'string' ? node : (node.children || []).map(textOf).join(''));
+
+  const currentTree = render();
+  const pendingRows = findAllNodes(currentTree, n => n.props['data-dsh-anno-row'])
+      .map(n => n.props['data-dsh-anno-row']);
+  assert.deepEqual(pendingRows, ['1-1', '1-2', '2-1', '3-2']);
+
+  // Switch to `questions` tab (useState index 2 is tab).
+  const qTabBtn = findAllNodes(currentTree, n => n.props['data-dsh-anno-tab'] === 'questions')[0];
+  qTabBtn.props.onClick();
+  const qTree = render();
+  const groupHeads = findAllNodes(qTree, n => n.props['data-dsh-anno-group'])
+      .map(n => ({key: n.props['data-dsh-anno-group'], text: textOf(n)}));
+  assert.deepEqual(groupHeads, [
+    {key: 'questions:1', text: '▾第 1 轮回复1 条'},
+    {key: 'questions:3', text: '▾第 3 轮回复1 条'}
+  ]);
+  assert.ok(groupHeads.every(g => !g.text.includes('轮提问')));
+});
+
+// ---------------------------------------------------------------------------
 // Phase 1 P0: client start rollback
 // ---------------------------------------------------------------------------
 function clientHarness(makeApp) {
@@ -540,8 +1613,11 @@ test('client: the effect cleanup disposes the mounted app exactly once', () => {
 // Phase 2 UX: sidebar search, copy-tag messages, double-click decision
 // ---------------------------------------------------------------------------
 const core = coreHarness();
-const historyApi = new Function('isNote', historySource + `
-  return {filterHistoryItems, historyTagText, historyCopyMessage};`)(core.api.isNote);
+const historyApi = new Function('isNote', 'isQuestion', 'normalizeText', historySource + `
+  return {
+    filterHistoryItems, historyTagText, historyCopyMessage,
+    formatStamp, historyAnchorLength, historyOverlapsFor, historyByC
+  };`)(core.api.isNote, core.api.isQuestion, core.api.normalizeText);
 const decisionApi = new Function('isNote', 'isQuestion', appSource + `
   return {pickDoubleClickAction, flashTargetOf};`)(core.api.isNote, core.api.isQuestion);
 
@@ -597,10 +1673,108 @@ test('copy-tag messages: question and note use the exact reference syntax', () =
       '已复制 !2-1!，粘贴到输入框即可引用');
   assert.equal(
       historyApi.historyCopyMessage({id: 'N1-1', type: 'note'}),
-      '已复制 !N1-1!，粘贴到输入框将转为当前轮追问');
+      '已复制 !N1-1!，粘贴到输入框将转为待发送追问');
   assert.equal(
       historyApi.historyCopyMessage({id: 'N2-3'}), // id prefix alone identifies a note
-      '已复制 !N2-3!，粘贴到输入框将转为当前轮追问');
+      '已复制 !N2-3!，粘贴到输入框将转为待发送追问');
+});
+
+test('history: formatStamp renders a local stamp and rejects an invalid date', () => {
+  assert.match(historyApi.formatStamp(Date.UTC(2026, 0, 2, 3, 4)), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(historyApi.formatStamp('not-a-date'), '');
+  assert.equal(historyApi.formatStamp(null), '');
+  assert.equal(historyApi.formatStamp(0), '');
+});
+
+test('history: overlaps use the normalized quote length, not the raw byte length', () => {
+  // The canonical offset points into normalized text: `a  b\nc` normalizes to
+  // `a b c` (5 chars), so [10, 15) must not touch an annotation starting at 15.
+  const item = {
+    id: '2-1',
+    createdAt: 1,
+    anchor: {messageKey: 'm1', offset: 10, exact: 'a  b\nc', quote: 'a  b\nc'}
+  };
+  assert.equal(historyApi.historyAnchorLength(item.anchor), 5);
+  const same = {
+    id: '2-2',
+    createdAt: 2,
+    anchor: {messageKey: 'm1', offset: 10, exact: 'a b c', quote: 'a b c'}
+  };
+  const touching = {
+    id: '2-3',
+    createdAt: 3,
+    anchor: {messageKey: 'm1', offset: 15, exact: 'd', quote: 'd'}
+  };
+  const inside = {
+    id: '2-4',
+    createdAt: 4,
+    anchor: {messageKey: 'm1', offset: 12, exact: 'b', quote: 'b'}
+  };
+  assert.deepEqual(
+      historyApi.historyOverlapsFor(item, [item, same, touching, inside]).map(other => other.id),
+      ['2-2', '2-4']);
+});
+
+test('sorting: a corrupt string createdAt never poisons the order with NaN', () => {
+  // `'not-a-date' - 0` is NaN, which the spec treats as "equal" and silently
+  // freezes the insertion order. Everything must coerce to 0 and fall through.
+  const bad = {id: 'a', createdAt: 'not-a-date', c: 9};
+  const zero = {id: 'b', createdAt: 0, c: 2};
+  assert.equal(Number.isNaN(core.api.byCreation(bad, zero)), false);
+  assert.ok(core.api.byCreation(bad, zero) > 0, 'byte-identical timestamps fall through to c');
+  assert.equal(
+      core.api.byCreation({id: '2-1', createdAt: undefined, c: 1},
+          {id: '2-2', createdAt: 'oops', c: 1}),
+      -1, 'both invalid -> stable id tie-break');
+
+  assert.equal(Number.isNaN(historyApi.historyByC(bad, zero)), false);
+  assert.ok(historyApi.historyByC(bad, zero) > 0);
+
+  // Insertion order is deliberately "numeric first": only a NaN-free sort can
+  // put the invalid-timestamp record first.
+  const item = {
+    id: '2-1', createdAt: 1,
+    anchor: {messageKey: 'm1', offset: 10, exact: 'abcdefgh', quote: 'abcdefgh'}
+  };
+  const numeric = {
+    id: '2-3', createdAt: 50,
+    anchor: {messageKey: 'm1', offset: 12, exact: 'y', quote: 'y'}
+  };
+  const corrupt = {
+    id: '2-2', createdAt: 'not-a-date',
+    anchor: {messageKey: 'm1', offset: 11, exact: 'x', quote: 'x'}
+  };
+  assert.deepEqual(
+      historyApi.historyOverlapsFor(item, [numeric, corrupt]).map(other => other.id),
+      ['2-2', '2-3']);
+});
+
+test('history: the clipboard fallback returns focus to the previous element', () => {
+  const focused = [];
+  const previous = {focus: options => focused.push(options)};
+  const area = {
+    value: '',
+    style: {},
+    parentNode: null,
+    setAttribute() {},
+    select() {}
+  };
+  const body = {
+    appendChild(node) { node.parentNode = body; },
+    removeChild(node) { node.parentNode = null; }
+  };
+  const fakeDocument = {
+    activeElement: previous,
+    body,
+    createElement: () => area,
+    execCommand: () => true
+  };
+  const api = new Function('document', historySource + `
+    return {fallbackClipboardText};`)(fakeDocument);
+  assert.equal(api.fallbackClipboardText('!2-1!'), true);
+  assert.equal(area.value, '!2-1!');
+  assert.deepEqual(focused, [{preventScroll: true}]);
+  assert.equal(area.parentNode, null);
 });
 
 test('pickDoubleClickAction: one removable record deletes directly', () => {
@@ -781,6 +1955,102 @@ function fakeDocument() {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 2 copy: Reader Ctrl+C resolves against one source or one reader body
+// ---------------------------------------------------------------------------
+test('reader copy rows keep the source row first and fall back to one reader body', () => {
+  const {readerCopyRow} = new Function(appSource + '\nreturn {readerCopyRow};')();
+  const body = new El('div');
+  body.className = 'dshAnnoReaderBody';
+  const first = new El('div');
+  first.setAttribute('data-dsh-anno-reader-source', 'm1');
+  const second = new El('div');
+  second.setAttribute('data-dsh-anno-reader-source', 'm2');
+  body.appendChild(first);
+  body.appendChild(second);
+  const inFirst = new El('p');
+  first.appendChild(inFirst);
+  const alsoFirst = new El('span');
+  first.appendChild(alsoFirst);
+  const inSecond = new El('p');
+  second.appendChild(inSecond);
+
+  assert.equal(readerCopyRow(inFirst, alsoFirst), first, 'a same-source drag keeps its source row');
+  assert.equal(readerCopyRow(inFirst, inSecond), body,
+      'a cross-source drag inside one reader falls back to the reader body');
+  assert.equal(readerCopyRow(body, body), body, 'a padding-to-padding drag uses the reader body');
+  assert.equal(readerCopyRow(null, inSecond), null);
+  assert.equal(readerCopyRow(inFirst, null), null);
+
+  const otherBody = new El('div');
+  otherBody.className = 'dshAnnoReaderBody';
+  const otherSource = new El('div');
+  otherSource.setAttribute('data-dsh-anno-reader-source', 'm1');
+  otherBody.appendChild(otherSource);
+  assert.equal(readerCopyRow(inFirst, otherSource), null,
+      'two different reader bodies never pair into one row');
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2 clipboard: the sidebar reports the real write outcome
+// ---------------------------------------------------------------------------
+function clipboardApi(navigatorImpl, documentImpl) {
+  return new Function('navigator', 'document',
+      historySource + '\nreturn {writeClipboardText};')(navigatorImpl, documentImpl);
+}
+
+test('clipboard writes report the real outcome to onDone', async () => {
+  const outcomes = [];
+  const syncApi = clipboardApi(null, undefined);
+  assert.equal(syncApi.writeClipboardText('x', ok => outcomes.push(ok)), false,
+      'no document means the sync fallback fails');
+  assert.deepEqual(outcomes, [false]);
+  assert.equal(syncApi.writeClipboardText('x'), false, 'no callback keeps the boolean contract');
+
+  const writes = [];
+  const asyncApi = clipboardApi({
+    clipboard: {
+      writeText(value) { writes.push(value); return Promise.resolve(); }
+    }
+  }, undefined);
+  const resolved = [];
+  assert.equal(asyncApi.writeClipboardText('!2-1!', ok => resolved.push(ok)), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, ['!2-1!']);
+  assert.deepEqual(resolved, [true]);
+
+  const area = {value: '', style: {}, parentNode: null, setAttribute() {}, select() {}};
+  const body = {
+    appendChild(node) { node.parentNode = body; },
+    removeChild(node) { node.parentNode = null; }
+  };
+  const document = {activeElement: null, body, createElement: () => area, execCommand: () => true};
+  const rejecting = clipboardApi({
+    clipboard: {writeText() { return Promise.reject(new Error('denied')); }}
+  }, document);
+  const failed = [];
+  assert.equal(rejecting.writeClipboardText('!all!', ok => failed.push(ok)), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(failed, [true], 'a denied async write still reports the execCommand fallback');
+  assert.equal(area.value, '!all!');
+
+  const plain = clipboardApi({clipboard: {writeText() { return undefined; }}}, document);
+  const plainOutcomes = [];
+  assert.equal(plain.writeClipboardText('t', ok => plainOutcomes.push(ok)), true);
+  assert.deepEqual(plainOutcomes, [true], 'a synchronous writeText reports success at once');
+});
+
+test('history copy buttons only toast success when the clipboard write succeeds', () => {
+  assert.match(historySource,
+      /writeClipboardText\(historyTagText\(current\), function\(ok\) \{/,
+      'the tag copy button routes the outcome through onDone');
+  assert.match(historySource, /ok \? historyCopyMessage\(current\) : '复制失败，请手动复制'/);
+  assert.match(historySource, /writeClipboardText\('!all!', function\(ok\) \{/,
+      'the copy-all button routes the outcome through onDone');
+  assert.match(historySource,
+      /ok \? '已复制 !all!，粘贴到输入框即可引用全部待发送追问' :\s*'复制失败，请手动复制'/);
+});
+
+// ---------------------------------------------------------------------------
 // Phase 2 UX: reader close button cleans up like hide()
 // ---------------------------------------------------------------------------
 function readerHarness() {
@@ -956,7 +2226,7 @@ test('note drafts: an outside click stages a new note and reopening the selectio
   h.textarea().value = '第一版草稿';
   h.overlays.closeOutside(h.outside());
   assert.equal(h.overlays.hasEditor(), false);
-  assert.equal(h.byClass('dshAnnoToast').textContent, '已暂存笔记草稿，再次打开可继续');
+  assert.equal(h.byClass('dshAnnoToast'), null);
 
   h.overlays.openEditor({mode: 'new', type: 'note', anchor: noteAnchor(), quote: '精确原文'});
   assert.equal(h.textarea().value, '第一版草稿');
@@ -1023,6 +2293,26 @@ test('note drafts: editing keys by item id and never leaks to another note', () 
   assert.equal(h.textarea().value, '编辑中的草稿');
 });
 
+test('note drafts: a renumbered note keeps its staged draft (anchor+createdAt key)', () => {
+  const h = overlaysHarness();
+  const first = {
+    id: 'N1-1', type: 'note', turn: 1, c: 1, createdAt: 111, note: '原笔记',
+    anchor: {messageKey: 'm9', offset: 3, exact: '甲', quote: '甲'}
+  };
+  h.items.set('N1-1', first);
+  h.overlays.openEditor({mode: 'edit', anno: first});
+  h.textarea().value = '编辑中的草稿';
+  h.overlays.closeOutside(h.outside());
+
+  // Deleting an earlier note renumbers this record; the editor must find the
+  // same staged draft even though `anno.id` changed.
+  h.items.delete('N1-1');
+  const renumbered = {...first, id: 'N1-2', c: 2};
+  h.items.set('N1-2', renumbered);
+  h.overlays.openEditor({mode: 'edit', anno: renumbered});
+  assert.equal(h.textarea().value, '编辑中的草稿');
+});
+
 test('note drafts: session reset clears every staged draft and the new-selection key is exact', () => {
   const h = overlaysHarness();
   h.overlays.openEditor({mode: 'new', type: 'note', anchor: noteAnchor({messageKey: 'm3', offset: 5})});
@@ -1044,6 +2334,48 @@ test('note drafts: session reset clears every staged draft and the new-selection
     anchor: noteAnchor({messageKey: 'm3', offset: 5, exact: '精确 B'})
   });
   assert.equal(h.textarea().value, '');
+});
+
+test('overlays: a new tip observer disconnects the previous ResizeObserver', () => {
+  const observers = [];
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.observed = [];
+      this.disconnects = 0;
+      observers.push(this);
+    }
+    observe(element) { this.observed.push(element); }
+    disconnect() { this.disconnects += 1; }
+  }
+  const document = fakeDocument();
+  const window = {innerWidth: 900, innerHeight: 700, ResizeObserver: FakeResizeObserver};
+  const api = new Function(
+      'document', 'window', 'isNote', 'locationText', 'truncate', 'normalizeText',
+      overlaysSource + '\nreturn {createAnnotationOverlays};')(
+      document, window, core.api.isNote, core.api.locationText, core.api.truncate,
+      core.api.normalizeText);
+  const lifetime = {
+    listen() { return function() {}; },
+    later() {},
+    cancel() {},
+    frame() {},
+    has() { return false; }
+  };
+  const overlays = api.createAnnotationOverlays(
+      {queryAll: () => [], composerSeat: () => null, inSession: () => true},
+      lifetime, {get: () => null, updateNote: () => true},
+      {hideBar() {}, addAnnotation() {}, decorateAll() {}});
+  const first = document.createElement('div');
+  const second = document.createElement('div');
+  overlays.watchTipSize(first, () => null);
+  assert.equal(observers.length, 1);
+  assert.equal(observers[0].observed[0], first);
+  overlays.watchTipSize(second, () => null);
+  assert.equal(observers.length, 2);
+  assert.equal(observers[0].disconnects, 1, 'the replaced observer must be disconnected');
+  assert.equal(observers[1].disconnects, 0);
+  assert.equal(observers[1].observed[0], second);
 });
 
 // ---------------------------------------------------------------------------
@@ -1382,7 +2714,6 @@ test('session onMutations: immediately calls decorateUserRows for new user rows 
     positionToast() {},
     scheduleChipDock() {},
     scheduleChipScan() {},
-    movePendingTo() { return false; },
     onBackfill() {}
   };
   const api = new Function('localStorage', 'document',
@@ -1517,4 +2848,386 @@ test('composer scan: schedules chipStrip frame and immediate chipDock(0) when to
   frames.clear();
   composer.scan();
   assert.deepEqual(events, [['stripTitles'], ['chipDock', 60]]);
+});
+
+// ---------------------------------------------------------------------------
+// Navigator clip jump: fold reveal, loadThrough(seq), dropRowStamp, epoch/fallback
+// ---------------------------------------------------------------------------
+class JumpEl extends El {
+  constructor(tag, attrs = {}) {
+    super(tag);
+    this.offsetHeight = 24;
+    this.isConnected = true;
+    this.scrolledIntoView = null;
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  removeAttribute(key) { this.attributes.delete(key); }
+  scrollIntoView(opts) { this.scrolledIntoView = opts; }
+  click() { if (typeof this.onClick === 'function') this.onClick(); }
+  matchesSingle(part) {
+    let rest = part.trim();
+    if (!rest) return false;
+    const tag = /^([a-zA-Z][\w-]*)/.exec(rest);
+    if (tag) {
+      if (this.tagName.toLowerCase() !== tag[1].toLowerCase()) return false;
+      rest = rest.slice(tag[0].length);
+    }
+    while (rest.length) {
+      if (rest[0] === '.') {
+        const hit = /^\.([\w-]+)/.exec(rest);
+        if (!hit || !this.className.split(/\s+/).includes(hit[1])) return false;
+        rest = rest.slice(hit[0].length);
+      } else if (rest[0] === '[') {
+        const hit = /^\[([\w-]+)(?:(~?=)(?:"([^"]*)"|'([^']*)'|([^\]\s]+)))?\]/.exec(rest);
+        if (!hit || !this.hasAttribute(hit[1])) return false;
+        const op = hit[2];
+        const wanted = hit[3] !== undefined ? hit[3] : hit[4] !== undefined ? hit[4] : hit[5];
+        if (op === '=') {
+          if (this.getAttribute(hit[1]) !== wanted) return false;
+        } else if (op === '~=') {
+          if (!String(this.getAttribute(hit[1]) || '').split(/\s+/).includes(wanted)) return false;
+        }
+        rest = rest.slice(hit[0].length);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  matches(selector) {
+    return String(selector).split(',').some(branch => {
+      const tokens = branch.trim().split(/\s+/).filter(Boolean);
+      if (!tokens.length) return false;
+      if (!this.matchesSingle(tokens[tokens.length - 1])) return false;
+      let cursor = this.parentNode;
+      for (let i = tokens.length - 2; i >= 0; i -= 1) {
+        let matched = false;
+        while (cursor) {
+          if (cursor.nodeType === 1 && typeof cursor.matchesSingle === 'function' &&
+              cursor.matchesSingle(tokens[i])) {
+            matched = true;
+            cursor = cursor.parentNode;
+            break;
+          }
+          cursor = cursor.parentNode;
+        }
+        if (!matched) return false;
+      }
+      return true;
+    });
+  }
+}
+
+const annoJumpApi = new Function('locationText',
+    appSource + '\nreturn {createAnnotationJump};')(core.api.locationText);
+
+function annoJumpHarness(options = {}) {
+  const root = new JumpEl('div', {'data-conversation-session': 's1'});
+  const items = new Map();
+  for (const item of options.items || []) items.set(item.id, item);
+  const store = {get: id => items.get(id) || null};
+  const timers = new Map();
+  let seq = 0;
+  const lifetime = {
+    later(callback, delay, key) {
+      const id = key === undefined ? 'auto-' + (++seq) : key;
+      timers.set(id, {callback, delay, key: id});
+      return id;
+    },
+    cancel(key) { timers.delete(key); },
+    has(key) { return timers.has(key); }
+  };
+  const calls = {
+    flash: [],
+    scrollToElement: [],
+    toast: [],
+    loadThrough: [],
+    consumeOlder: 0,
+    decorateAll: 0,
+    forceDecorateRow: [],
+    forceDecorateAll: 0
+  };
+  const host = {
+    query: selector => root.querySelector(selector),
+    queryAll: selector => root.querySelectorAll(selector),
+    assistantRows: () => root.querySelectorAll('[data-chat-flow-kind="assistant"],[data-chat-flow-kind="assistant-step"]'),
+    turnOutline: () => options.turnOutline || [],
+    scrollContainer: () => options.scroller || null,
+    consumeOlder() {
+      calls.consumeOlder += 1;
+      if (typeof options.onConsumeOlder === 'function') return options.onConsumeOlder();
+      return true;
+    },
+    loadThrough(targetSeq) {
+      calls.loadThrough.push(targetSeq);
+      if (typeof options.onLoadThrough === 'function') return options.onLoadThrough(targetSeq);
+      return Promise.resolve(true);
+    }
+  };
+  const actions = {
+    flash(el) { calls.flash.push(el); },
+    scrollToElement(el) { calls.scrollToElement.push(el); },
+    toast(msg) { calls.toast.push(msg); },
+    decorateAll() {
+      calls.decorateAll += 1;
+      if (typeof options.onDecorateAll === 'function') options.onDecorateAll();
+    },
+    forceDecorateRow(row) {
+      calls.forceDecorateRow.push(row);
+      if (typeof options.onForceDecorateRow === 'function') options.onForceDecorateRow(row);
+      else actions.decorateAll();
+    },
+    forceDecorateAll() {
+      calls.forceDecorateAll += 1;
+      if (typeof options.onForceDecorateAll === 'function') options.onForceDecorateAll();
+      else actions.decorateAll();
+    }
+  };
+  const jump = annoJumpApi.createAnnotationJump(host, lifetime, store, actions);
+  function fire(key = 'annoJump') {
+    const job = timers.get(key);
+    if (!job) return false;
+    timers.delete(key);
+    job.callback();
+    return true;
+  }
+  return {root, jump, calls, timers, fire};
+}
+
+test('annotation jump: expands collapsed [data-step-process] and [data-turn-process-hidden] before scrolling and flashing', () => {
+  // 1) Collapsed [data-step-process-body] (0-height mark must not false-succeed).
+  const item = {
+    id: '6-3', turn: 6, c: 3, type: 'question',
+    anchor: {sourceTurn: 6, messageKey: 'm6', quote: '折叠步骤内容'}
+  };
+  const h = annoJumpHarness({items: [item]});
+  const row = new JumpEl('div', {
+    'data-chat-turn': '6', 'data-chat-node-key': 'm6', 'data-chat-flow-kind': 'assistant-step'
+  });
+  const group = new JumpEl('div', {'data-step-process': ''});
+  const header = new JumpEl('button', {'aria-expanded': 'false'});
+  const body = new JumpEl('div', {'data-step-process-body': ''});
+  body.offsetHeight = 0;
+  const mark = new JumpEl('span', {'data-dsh-anno-tags': '6-3'});
+  mark.className = 'dshAnnoMark';
+  mark.offsetHeight = 0;
+  body.appendChild(mark);
+  group.appendChild(header);
+  group.appendChild(body);
+  row.appendChild(group);
+  h.root.appendChild(row);
+
+  let expanded = 0;
+  header.onClick = () => {
+    expanded += 1;
+    header.setAttribute('aria-expanded', 'true');
+    body.offsetHeight = 120;
+    mark.offsetHeight = 20;
+  };
+
+  assert.equal(h.jump.jump('6-3'), false, 'collapsed mark triggers disclosure first instead of false-succeeding');
+  assert.equal(expanded, 1);
+  assert.equal(mark.scrolledIntoView, null);
+  assert.deepEqual(h.calls.flash, []);
+  assert.equal(h.timers.get('annoJump')?.delay, 300);
+
+  assert.equal(h.fire('annoJump'), true);
+  assert.equal(expanded, 1, 'expanded disclosure is not toggled again');
+  assert.deepEqual(mark.scrolledIntoView, {block: 'center', behavior: 'smooth'});
+  assert.deepEqual(h.calls.flash, [mark]);
+
+  // 2) Hidden [data-turn-process-hidden] row revealed via button[data-turn-process="6"].
+  const h2 = annoJumpHarness({items: [item]});
+  const turnControl = new JumpEl('button', {'data-turn-process': '6', 'aria-expanded': 'false'});
+  const hiddenRow = new JumpEl('div', {
+    'data-turn-process-hidden': '', 'data-chat-turn': '6', 'data-chat-node-key': 'm6'
+  });
+  hiddenRow.offsetHeight = 0;
+  const hiddenMark = new JumpEl('span', {'data-dsh-anno-tags': '6-3'});
+  hiddenMark.className = 'dshAnnoMark';
+  hiddenMark.offsetHeight = 0;
+  hiddenRow.appendChild(hiddenMark);
+  h2.root.appendChild(turnControl);
+  h2.root.appendChild(hiddenRow);
+
+  let turnExpanded = 0;
+  turnControl.onClick = () => {
+    turnExpanded += 1;
+    turnControl.setAttribute('aria-expanded', 'true');
+    hiddenRow.offsetHeight = 80;
+    hiddenMark.offsetHeight = 18;
+  };
+
+  assert.equal(h2.jump.jump('6-3'), false);
+  assert.equal(turnExpanded, 1);
+  assert.equal(hiddenMark.scrolledIntoView, null);
+  assert.equal(h2.fire('annoJump'), true);
+  assert.deepEqual(hiddenMark.scrolledIntoView, {block: 'center', behavior: 'smooth'});
+  assert.deepEqual(h2.calls.flash, [hiddenMark]);
+});
+
+test('annotation jump: unloaded turn loads via turnOutline seq + loadThrough(seq), and newer jump cancels stale epoch', async () => {
+  const item2 = {
+    id: '2-1', turn: 2, c: 1, type: 'question',
+    anchor: {sourceTurn: 2, messageKey: 'm2', quote: '旧轮次原文'}
+  };
+  const item3 = {
+    id: '3-1', turn: 3, c: 1, type: 'question',
+    anchor: {sourceTurn: 3, messageKey: 'm3', quote: '当前轮原文'}
+  };
+  let mountTurn2 = null;
+  let resolveLoad = null;
+  const h = annoJumpHarness({
+    items: [item2, item3],
+    turnOutline: [{turn: 1, seq: 10}, {turn: 2, seq: 42}, {turn: 3, seq: 77}],
+    onLoadThrough() {
+      return new Promise(resolve => { resolveLoad = resolve; });
+    },
+    onForceDecorateAll() {
+      if (mountTurn2) mountTurn2();
+    }
+  });
+
+  const mark2 = new JumpEl('span', {'data-dsh-anno-tags': '2-1'});
+  mark2.className = 'dshAnnoMark';
+  const row2 = new JumpEl('div', {
+    'data-chat-turn': '2', 'data-chat-node-key': 'm2', 'data-chat-flow-kind': 'assistant'
+  });
+  row2.appendChild(mark2);
+  mountTurn2 = () => {
+    if (!row2.parentNode) h.root.appendChild(row2);
+  };
+
+  assert.equal(h.jump.jump('2-1'), false);
+  assert.deepEqual(h.calls.loadThrough, [42], 'queries turnOutline seq and calls host.loadThrough(seq)');
+  resolveLoad(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(h.calls.consumeOlder >= 1, 'consumes pending older page after loadThrough resolves');
+  assert.ok(h.calls.forceDecorateAll >= 1, 'forces decoration after paged turn mounts');
+  assert.deepEqual(mark2.scrolledIntoView, {block: 'center', behavior: 'smooth'});
+  assert.deepEqual(h.calls.flash, [mark2]);
+
+  // Concurrency guard: a second jump supersedes an in-flight loadThrough from the first jump.
+  let resolveStale = null;
+  const h2 = annoJumpHarness({
+    items: [item2, item3],
+    turnOutline: [{turn: 2, seq: 42}, {turn: 3, seq: 77}],
+    onLoadThrough() {
+      return new Promise(resolve => { resolveStale = resolve; });
+    }
+  });
+  const mark3 = new JumpEl('span', {'data-dsh-anno-tags': '3-1'});
+  mark3.className = 'dshAnnoMark';
+  const row3 = new JumpEl('div', {
+    'data-chat-turn': '3', 'data-chat-node-key': 'm3', 'data-chat-flow-kind': 'assistant'
+  });
+  row3.appendChild(mark3);
+  h2.root.appendChild(row3);
+
+  assert.equal(h2.jump.jump('2-1'), false);
+  assert.equal(h2.jump.jump('3-1'), true, 'newer live jump lands immediately');
+  assert.deepEqual(h2.calls.flash, [mark3]);
+
+  // Mount turn 2 and resolve the stale promise: epoch mismatch must ignore it completely.
+  const staleMark2 = new JumpEl('span', {'data-dsh-anno-tags': '2-1'});
+  staleMark2.className = 'dshAnnoMark';
+  h2.root.appendChild(staleMark2);
+  resolveStale(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h2.calls.flash, [mark3], 'stale epoch never steals flash/scroll from newer jump');
+  assert.equal(staleMark2.scrolledIntoView, null);
+});
+
+test('annotation jump: multi-annotation row with STAMP_ATTR forces dropRowStamp + decorateAll to restore missing 6-3 mark', () => {
+  const item1 = {
+    id: '6-1', turn: 6, c: 1, type: 'question',
+    anchor: {sourceTurn: 6, messageKey: 'm6', quote: '第一处'}
+  };
+  const item3 = {
+    id: '6-3', turn: 6, c: 3, type: 'question',
+    anchor: {sourceTurn: 6, messageKey: 'm6', quote: '第三处'}
+  };
+  const row = new JumpEl('div', {
+    'data-chat-turn': '6',
+    'data-chat-node-key': 'm6',
+    'data-chat-flow-kind': 'assistant',
+    'data-dsh-anno-stamp': 'epoch1|stamp-intact',
+    'data-dsh-anno-digest': 'digest-m6'
+  });
+  const mark1 = new JumpEl('span', {'data-dsh-anno-tags': '6-1'});
+  mark1.className = 'dshAnnoMark';
+  row.appendChild(mark1);
+
+  let mark3 = null;
+  let skippedByStamp = 0;
+  function simulatedDecorateAll() {
+    // Mirrors app.js decorateAll(): if STAMP_ATTR matches and decorationIntact sees 6-1, it skips!
+    if (row.getAttribute('data-dsh-anno-stamp') === 'epoch1|stamp-intact' &&
+        row.querySelector('.dshAnnoMark') !== null) {
+      skippedByStamp += 1;
+      return;
+    }
+    if (!row.querySelector('[data-dsh-anno-tags~="6-3"]')) {
+      mark3 = new JumpEl('span', {'data-dsh-anno-tags': '6-3'});
+      mark3.className = 'dshAnnoMark';
+      row.appendChild(mark3);
+      row.setAttribute('data-dsh-anno-stamp', 'epoch1|stamp-intact');
+    }
+  }
+
+  const h = annoJumpHarness({
+    items: [item1, item3],
+    onDecorateAll: simulatedDecorateAll,
+    onForceDecorateRow(targetRow) {
+      // Mirrors app.js forceDecorateRow(): dropRowStamp(row) + state.transcriptDirty = true + decorateAll().
+      targetRow.removeAttribute('data-dsh-anno-stamp');
+      targetRow.removeAttribute('data-dsh-anno-digest');
+      simulatedDecorateAll();
+    }
+  });
+  h.root.appendChild(row);
+
+  // Sanity check: plain decorateAll() would have been skipped because 6-1 makes decorationIntact true.
+  simulatedDecorateAll();
+  assert.equal(skippedByStamp, 1);
+  assert.equal(mark3, null);
+
+  assert.equal(h.jump.jump('6-3'), true, 'dropping row stamp restores 6-3 and lands immediately');
+  assert.deepEqual(h.calls.forceDecorateRow, [row]);
+  assert.ok(mark3);
+  assert.deepEqual(mark3.scrolledIntoView, {block: 'center', behavior: 'smooth'});
+  assert.deepEqual(h.calls.flash, [mark3]);
+
+  // Verify the real composition root in src/app.js wires forceDecorateRow -> dropRowStamp + decorateAll
+  // and onOutlineTipLeave -> outline.scheduleCloseHover.
+  assert.match(appSource, /function forceDecorateRow\(row\)\s*\{[\s\S]*?dropRowStamp\(row\);[\s\S]*?state\.transcriptDirty = true;[\s\S]*?decorateAll\(\);/);
+  assert.match(appSource, /onOutlineTipLeave:\s*function\(event\)\s*\{[\s\S]*?outline\.scheduleCloseHover\(event\)/);
+});
+
+test('annotation jump: falls back to visible message row after 8 retries and only toasts when turn is unloaded', () => {
+  const itemMounted = {
+    id: '6-3', turn: 6, c: 3, type: 'question',
+    anchor: {sourceTurn: 6, messageKey: 'm6', quote: '已被宿主改写的文本'}
+  };
+  const h = annoJumpHarness({items: [itemMounted]});
+  const row = new JumpEl('div', {
+    'data-chat-turn': '6', 'data-chat-node-key': 'm6', 'data-chat-flow-kind': 'assistant'
+  });
+  h.root.appendChild(row);
+
+  assert.equal(h.jump.jump('6-3'), false);
+  for (let i = 0; i < 10 && h.timers.size; i += 1) h.fire('annoJump');
+  assert.deepEqual(h.calls.scrollToElement, [row], 'falls back to scrolling visible messageKey row');
+  assert.deepEqual(h.calls.toast, [], 'no missing-turn toast when target row is mounted and visible');
+
+  const itemUnloaded = {
+    id: '9-1', turn: 9, c: 1, type: 'question',
+    anchor: {sourceTurn: 9, messageKey: 'm9', quote: '未加载轮次'}
+  };
+  const h2 = annoJumpHarness({items: [itemUnloaded]});
+  assert.equal(h2.jump.jump('9-1'), false);
+  for (let i = 0; i < 10 && h2.timers.size; i += 1) h2.fire('annoJump');
+  assert.deepEqual(h2.calls.scrollToElement, []);
+  assert.equal(h2.calls.toast.length, 1);
+  assert.match(h2.calls.toast[0], /目标消息尚未加载/);
 });

@@ -24,13 +24,29 @@ class FakeText {
   set textContent(value) { this.nodeValue = String(value); }
 }
 
+class FakeStyle {
+  getPropertyValue(name) {
+    const val = this[String(name)];
+    return val == null ? '' : String(val);
+  }
+  setProperty(name, value) {
+    this[String(name)] = value == null ? '' : String(value);
+  }
+  removeProperty(name) {
+    const key = String(name);
+    const prev = this.getPropertyValue(key);
+    delete this[key];
+    return prev;
+  }
+}
+
 class FakeElement {
   nodeType = 1;
   children = [];
   parentElement = null;
   attributes = new Map();
   className = '';
-  style = {};
+  style = new FakeStyle();
   listeners = new Map();
   rect = null;
   constructor(tag) { this.tagName = String(tag).toUpperCase(); }
@@ -287,6 +303,8 @@ function loadApi(env = {}) {
     `return {
       buildOutlineTree, isSubagentTurn, mergeOutlineTurns, computeRailTicks, findOfficialTurnRail, findOfficialTurnButton, createOutlineRail,
       normalizeTurnOutline, mergeTurnSources, normalizeStarredTurns, outlineStarKey,
+      preferredRailScrollBehavior, computeRailFollowScroll,
+      OUTLINE_TICK_PITCH, OUTLINE_RAIL_INSET, OUTLINE_FADE_PX,
       createStore, createLifetime, outlineKindOf, outlineClampRatio, outlineResponseText,
       outlineHideKey: OUTLINE_HIDE_KEY, outlineHiddenAttr: OUTLINE_HIDDEN_ATTR,
       outlineStarPrefix: OUTLINE_STAR_PREFIX
@@ -816,6 +834,16 @@ const cardOf = rail => rail.querySelector('[data-dsh-anno-outline-card]');
 const shownTurns = rail => rail.querySelectorAll('[data-dsh-anno-outline-turn]')
     .map(turn => turn.getAttribute('data-dsh-anno-outline-turn'));
 const kindsIn = element => element.children.map(dot => dot.getAttribute('data-anno-kind'));
+function fireTimersOfDelay(env, delay) {
+  let fired = 0;
+  for (const [id, entry] of [...env.timers.timers.entries()]) {
+    if (entry.delay !== delay) continue;
+    env.timers.timers.delete(id);
+    entry.callback();
+    fired += 1;
+  }
+  return fired;
+}
 
 const OUTLINE_ENTRIES = [
   {turn: 1, seq: 11, prompt: '第一轮的问题', response: '回复一'},
@@ -1149,6 +1177,7 @@ test('headingless turns display assistant response preview instead of empty plac
 test('outline styles align with official TurnNavigator tokens with no dividers or footer', () => {
   const css = source('styles');
   const card = /\.dshAnnoOutlineCard\s*\{([^}]+)\}/.exec(css)[1];
+  assert.match(card, /left: 26px;/);
   assert.match(card, /width: 280px;/);
   assert.match(card, /padding: 10px 12px;/);
   assert.match(card, /border: 0;/);
@@ -1418,6 +1447,35 @@ test('a failed load clears the busy mark without scrolling', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('a load the host refuses with false clears the busy mark without the retry chain', async () => {
+  const {railEl, calls, env} = createRailHarness({
+    setup: detachTurnsOneAndTwo,
+    outline: {entries: OUTLINE_ENTRIES, load: () => Promise.resolve(false)}
+  });
+  tick(railEl, 1).dispatch('click');
+  assert.equal(tick(railEl, 1).getAttribute('aria-busy'), 'true');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(tick(railEl, 1).getAttribute('aria-busy'), null);
+  assert.doesNotMatch(tick(railEl, 1).className, /is-busy/);
+  assert.deepEqual(env.timers.pendingDelays(), [],
+      'an explicit refusal never enters the 55x60ms landing window');
+  assert.equal(calls.length, 0);
+});
+
+test('a legacy loader that resolves undefined still waits for its row and lands', async () => {
+  const {railEl, dom, env, calls} = createRailHarness({
+    setup: detachTurnsOneAndTwo,
+    outline: {entries: OUTLINE_ENTRIES, load: () => Promise.resolve(undefined)}
+  });
+  tick(railEl, 1).dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(env.timers.pendingDelays(), [60], 'undefined is not a refusal');
+  const row = appendTurnRow(env, dom, 1, 'user', '第一轮的问题');
+  env.timers.fireAll();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1], row);
+});
+
 test('a session rebind cancels a late load and then rebinds the outline feed', async () => {
   const pending = deferred();
   const {railEl, rail, dom, env, calls, outlineState} = createRailHarness({
@@ -1579,6 +1637,22 @@ test('annotation host exposes the turnOutline projection, change feed and jump l
   assert.deepEqual(loads, [7]);
   lifetime.resetSession();
   assert.equal(released, 1, 'the feed is session-scoped');
+});
+
+test('annotation host insertText never falls back to a scoped bail without a shell', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const lifetime = api.createLifetime();
+  const bails = [];
+  const host = api.createAnnotationHost({
+    sessions: {scope() { return {bail(command) { bails.push(command); return true; }}; }},
+    conversation: {input: {for() { return null; }}}
+  }, {sessionId: 's1'}, lifetime);
+  assert.equal(host.insertText(null, '!2-1!', {start: 0, end: 0}), false,
+      'a missing input shell is a failure, not a scoped bail');
+  assert.deepEqual(bails, []);
+  assert.equal(host.insertText({insertText: () => true}, '!2-1!'), true);
+  assert.equal(host.insertText({insertText: () => false}, '!2-1!'), false);
 });
 
 test('annotation host turnOutline and loadThrough degrade safely', async () => {
@@ -1941,7 +2015,6 @@ test('session onMutations short-circuits scans, debounces outline sync and defer
     positionToast() {},
     scheduleChipDock() {},
     scheduleChipScan() {},
-    movePendingTo() { return false; },
     onBackfill() {},
     syncOutline() { calls.push('syncOutline'); }
   };
@@ -2206,6 +2279,82 @@ test('clicking a tick activates .is-active immediately, aligns to top, and resis
   env.timers.fireAll();
   assert.match(tick(railEl, 1).className, /\bis-active\b/,
       'manual wheel scroll restores viewport reading-line tracking');
+});
+
+test('a heading jump during the 700ms nav lock releases it instead of being pulled back', () => {
+  const {railEl, env, calls} = createRailHarness();
+  tick(railEl, 3).dispatch('click');
+  assert.ok(env.timers.pendingDelays().includes(700), 'the tick click holds the nav lock');
+
+  tick(railEl, 1).dispatch('mouseenter');
+  const headingButton = cardOf(railEl).querySelector('.dshAnnoOutlineHeadingText');
+  headingButton.dispatch('click');
+  assert.equal(calls.at(-1)[0], 'scroll');
+  assert.equal(env.timers.pendingDelays().includes(700), false,
+      'a non-tick jump inside the lock window clears it');
+
+  env.document.dispatch('scroll');
+  assert.equal(fireTimersOfDelay(env, 60), 1);
+  assert.match(tick(railEl, 1).className, /\bis-active\b/,
+      'after the lock is released the reading line tracks the viewport again');
+});
+
+test('an annotation pill jump during the 700ms nav lock releases it', () => {
+  const {railEl, env, calls} = createRailHarness();
+  tick(railEl, 3).dispatch('click');
+  assert.ok(env.timers.pendingDelays().includes(700));
+
+  tick(railEl, 1).dispatch('mouseenter');
+  const pill = cardOf(railEl).querySelector('[data-dsh-anno-outline-item="1-1"]');
+  pill.dispatch('click');
+  assert.deepEqual(calls.at(-1), ['jump', '1-1']);
+  assert.equal(env.timers.pendingDelays().includes(700), false);
+});
+
+test('a follow-up input jump during the 700ms nav lock releases it', () => {
+  const {railEl, env, calls} = createRailHarness({
+    setup(d) {
+      d.flow.children = [];
+      function addRow(kind, turn, key, top, text) {
+        const el = new FakeElement('div');
+        el.setAttribute('data-chat-flow-kind', kind);
+        el.setAttribute('data-chat-turn', String(turn));
+        el.setAttribute('data-chat-node-key', key);
+        el.rect = {left: 100, top, right: 1100, bottom: top + 24, width: 1000, height: 24};
+        el.appendChild(new FakeText(text));
+        d.flow.appendChild(el);
+        return el;
+      }
+      addRow('user', 1, 'u1', 100, '先看下日志');
+      addRow('assistant', 1, 'a1', 150, '这是一段没有标题的纯文本回复');
+      addRow('user', 1, 'u2', 240, '顺便把超时改成 5 秒');
+    }
+  });
+  tick(railEl, 1).dispatch('click');
+  assert.ok(env.timers.pendingDelays().includes(700));
+
+  tick(railEl, 1).dispatch('mouseenter');
+  cardOf(railEl).querySelector('.dshAnnoOutlineUserInputText').dispatch('click');
+  assert.equal(calls.at(-1)[0], 'flash');
+  assert.equal(env.timers.pendingDelays().includes(700), false);
+});
+
+test('reader scroll keys release the nav lock while an editable target keeps it', () => {
+  const {railEl, env} = createRailHarness();
+  const field = new FakeElement('input');
+  tick(railEl, 3).dispatch('click');
+  assert.ok(env.timers.pendingDelays().includes(700));
+  env.document.dispatch('keydown', {key: 'PageDown', target: field});
+  assert.ok(env.timers.pendingDelays().includes(700),
+      'typing/IME keys inside a text field are not reader scroll intent');
+
+  for (const key of ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' ']) {
+    tick(railEl, 3).dispatch('click');
+    assert.ok(env.timers.pendingDelays().includes(700), key + ' starts from a held lock');
+    env.document.dispatch('keydown', {key});
+    assert.equal(env.timers.pendingDelays().includes(700), false,
+        key + ' releases the landing lock');
+  }
 });
 
 test('unloaded turn waits past 360ms and calls consumeOlder until the row commits, then activates', async () => {
@@ -2779,4 +2928,662 @@ test('outline pill hover previews quote/math and note after 350ms, strips native
   assert.equal(env.document.body.querySelector('.dshAnnoTip'), null);
 
   rail.dispose();
+});
+
+test('focusout inside railEl and :hover/mousedown keep Navigator card open while clicking pills', () => {
+  const {railEl, env} = createRailHarness();
+  const card = cardOf(railEl);
+  tick(railEl, 1).dispatch('mouseenter');
+  assert.equal(card.style.display, 'grid');
+
+  const pill1 = card.querySelector('[data-dsh-anno-outline-item="N1-1"]');
+  const pill2 = card.querySelector('[data-dsh-anno-outline-item="1-1"]');
+  assert.ok(pill1 && pill2);
+
+  // 1) Moving focus from tick -> pill inside railEl must cancel close and keep card open.
+  env.document.activeElement = pill1;
+  railEl.dispatch('focusout', {relatedTarget: pill1});
+  env.timers.fireAll();
+  assert.equal(card.style.display, 'grid', 'focus moving from tick to pill keeps card open');
+
+  // 2) Moving focus from pill1 -> pill2 inside railEl must keep card open.
+  env.document.activeElement = pill2;
+  railEl.dispatch('focusout', {relatedTarget: pill2});
+  env.timers.fireAll();
+  assert.equal(card.style.display, 'grid', 'focus moving between pills keeps card open');
+
+  // 3) Even when focusout has null relatedTarget, active :hover on railEl keeps card open.
+  let hovered = true;
+  const origMatches = railEl.matches.bind(railEl);
+  railEl.matches = selector => (selector === ':hover' ? hovered : origMatches(selector));
+  railEl.dispatch('focusout', {relatedTarget: null});
+  env.timers.fireAll();
+  assert.equal(card.style.display, 'grid', ':hover keep-alive prevents premature close');
+
+  // 4) Holding mouse down on a pill keeps card open even if mouseleave fires before mouseup.
+  hovered = false;
+  pill2.dispatch('mousedown');
+  railEl.dispatch('mouseleave', {relatedTarget: null});
+  // Fire just the 180ms close timer: fireAll() would also fast-forward the 3s
+  // pointer guard, which legitimately ends a hold that never received a release.
+  for (const [id, entry] of [...env.timers.timers.entries()]) {
+    if (entry.delay === 180) {
+      env.timers.timers.delete(id);
+      entry.callback();
+    }
+  }
+  assert.equal(card.style.display, 'grid', 'cardPointerDown keeps card open until mouseup');
+
+  // 5) Once mouse is released and pointer is outside (:hover false), mouseleave closes after 180ms.
+  pill2.dispatch('mouseup');
+  railEl.dispatch('mouseleave', {relatedTarget: null});
+  assert.deepEqual(env.timers.pendingDelays(), [180]);
+  env.timers.fireAll();
+  assert.equal(card.style.display, 'none', 'card closes cleanly once unhovered and released');
+});
+
+test('renderTree deduplicates unchanged turns and defers rebuilds during pill mousedown -> click', () => {
+  const {railEl, dom, store, calls, env, rail} = createRailHarness();
+  const card = cardOf(railEl);
+  tick(railEl, 1).dispatch('mouseenter');
+
+  const pillBefore = card.querySelector('[data-dsh-anno-outline-item="1-1"]');
+  assert.ok(pillBefore);
+
+  // Mutating an unrelated turn forces refresh() past sameRefreshState, but turn 1's pill DOM stays intact.
+  const extraPara = new FakeElement('p');
+  extraPara.appendChild(new FakeText('第三轮流式追加'));
+  dom.assistant3.appendChild(extraPara);
+  rail.refresh({force: true});
+  assert.equal(
+      card.querySelector('[data-dsh-anno-outline-item="1-1"]'),
+      pillBefore,
+      'same-signature refresh reuses the existing pill button without DOM destruction');
+
+  // While holding mousedown on pillBefore, even a turn-1 signature change defers DOM rebuild until after click.
+  pillBefore.dispatch('mousedown');
+  store.add(annotate('1-2', {sourceTurn: 1, heading: '标题一', messageKey: 'a1'}));
+  rail.refresh({force: true});
+  assert.equal(
+      card.querySelector('[data-dsh-anno-outline-item="1-1"]'),
+      pillBefore,
+      'mousedown on pill defers clearElement(treeEl) so the button is not detached before click');
+  assert.equal(
+      card.querySelector('[data-dsh-anno-outline-item="1-2"]'),
+      null,
+      'new pill waits until pointer release');
+
+  // Mouseup + click fires cleanly on the untouched original button and routes jumpToItem.
+  pillBefore.dispatch('mouseup');
+  const clickEvent = pillBefore.dispatch('click');
+  assert.equal(clickEvent.propagationStopped, true, 'pill click stops propagation');
+  assert.deepEqual(calls.at(-1), ['jump', '1-1']);
+
+  // Deferred 0ms flush updates the tree after click completes.
+  env.timers.fireAll();
+  assert.ok(
+      card.querySelector('[data-dsh-anno-outline-item="1-2"]'),
+      'deferred tree refresh applies after mouseup/click');
+});
+
+test('a lost pointerup is recovered by pointercancel and by the guard timeout', () => {
+  const {railEl, env, store, rail} = createRailHarness();
+  const card = cardOf(railEl);
+  tick(railEl, 1).dispatch('mouseenter');
+
+  const pill = card.querySelector('[data-dsh-anno-outline-item="1-1"]');
+  pill.dispatch('mousedown');
+  assert.ok(env.timers.pendingDelays().includes(3000), 'a pointer-down arms the guard');
+  store.add(annotate('1-2', {sourceTurn: 1, heading: '标题一', messageKey: 'a1'}));
+  rail.refresh({force: true});
+  assert.equal(card.querySelector('[data-dsh-anno-outline-item="1-2"]'), null,
+      'the tree stays deferred while the pointer is down');
+
+  env.window.dispatch('pointercancel');
+  assert.equal(fireTimersOfDelay(env, 0), 1,
+      'pointercancel releases the hold and schedules the deferred flush at once');
+  assert.ok(card.querySelector('[data-dsh-anno-outline-item="1-2"]'),
+      'pointercancel releases the hold and flushes the deferred tree');
+
+  const again = card.querySelector('[data-dsh-anno-outline-item="1-1"]');
+  again.dispatch('mousedown');
+  assert.ok(env.timers.pendingDelays().includes(3000));
+  env.timers.fireAll();
+  store.add(annotate('1-3', {sourceTurn: 1, heading: '标题一', messageKey: 'a1'}));
+  rail.refresh({force: true});
+  assert.ok(card.querySelector('[data-dsh-anno-outline-item="1-3"]'),
+      'the guard timeout ends a hold that never received a release');
+});
+
+test('dispose clears a pending pointer guard', () => {
+  const {railEl, env, rail} = createRailHarness();
+  tick(railEl, 1).dispatch('mouseenter');
+  const pill = cardOf(railEl).querySelector('[data-dsh-anno-outline-item="1-1"]');
+  pill.dispatch('mousedown');
+  assert.ok(env.timers.pendingDelays().includes(3000));
+  rail.dispose();
+  assert.equal(env.timers.pendingDelays().includes(3000), false);
+});
+
+test('leaving outline preview tip outside .dshAnnoOutline closes Navigator card while returning to card keeps it open', () => {
+  const overlaysSource = source('app-overlays');
+  const env = makeEnv();
+  const body = [
+    '"use strict";',
+    coreSource,
+    lifetimeSource,
+    overlaysSource,
+    outlineSource,
+    'return {createStore, createLifetime, createAnnotationOverlays, createOutlineRail};'
+  ].join('\n');
+  const api = new Function(
+      'window', 'document', 'localStorage', 'MutationObserver',
+      'markdownMount', 'markdownUnmount', 'looksLikeMarkdown',
+      body)(
+      env.window, env.document, env.localStorage, FakeMutationObserver,
+      () => false, () => {}, () => false);
+  const dom = buildDom(env.document);
+  const store = seedStore(api);
+  const lifetime = api.createLifetime();
+  const host = makeHost(dom);
+  let rail;
+  const overlays = api.createAnnotationOverlays(host, lifetime, store, {
+    hideBar() {}, addAnnotation() {}, decorateAll() {}, deleteAnno() {}, onPickChanged() {},
+    onOutlineTipLeave(event) { if (rail) rail.scheduleCloseHover(event); }
+  });
+  rail = api.createOutlineRail(host, lifetime, store, {
+    jumpToItem() {}, openReader() {},
+    previewItem: overlays.scheduleItemTip,
+    leavePreview: overlays.leaveItemTip,
+    hidePreview: overlays.hideTip
+  });
+  rail.start();
+
+  const railEl = env.document.body.querySelector('[data-dsh-anno-outline]');
+  const card = cardOf(railEl);
+  tick(railEl, 1).dispatch('mouseenter');
+  const pill = card.querySelector('[data-dsh-anno-outline-item="N1-1"]');
+  pill.rect = {left: 80, top: 200, right: 120, bottom: 220, width: 40, height: 20};
+
+  // Hover pill -> dwell opens tip -> pointer moves into tip.
+  pill.dispatch('mouseenter');
+  env.timers.fireAll();
+  const tip = env.document.body.querySelector('.dshAnnoTip.is-outline-preview');
+  assert.ok(tip);
+  pill.dispatch('mouseleave', {relatedTarget: tip});
+  railEl.dispatch('mouseleave', {relatedTarget: tip});
+  env.timers.fireAll();
+  assert.equal(card.style.display, 'grid');
+
+  // Moving from tip back into card hides tip soon but keeps Navigator card open.
+  tip.dispatch('mouseleave', {relatedTarget: card});
+  env.timers.fireAll();
+  assert.equal(env.document.body.querySelector('.dshAnnoTip'), null);
+  assert.equal(card.style.display, 'grid', 'returning from tip to outline card keeps card open');
+
+  // Re-open tip, then leave tip to outside page content -> both tip and card close.
+  pill.dispatch('mouseenter');
+  env.timers.fireAll();
+  const tip2 = env.document.body.querySelector('.dshAnnoTip.is-outline-preview');
+  assert.ok(tip2);
+  tip2.dispatch('mouseleave', {relatedTarget: dom.root});
+  env.timers.fireAll();
+  assert.equal(env.document.body.querySelector('.dshAnnoTip'), null);
+  assert.equal(card.style.display, 'none', 'leaving tip to outside closes Navigator card');
+
+  rail.dispose();
+});
+
+// ==================== long rail viewport follow & fades ====================
+test('computeRailFollowScroll and preferredRailScrollBehavior follow official TurnNavigator rules', () => {
+  const defaultEnv = makeEnv();
+  const defaultApi = loadApi(defaultEnv);
+  assert.equal(defaultApi.preferredRailScrollBehavior(), 'smooth');
+
+  const reducedEnv = makeEnv();
+  reducedEnv.window.matchMedia = query => ({
+    matches: query === '(prefers-reduced-motion: reduce)'
+  });
+  const reducedApi = loadApi(reducedEnv);
+  assert.equal(reducedApi.preferredRailScrollBehavior(), 'auto');
+
+  const {computeRailFollowScroll} = defaultApi;
+  assert.equal(computeRailFollowScroll({activeIndex: 0, viewHeight: 0, totalHeight: 500}), null);
+  assert.equal(computeRailFollowScroll({activeIndex: 0, viewHeight: 200, totalHeight: 200}), null);
+  assert.equal(computeRailFollowScroll({activeIndex: 0, viewHeight: 200, totalHeight: 201}), null);
+  assert.equal(computeRailFollowScroll({activeIndex: null, viewHeight: 200, totalHeight: 500}), null);
+  assert.equal(computeRailFollowScroll({activeIndex: -1, viewHeight: 200, totalHeight: 500}), null);
+
+  // Initial mount (placed: false) centers even when activeIndex=10 falls inside the [24, 176] band at scrollTop=0.
+  assert.deepEqual(
+      computeRailFollowScroll({
+        activeIndex: 10, count: 60, viewHeight: 200, totalHeight: 608, scrollTop: 0,
+        markTop: 0, markHeight: 0, inset: 4, pitch: 10, fadePx: 24, placed: false
+      }),
+      {targetTop: 9});
+
+  // Once placed, centers inside the 24px fade-free comfort band stay put.
+  assert.equal(
+      computeRailFollowScroll({
+        activeIndex: 15, count: 60, viewHeight: 200, totalHeight: 608, scrollTop: 100,
+        markTop: 154, markHeight: 10, inset: 4, pitch: 10, fadePx: 24, placed: true
+      }),
+      null);
+
+  // Outside the comfort band (center=119 < 100+24), scroll recenters and clamps within [0, max].
+  assert.deepEqual(
+      computeRailFollowScroll({
+        activeIndex: 11, count: 60, viewHeight: 200, totalHeight: 608, scrollTop: 100,
+        markTop: 0, markHeight: 0, inset: 4, pitch: 10, fadePx: 24, placed: true
+      }),
+      {targetTop: 19});
+  assert.deepEqual(
+      computeRailFollowScroll({
+        activeIndex: 59, count: 60, viewHeight: 200, totalHeight: 608, scrollTop: 0,
+        markTop: 0, markHeight: 0, inset: 4, pitch: 10, fadePx: 24, placed: true
+      }),
+      {targetTop: 408});
+  assert.equal(
+      computeRailFollowScroll({
+        activeIndex: 59, count: 60, viewHeight: 200, totalHeight: 608, scrollTop: 407.6,
+        markTop: 594, markHeight: 10, inset: 4, pitch: 10, fadePx: 24, placed: true
+      }),
+      null);
+});
+
+test('CSS aligns .dshAnnoOutlineTicks padding, max-height and 24px fade masks with TurnNavigator', () => {
+  const css = source('styles');
+  const api = loadApi(makeEnv());
+  assert.equal(api.OUTLINE_RAIL_INSET, 1);
+  assert.match(
+      css,
+      /\.dshAnnoOutlineTicks\s*\{[^}]*padding:\s*1px 0;[^}]*max-height:\s*min\(max\(0px,\s*calc\(var\(--dsh-conversation-viewport-height,\s*100dvh\)\s*-\s*var\(--dsh-composer-height,\s*152px\)\s*-\s*64px\)\),\s*420px,\s*100%\);/);
+  assert.match(
+      css,
+      /\.dshAnnoOutlineTicks\.is-fade-top\s*\{[^}]*-webkit-mask-image:\s*linear-gradient\(to bottom,\s*transparent 0,\s*#000 24px,\s*#000 100%\);[^}]*mask-image:\s*linear-gradient\(to bottom,\s*transparent 0,\s*#000 24px,\s*#000 100%\);/);
+  assert.match(
+      css,
+      /\.dshAnnoOutlineTicks\.is-fade-bottom\s*\{[^}]*-webkit-mask-image:\s*linear-gradient\(to bottom,\s*#000 0,\s*#000 calc\(100% - 24px\),\s*transparent 100%\);[^}]*mask-image:\s*linear-gradient\(to bottom,\s*#000 0,\s*#000 calc\(100% - 24px\),\s*transparent 100%\);/);
+  assert.match(
+      css,
+      /\.dshAnnoOutlineTicks\.is-fade-top\.is-fade-bottom\s*\{[^}]*-webkit-mask-image:\s*linear-gradient\(\s*to bottom,\s*transparent 0,\s*#000 24px,\s*#000 calc\(100% - 24px\),\s*transparent 100%\s*\);[^}]*mask-image:\s*linear-gradient\(\s*to bottom,\s*transparent 0,\s*#000 24px,\s*#000 calc\(100% - 24px\),\s*transparent 100%\s*\);/);
+});
+
+function buildLongRailEnv(options = {}) {
+  const env = makeEnv();
+  if (options.reducedMotion) {
+    env.window.matchMedia = query => ({matches: query === '(prefers-reduced-motion: reduce)'});
+  }
+  const api = loadApi(env);
+  const dom = buildDom(env.document);
+  dom.flow.innerHTML = '';
+  dom.flow.children = [];
+
+  const turnCount = options.turnCount ?? 60;
+  const rowStep = 200;
+  dom.scroller.scrollHeight = turnCount * rowStep + 200;
+  dom.scroller.clientHeight = 740;
+  dom.scroller.scrollTop = options.initialScrollTop ?? 0;
+
+  const rows = [];
+  for (let t = 1; t <= turnCount; t++) {
+    const absTop = 100 + (t - 1) * rowStep;
+    const u = env.document.createElement('div');
+    u.setAttribute('data-chat-flow-kind', 'user');
+    u.setAttribute('data-chat-turn', String(t));
+    u.setAttribute('data-chat-node-key', `u${t}`);
+    u.rect = {left: 100, top: absTop - dom.scroller.scrollTop, right: 1100, bottom: absTop + 20 - dom.scroller.scrollTop, width: 1000, height: 20};
+    u.appendChild(new FakeText(`问题 ${t}`));
+    dom.flow.appendChild(u);
+
+    const a = env.document.createElement('div');
+    a.setAttribute('data-chat-flow-kind', 'assistant');
+    a.setAttribute('data-chat-turn', String(t));
+    a.setAttribute('data-chat-node-key', `a${t}`);
+    a.rect = {left: 100, top: absTop + 30 - dom.scroller.scrollTop, right: 1100, bottom: absTop + 170 - dom.scroller.scrollTop, width: 1000, height: 140};
+    a.appendChild(new FakeText(`回复 ${t}`));
+    dom.flow.appendChild(a);
+    rows.push({t, absTop, u, a});
+  }
+
+  function setTranscriptScroll(nextTop) {
+    dom.scroller.scrollTop = nextTop;
+    for (const r of rows) {
+      r.u.rect = {left: 100, top: r.absTop - nextTop, right: 1100, bottom: r.absTop + 20 - nextTop, width: 1000, height: 20};
+      r.a.rect = {left: 100, top: r.absTop + 30 - nextTop, right: 1100, bottom: r.absTop + 170 - nextTop, width: 1000, height: 140};
+    }
+  }
+
+  const store = api.createStore();
+  store.load('s1');
+  const lifetime = api.createLifetime();
+  const rail = api.createOutlineRail(makeHost(dom), lifetime, store, {});
+
+  // Pre-seed ticksEl viewport metrics once ensured on start; intercept createElement for nav.
+  const tickScrollCalls = [];
+  const origCreateElement = env.document.createElement.bind(env.document);
+  env.document.createElement = tag => {
+    const el = origCreateElement(tag);
+    if (String(tag).toLowerCase() === 'nav') {
+      el.clientHeight = options.viewHeight ?? 200;
+      el.scrollHeight = turnCount * 10 + 2;
+      el.scrollTop = 0;
+      el.rect = {left: 46, top: 200, right: 86, bottom: 400, width: 40, height: options.viewHeight ?? 200};
+      el.scrollTo = opts => {
+        tickScrollCalls.push({top: opts.top, behavior: opts.behavior});
+        el.scrollTop = opts.top;
+      };
+    }
+    return el;
+  };
+
+  rail.start();
+  const railEl = env.document.body.querySelector('[data-dsh-anno-outline]');
+  const ticksEl = railEl.querySelector('[data-dsh-anno-outline-ticks]');
+  return {env, api, dom, store, lifetime, rail, railEl, ticksEl, tickScrollCalls, setTranscriptScroll};
+}
+
+test('long rail centers off-screen active turn instantly on mount and smoothly follows transcript scroll outside comfort band', () => {
+  // Start near turn 40 (absTop=7900 -> scrollTop=7860 puts turn 40 at top=40 <= readingLine=140).
+  const ctx = buildLongRailEnv({initialScrollTop: 7860, turnCount: 60, viewHeight: 200});
+  const {env, railEl, ticksEl, tickScrollCalls, setTranscriptScroll, rail} = ctx;
+
+  // First mount uses behavior: 'instant', centers turn 40 (index 39 -> center 396 -> target 296), and shows both fades.
+  assert.equal(tickScrollCalls.length, 1);
+  assert.deepEqual(tickScrollCalls[0], {top: 296, behavior: 'instant'});
+  assert.equal(ticksEl.scrollTop, 296);
+  assert.equal(ticksEl.classList.contains('is-fade-top'), true);
+  assert.equal(ticksEl.classList.contains('is-fade-bottom'), true);
+
+  // Scroll transcript within the 24px comfort band (turn 38, index 37 -> center 376 in [296+24=320, 296+200-24=472]): no rail scroll.
+  setTranscriptScroll(7460);
+  env.document.dispatch('scroll', {target: ctx.dom.scroller});
+  fireTimersOfDelay(env, 60);
+  assert.equal(tickScrollCalls.length, 1, 'comfort band keeps rail stationary');
+  assert.equal(tick(railEl, 38).classList.contains('is-active'), true);
+
+  // Scroll transcript outside the comfort band (turn 10, index 9 -> center 96 < 320): smooth follow to center 96 -> target 0.
+  setTranscriptScroll(1860);
+  env.document.dispatch('scroll', {target: ctx.dom.scroller});
+  fireTimersOfDelay(env, 60);
+  assert.equal(tickScrollCalls.length, 2);
+  assert.deepEqual(tickScrollCalls[1], {top: 0, behavior: 'smooth'});
+  assert.equal(ticksEl.classList.contains('is-fade-top'), false);
+  assert.equal(ticksEl.classList.contains('is-fade-bottom'), true);
+
+  // Reduced motion switches follow behavior to 'auto'.
+  const reduced = buildLongRailEnv({initialScrollTop: 7860, turnCount: 60, viewHeight: 200, reducedMotion: true});
+  reduced.setTranscriptScroll(1860);
+  reduced.env.document.dispatch('scroll', {target: reduced.dom.scroller});
+  fireTimersOfDelay(reduced.env, 60);
+  assert.equal(reduced.tickScrollCalls[0].behavior, 'instant');
+  assert.equal(reduced.tickScrollCalls[1].behavior, 'auto');
+
+  rail.dispose();
+  reduced.rail.dispose();
+});
+
+test('hovering rail pauses follow while pointer is inside and catches up on mouseleave when active turn changed', () => {
+  const ctx = buildLongRailEnv({initialScrollTop: 0, turnCount: 60, viewHeight: 200});
+  const {env, railEl, ticksEl, tickScrollCalls, setTranscriptScroll, rail} = ctx;
+
+  // Initial mount at turn 1 -> targetTop 0 (scrollTop is already 0 so no scroll call).
+  assert.equal(tickScrollCalls.length, 0);
+  assert.equal(ticksEl.classList.contains('is-fade-top'), false);
+  assert.equal(ticksEl.classList.contains('is-fade-bottom'), true);
+
+  // Pointer enters rail; transcript jumps to turn 50 (absTop=9900 -> scrollTop=9860).
+  railEl.dispatch('mouseenter');
+  setTranscriptScroll(9860);
+  env.document.dispatch('scroll', {target: ctx.dom.scroller});
+  fireTimersOfDelay(env, 60);
+  assert.equal(tick(railEl, 50).classList.contains('is-active'), true);
+  assert.equal(tickScrollCalls.length, 0, 'rail does not scroll under pointer');
+
+  // Pointer leaves rail -> catches up smoothly to turn 50 (index 49 -> center 496 -> target 396).
+  railEl.dispatch('mouseleave', {relatedTarget: null});
+  assert.equal(tickScrollCalls.length, 1);
+  assert.deepEqual(tickScrollCalls[0], {top: 396, behavior: 'smooth'});
+  assert.equal(ticksEl.classList.contains('is-fade-top'), true);
+  assert.equal(ticksEl.classList.contains('is-fade-bottom'), true);
+
+  // Also test :hover pseudo fallback on ticksEl / cardEl without mouseenter event.
+  const origTicksMatches = ticksEl.matches.bind(ticksEl);
+  ticksEl.matches = selector => (selector === ':hover' ? true : origTicksMatches(selector));
+  setTranscriptScroll(1860);
+  env.document.dispatch('scroll', {target: ctx.dom.scroller});
+  fireTimersOfDelay(env, 60);
+  assert.equal(tickScrollCalls.length, 1, ':hover on ticksEl pauses follow');
+  ticksEl.matches = origTicksMatches;
+
+  rail.dispose();
+});
+
+test('ticksEl scroll updates fade masks and card position without triggering transcript syncScroll', () => {
+  const ctx = buildLongRailEnv({initialScrollTop: 0, turnCount: 60, viewHeight: 200});
+  const {env, dom, railEl, ticksEl, rail} = ctx;
+  let scrollContainerCalls = 0;
+  const origScroller = dom.scroller;
+
+  // Wrap host.scrollContainer? Instead test via navLockActive: a wheel/scroll inside rail must NOT clear navLock or run syncScroll.
+  // First open preview card on turn 3 and give railEl/marks distinct rects.
+  railEl.rect = {left: 46, top: 68, right: 86, bottom: 700, width: 40, height: 632};
+  const t3 = tick(railEl, 3);
+  t3.rect = {left: 46, top: 230, right: 86, bottom: 240, width: 40, height: 10};
+  t3.dispatch('mouseenter');
+  const card = cardOf(railEl);
+  card.rect = {left: 72, top: 200, right: 352, bottom: 320, width: 280, height: 120};
+  const topBefore = card.style.top;
+
+  // Simulate scrolling ticksEl to the middle and then to the bottom.
+  ticksEl.scrollTop = 150;
+  t3.rect = {left: 46, top: 280, right: 86, bottom: 290, width: 40, height: 10};
+  ticksEl.dispatch('scroll');
+  assert.equal(ticksEl.classList.contains('is-fade-top'), true);
+  assert.equal(ticksEl.classList.contains('is-fade-bottom'), true);
+  assert.notEqual(card.style.top, topBefore, 'ticksEl scroll repositions preview card');
+
+  ticksEl.scrollTop = 402;
+  ticksEl.dispatch('scroll');
+  assert.equal(ticksEl.classList.contains('is-fade-top'), true);
+  assert.equal(ticksEl.classList.contains('is-fade-bottom'), false);
+
+  // Dispatching document capture scroll from ticksEl or card treeEl must NOT schedule transcript syncScroll.
+  const treeEl = card.querySelector('[data-dsh-anno-outline-body]');
+  const origTop = origScroller.scrollTop;
+  dom.scroller.scrollTop = 1860;
+  ctx.setTranscriptScroll(1860);
+  env.document.dispatch('scroll', {target: ticksEl});
+  assert.equal(env.timers.pendingDelays().includes(60), false, 'ticksEl scroll does not arm 60ms syncScroll');
+  env.document.dispatch('scroll', {target: treeEl});
+  assert.equal(env.timers.pendingDelays().includes(60), false, 'treeEl scroll does not arm 60ms syncScroll');
+  assert.equal(tick(railEl, 1).classList.contains('is-active'), true, 'active turn stays unchanged when only rail scrolled');
+  assert.equal(scrollContainerCalls, 0);
+  dom.scroller.scrollTop = origTop;
+
+  rail.dispose();
+});
+
+test('pinned long single turn scrolls overflowing treeEl to follow active heading without redundant calls', () => {
+  const env = makeEnv();
+  const api = loadApi(env);
+  const dom = buildDom(env.document);
+  dom.flow.innerHTML = '';
+  dom.flow.children = [];
+
+  dom.scroller.scrollHeight = 4000;
+  dom.scroller.clientHeight = 740;
+  dom.scroller.scrollTop = 0;
+
+  const user1 = env.document.createElement('div');
+  user1.setAttribute('data-chat-flow-kind', 'user');
+  user1.setAttribute('data-chat-turn', '1');
+  user1.setAttribute('data-chat-node-key', 'u1');
+  user1.rect = {left: 100, top: 80, right: 1100, bottom: 100, width: 1000, height: 20};
+  user1.appendChild(new FakeText('长单轮问题'));
+  dom.flow.appendChild(user1);
+
+  const assistant1 = env.document.createElement('div');
+  assistant1.setAttribute('data-chat-flow-kind', 'assistant');
+  assistant1.setAttribute('data-chat-turn', '1');
+  assistant1.setAttribute('data-chat-node-key', 'a1');
+  assistant1.rect = {left: 100, top: 120, right: 1100, bottom: 3900, width: 1000, height: 3780};
+  const headings = [];
+  for (let i = 1; i <= 15; i++) {
+    const h = env.document.createElement('h2');
+    const absTop = 140 + (i - 1) * 240;
+    h.rect = {left: 100, top: absTop, right: 800, bottom: absTop + 20, width: 700, height: 20};
+    h.appendChild(new FakeText(`章节 ${i}`));
+    assistant1.appendChild(h);
+    headings.push({h, absTop});
+  }
+  dom.flow.appendChild(assistant1);
+
+  const store = api.createStore();
+  store.load('s1');
+  const rail = api.createOutlineRail(makeHost(dom), api.createLifetime(), store, {});
+  rail.start();
+
+  const railEl = env.document.body.querySelector('[data-dsh-anno-outline]');
+  const card = cardOf(railEl);
+  const treeEl = card.querySelector('[data-dsh-anno-outline-body]');
+  const treeScrollCalls = [];
+  treeEl.clientHeight = 200;
+  treeEl.scrollHeight = 600;
+  treeEl.scrollTop = 0;
+  treeEl.scrollTo = opts => {
+    treeScrollCalls.push({top: opts.top, behavior: opts.behavior});
+    treeEl.scrollTop = opts.top;
+  };
+
+  // Hover turn 1, pin the card, then leave railEl so pointer is outside.
+  tick(railEl, 1).dispatch('mouseenter');
+  card.querySelector('[data-dsh-anno-outline-pin]').dispatch('click');
+  railEl.dispatch('mouseleave', {relatedTarget: null});
+  env.timers.fireAll();
+  assert.equal(card.style.display, 'grid');
+
+  // Assign heading row positions inside the overflowing treeEl (40px per row -> 600px total).
+  const headingRows = treeEl.querySelectorAll('[data-dsh-anno-outline-heading]');
+  assert.equal(headingRows.length, 15);
+  headingRows.forEach((row, idx) => {
+    row.offsetTop = idx * 40;
+    row.rect = {left: 0, top: idx * 40, right: 200, bottom: idx * 40 + 20, width: 200, height: 20};
+  });
+
+  // Scroll transcript to bring heading 10 (absTop=2300 -> target ~ 2280) into active state.
+  // Heading 10 row is at [360, 380], outside [12, 188] -> centers at 370 - 100 = 270.
+  dom.scroller.scrollTop = 2280;
+  env.document.dispatch('scroll', {target: dom.scroller});
+  fireTimersOfDelay(env, 60);
+  assert.equal(headingRows[9].classList.contains('is-active'), true);
+  assert.equal(treeScrollCalls.length, 1);
+  assert.deepEqual(treeScrollCalls[0], {top: 270, behavior: 'smooth'});
+
+  // Repeating scroll while heading 10 remains active must NOT re-trigger treeEl scroll.
+  dom.scroller.scrollTop = 2320;
+  env.document.dispatch('scroll', {target: dom.scroller});
+  fireTimersOfDelay(env, 60);
+  assert.equal(headingRows[9].classList.contains('is-active'), true);
+  assert.equal(treeScrollCalls.length, 1, 'unchanged active heading does not re-scroll treeEl');
+
+  // While hovering card, moving to heading 14 must NOT scroll treeEl under the cursor.
+  railEl.dispatch('mouseenter');
+  dom.scroller.scrollTop = 3260;
+  env.document.dispatch('scroll', {target: dom.scroller});
+  fireTimersOfDelay(env, 60);
+  assert.equal(headingRows[13].classList.contains('is-active'), true);
+  assert.equal(treeScrollCalls.length, 1, 'hovering pauses treeEl heading follow');
+
+  // Leaving rail catches up to heading 14 (rowTop=520, center=530 -> target=min(400, 430)=400).
+  railEl.dispatch('mouseleave', {relatedTarget: null});
+  assert.equal(treeScrollCalls.length, 2);
+  assert.deepEqual(treeScrollCalls[1], {top: 400, behavior: 'smooth'});
+
+  rail.dispose();
+});
+
+test('positionRail() forwards host viewport CSS variables from scroller to railEl without duplicate writes', () => {
+  const env = makeEnv();
+  const api = loadApi(env);
+  const dom = buildDom(env.document);
+  dom.scroller.style.setProperty('--dsh-conversation-viewport-height', '820px');
+  dom.scroller.style.setProperty('--dsh-composer-height', '164px');
+
+  const rail = api.createOutlineRail(makeHost(dom), api.createLifetime(), seedStore(api), {});
+  rail.start();
+
+  const railEl = env.document.body.querySelector('[data-dsh-anno-outline]');
+  assert.equal(railEl.style.getPropertyValue('--dsh-conversation-viewport-height'), '820px');
+  assert.equal(railEl.style.getPropertyValue('--dsh-composer-height'), '164px');
+
+  const writes = [];
+  const origSetProperty = railEl.style.setProperty.bind(railEl.style);
+  railEl.style.setProperty = (name, value) => {
+    writes.push([name, value]);
+    origSetProperty(name, value);
+  };
+
+  rail.refresh();
+  rail.refresh();
+  assert.equal(writes.length, 0, 'steady-state refresh skips duplicate setProperty writes');
+
+  dom.scroller.style.setProperty('--dsh-composer-height', '208px');
+  rail.refresh();
+  assert.deepEqual(writes, [['--dsh-composer-height', '208px']]);
+  assert.equal(railEl.style.getPropertyValue('--dsh-composer-height'), '208px');
+  assert.equal(railEl.style.getPropertyValue('--dsh-conversation-viewport-height'), '820px');
+
+  rail.dispose();
+});
+
+test('positionRail() derives viewport and composer CSS variables from clientHeight and composerSeat when unset', () => {
+  const env = makeEnv();
+  const api = loadApi(env);
+  const dom = buildDom(env.document);
+  dom.scroller.clientHeight = 740;
+  dom.composer.rect = {left: 400, top: 700, right: 1040, bottom: 880, width: 640, height: 180};
+
+  const rail = api.createOutlineRail(makeHost(dom), api.createLifetime(), seedStore(api), {});
+  rail.start();
+
+  const railEl = env.document.body.querySelector('[data-dsh-anno-outline]');
+  assert.equal(railEl.style.getPropertyValue('--dsh-conversation-viewport-height'), '740px');
+  assert.equal(railEl.style.getPropertyValue('--dsh-composer-height'), '180px');
+
+  // Zero composer height is valid (>= 0) and updates when composer shrinks.
+  dom.composer.rect = {left: 400, top: 880, right: 1040, bottom: 880, width: 640, height: 0};
+  rail.refresh();
+  assert.equal(railEl.style.getPropertyValue('--dsh-composer-height'), '0px');
+  rail.dispose();
+
+  // Partial seat stub with only getBoundingClientRect().height rounds fractional px.
+  const rectEnv = makeEnv();
+  const rectApi = loadApi(rectEnv);
+  const rectDom = buildDom(rectEnv.document);
+  rectDom.scroller.clientHeight = 680.4;
+  const rectHost = makeHost(rectDom);
+  rectHost.composerSeat = () => ({
+    getBoundingClientRect: () => ({left: 400, top: 640, right: 1040, bottom: 788.6, width: 640, height: 148.6})
+  });
+  const rectRail = rectApi.createOutlineRail(rectHost, rectApi.createLifetime(), seedStore(rectApi), {});
+  rectRail.start();
+  const rectRailEl = rectEnv.document.body.querySelector('[data-dsh-anno-outline]');
+  assert.equal(rectRailEl.style.getPropertyValue('--dsh-conversation-viewport-height'), '680px');
+  assert.equal(rectRailEl.style.getPropertyValue('--dsh-composer-height'), '149px');
+  rectRail.dispose();
+
+  // Non-positive scroller.clientHeight and null composerSeat do not write invalid values.
+  const emptyEnv = makeEnv();
+  const emptyApi = loadApi(emptyEnv);
+  const emptyDom = buildDom(emptyEnv.document);
+  emptyDom.scroller.clientHeight = 0;
+  const emptyHost = makeHost(emptyDom);
+  emptyHost.composerSeat = () => null;
+  const emptyRail = emptyApi.createOutlineRail(emptyHost, emptyApi.createLifetime(), seedStore(emptyApi), {});
+  emptyRail.start();
+  const emptyRailEl = emptyEnv.document.body.querySelector('[data-dsh-anno-outline]');
+  assert.equal(emptyRailEl.style.getPropertyValue('--dsh-conversation-viewport-height'), '');
+  assert.equal(emptyRailEl.style.getPropertyValue('--dsh-composer-height'), '');
+  emptyRail.dispose();
 });

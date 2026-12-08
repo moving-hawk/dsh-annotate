@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""v0.16.7 plugin black-box actions in a synthetic host; no real DSH sessions.
+"""Plugin black-box actions in a synthetic host; no real DSH sessions.
 
 The interaction contract plus reader, anchored-toast and union-tip geometry: creating a
 question is silent, sidebar right-click previews the source instead of opening a
-context menu, a hand-typed `!Nn-m!` note index is copied into the current question
+context menu, a hand-typed `!Nn-m!` note index is copied into the note's source
 turn (note body as the comment), history is ascending, double-clicking a source
 underline deletes notes/unsent questions but never a sent one, and a sent
 question's hover shows only its comment.
@@ -21,7 +21,7 @@ import time
 mode = 'native' if '--native' in sys.argv else 'fallback'
 observations = []
 
-# v0.16.7 reply-tag self-heal: restore a rendered tag as two adjacent text
+# Reply-tag self-heal: restore a rendered tag as two adjacent text
 # nodes, or as one solid literal token, exactly like a host re-commit would.
 # Both wipes measure the post-wipe state in the SAME execute_script that drops
 # the tag: a second round-trip could race the 900ms self-heal tick.
@@ -412,14 +412,14 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         assert shortcut['fixture']['shortcut']['opens'] == 1, shortcut['fixture']['shortcut']
         assert shortcut['fixture']['shortcut']['kind'] == 'dsh-annotate-history'
         assert shortcut['fixture']['shortcut']['target']
-        # v0.17.1: the history shortcut is a same-key toggle with a renamed label.
+        # The history shortcut is a same-key toggle with a renamed label.
         assert shortcut['fixture']['shortcut']['label'] == '开关批注历史', \
             shortcut['fixture']['shortcut']['label']
         assert shortcut['fixture']['shortcut']['aliases'] == \
             ['annotations', 'toggle annotations', '批注'], \
             shortcut['fixture']['shortcut']['aliases']
 
-        # --- 00c. v0.17.1 toggle: "annotation page on screen" closes it. ---
+        # --- 00c. Toggle: "annotation page on screen" closes it. ---
         toggle_cases = []
         toggle_path = ROOT / 'evidence' / 'hotkey-toggle.json'
 
@@ -533,7 +533,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         wait.until(lambda d: len(items()) == 1)
         first = items()[0]
         quiet = observe('01-question-no-toast')
-        assert first['id'] == '2-1' and first['type'] == 'question', first
+        assert first['id'] == '1-1' and first['type'] == 'question' and first['turn'] == 1, first
         assert first['sentAt'] is None and first['note'] == '', first
         assert quiet['state']['draft'] == '', quiet['state']['draft']
         assert quiet['state']['occurrences'] == [], quiet['state']['occurrences']
@@ -556,7 +556,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         current = observe('04-current-order')
         assert [g['key'] for g in current['groups']] == ['current:n:1', 'current:q'], \
             current['groups']
-        assert [r['id'] for r in current['rows']] == ['N1-1', 'N1-2', '2-1'], current['rows']
+        assert [r['id'] for r in current['rows']] == ['N1-1', 'N1-2', '1-1'], current['rows']
         assert current['rows'][0]['type'] == 'note' and current['rows'][-1]['state'] == 'pending'
         note_head = [b for b in driver.find_elements(By.CSS_SELECTOR, '.dshAnnoSbGroupHead')
                      if b.get_attribute('data-dsh-anno-group') == 'current:n:1'][0]
@@ -619,7 +619,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
             By.CSS_SELECTOR, '[data-composer-chip="annotate"]')) == 1)
         copied = observe('11-note-index-copy')
         copy = pending()[-1]
-        assert copy['type'] == 'question' and copy['turn'] == 2, copy
+        assert copy['type'] == 'question' and copy['turn'] == 1, copy
         assert copy['note'] == '' and copy['previousTags'] == [], copy
         assert copied['state']['draft'] == '!' + copy['id'] + '! NOTE_ONE', \
             copied['state']['draft']
@@ -639,11 +639,11 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         assert item('N1-1')['note'] == 'NOTE_ONE', item('N1-1')
         assert item(copy['id'])['note'] == 'NOTE_ONE', item(copy['id'])
 
-        # The pending question from A moved to the new question turn after send.
-        wait.until(lambda d: any(i['type'] == 'question' and not i['sentAt'] and
-                                 i['turn'] == 3 for i in items()))
+        # The pending question from A stays on its source turn after send.
         q3a = pending()[0]
-        q3b = create_question(6, 10, '13-turn3-second')
+        assert q3a['id'] == '1-1' and q3a['turn'] == 1, q3a
+        q3b = create_question(6, 10, '13-turn1-second')
+        assert q3b['turn'] == 1, q3b
 
         set_draft('!' + q3a['id'] + '! C_A\n!' + q3b['id'] + '! C_B')
         wait.until(lambda d: len(occurrences()) == 2)
@@ -669,19 +669,20 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         ordered = observe('16-questions-ascending')
         qgroups = [g for g in ordered['groups'] if g['key'].startswith('questions:')]
         turns = [int(g['key'].split('questions:')[1]) for g in qgroups]
-        assert turns == sorted(turns) and len(turns) >= 3, (turns, qgroups)
-        group3 = driver.find_elements(
-            By.CSS_SELECTOR, '[data-dsh-anno-group^="questions:3"]')
-        group3[0].click()
+        assert turns == [1], (turns, qgroups)
+        assert '第 1 轮回复' in qgroups[0]['text'], qgroups
+        group1 = driver.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-group="questions:1"]')
+        group1[0].click()
         wait.until(lambda d: len(d.find_elements(
             By.CSS_SELECTOR, '[data-dsh-anno-row="' + q3a['id'] + '"]')) == 0)
-        group3 = driver.find_elements(
-            By.CSS_SELECTOR, '[data-dsh-anno-group^="questions:3"]')
-        group3[0].click()
+        group1 = driver.find_elements(
+            By.CSS_SELECTOR, '[data-dsh-anno-group="questions:1"]')
+        group1[0].click()
         wait.until(lambda d: len(d.find_elements(
             By.CSS_SELECTOR, '[data-dsh-anno-row="' + q3b['id'] + '"]')) == 1)
-        turn3_rows = [r['id'] for r in ordered['rows'] if r['id'] in (q3a['id'], q3b['id'])]
-        assert turn3_rows == [q3a['id'], q3b['id']], turn3_rows
+        turn1_rows = [r['id'] for r in ordered['rows'] if r['id'] in (q3a['id'], q3b['id'])]
+        assert turn1_rows == [q3a['id'], q3b['id']], turn1_rows
 
         # Add a second assistant source turn so the notes tab has two groups.
         driver.find_element(By.ID, 'synthetic-reply').click()
@@ -744,7 +745,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         assert item(solo['id']) is not None, kept
         assert any('不能双击删除' in text for text in kept['toasts']), kept['toasts']
 
-        # --- G. Old-number requote still creates one current-turn copy. ---
+        # --- G. Old-number requote creates one new copy under the same source turn. ---
         set_draft('!' + q4b['id'] + '! OLD_REF_COMMENT')
         wait.until(lambda d: len(occurrences()) == 1)
         driver.find_element(By.ID, 'send').click()
@@ -753,6 +754,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
                                  for i in items()))
         requote = observe('25-old-id-requote')
         requote_copy = next(i for i in items() if i.get('previousTags') == [q4b['id']])
+        assert requote_copy['turn'] == 1, requote_copy
         assert requote_copy['anchor'] == item(q4b['id'])['anchor'], requote_copy
         assert requote_copy['note'] == 'OLD_REF_COMMENT', requote_copy
         old_message = requote['fixture']['sent'][4]
@@ -937,7 +939,7 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         assert not geom2['intersectsComposer'] and geom2['inViewport'], geom2
         move_away()
 
-        # --- M. v0.16.7 reply-tag self-heal (lost in an assistant row). ---
+        # --- M. Reply-tag self-heal (lost in an assistant row). ---
         reply_id = solo['id']
         driver.execute_script(
             'const row=document.querySelector("#reply-2");'

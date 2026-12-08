@@ -74,6 +74,11 @@ function createChipDock(host, lifetime, removeOccurrence) {
       return pairs;
     }
     if (pairs.length === chips.length) return pairs;
+    // Equal counts but unpaired chips means the two projections disagree.
+    // Positional pairing is only safe for chips that carry no resolvable id at
+    // all (fixture/compat hosts); a mismatched id means a transient React/Lexical
+    // commit, so wait for the next frame instead of deleting the wrong chip.
+    if (!chips.every(function(chip) { return !chipTextId(chip); })) return [];
     pairs = [];
     for (i = 0; i < chips.length; i++)
       pairs.push({chip: chips[i], occurrence: occurrences[i], index: i});

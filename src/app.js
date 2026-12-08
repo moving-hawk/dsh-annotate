@@ -55,6 +55,25 @@ function flashTargetOf(element) {
   return element;
 }
 
+// The row a Reader Ctrl+C selection should be resolved against. A same-source
+// drag wins; otherwise the drag boundaries may sit on the reader body padding
+// or span several source blocks of the same turn, so the shared reader body
+// becomes the row instead of dropping the copy.
+function readerCopyRow(startElement, endElement) {
+  var sourceOf = function(element) {
+    return element && typeof element.closest === 'function' ?
+        element.closest('[data-dsh-anno-reader-source]') : null;
+  };
+  var bodyOf = function(element) {
+    return element && typeof element.closest === 'function' ?
+        element.closest('.dshAnnoReaderBody') : null;
+  };
+  var startSource = sourceOf(startElement);
+  if (startSource && startSource === sourceOf(endElement)) return startSource;
+  var body = bodyOf(startElement);
+  return body && body === bodyOf(endElement) ? body : null;
+}
+
 // Which formula trigger sits under this event target: a body/message reference
 // capsule, a source badge, or the composer's annotation chip.
 function formulaInteractionTarget(target) {
@@ -77,6 +96,51 @@ function formulaInteractionTarget(target) {
   return null;
 }
 
+// A mounted target inside a folded disclosure (zero height / no client rects)
+// cannot be scrolled to. The owning disclosure must be opened first: the
+// Turn process header for a reply row hidden by "final answer only", or the
+// process-group header for a collapsed `[data-step-process-body]`.
+function isCollapsedBox(element) {
+  if (!element) return false;
+  if (element.offsetHeight === 0) return true;
+  return typeof element.getClientRects === 'function' && element.getClientRects().length === 0;
+}
+
+function collapsedDisclosureOf(host, element) {
+  if (!element || typeof element.closest !== 'function') return null;
+  var hiddenRow = element.closest('[data-turn-process-hidden]');
+  if (hiddenRow && host && typeof host.query === 'function') {
+    var hiddenTurn = hiddenRow.getAttribute('data-chat-turn') || '';
+    if (hiddenTurn) {
+      var turnControl = host.query('button[data-turn-process="' + hiddenTurn + '"]');
+      if (turnControl && turnControl.getAttribute('aria-expanded') === 'false') return turnControl;
+    }
+  }
+  var group = element.closest('[data-step-process]');
+  var body = group ? group.querySelector('[data-step-process-body]') : null;
+  if (group && body && isCollapsedBox(body)) {
+    return group.querySelector('button[aria-expanded="false"]') || group.querySelector('button');
+  }
+  if (hiddenRow && host && typeof host.query === 'function') {
+    var fallbackTurn = hiddenRow.getAttribute('data-chat-turn') || '';
+    if (fallbackTurn) return host.query('button[data-turn-process="' + fallbackTurn + '"]');
+  }
+  return null;
+}
+
+// Returns true when the target has a box (or has no owning disclosure), false
+// when a disclosure was just clicked or is still animating open.
+function revealCollapsedTarget(host, element) {
+  if (!element) return false;
+  if (!isCollapsedBox(element)) return true;
+  var disclosure = collapsedDisclosureOf(host, element);
+  if (!disclosure) return true;
+  if (disclosure.getAttribute('aria-expanded') !== 'false') return false;
+  if (typeof disclosure.click !== 'function') return true;
+  disclosure.click();
+  return false;
+}
+
 // A formula jump is two-stage: a live `.katex-display` target lands at once;
 // otherwise the projection's `seq` pages the missing turn in and the retry
 // decorates the newly mounted row before flashing it.
@@ -85,38 +149,6 @@ function createFormulaJump(host, lifetime, actions) {
   function targetElement(id) {
     var element = host.query('[data-dsh-anno-formula-id="' + id + '"]');
     return element && element.isConnected !== false ? element : null;
-  }
-  // A formula that is still mounted but folded (zero height / no client rects)
-  // cannot be scrolled to. The owning disclosure must be opened first: the
-  // process-group header for a collapsed `[data-step-process-body]`, or the
-  // Turn process header for a reply row hidden by "final answer only".
-  function collapsedBox(element) {
-    if (!element) return false;
-    if (element.offsetHeight === 0) return true;
-    return typeof element.getClientRects === 'function' && element.getClientRects().length === 0;
-  }
-  function disclosureOf(element) {
-    if (!element || typeof element.closest !== 'function') return null;
-    var group = element.closest('[data-step-process]');
-    var body = group ? group.querySelector('[data-step-process-body]') : null;
-    if (group && body && collapsedBox(body)) return group.querySelector('button');
-    var hiddenRow = element.closest('[data-turn-process-hidden]');
-    if (hiddenRow && typeof host.query === 'function') {
-      var turn = hiddenRow.getAttribute('data-chat-turn') || '';
-      if (turn) return host.query('button[data-turn-process="' + turn + '"]');
-    }
-    return null;
-  }
-  // Returns true when the target has a box, false when a disclosure was just
-  // clicked or is still animating open (the caller retries).
-  function revealTarget(element) {
-    if (!element) return false;
-    var disclosure = disclosureOf(element);
-    if (!disclosure || !collapsedBox(element)) return true;
-    if (disclosure.getAttribute('aria-expanded') !== 'false') return false;
-    if (typeof disclosure.click !== 'function') return true;
-    disclosure.click();
-    return false;
   }
   function land(id) {
     var element = targetElement(id);
@@ -129,7 +161,7 @@ function createFormulaJump(host, lifetime, actions) {
     if (epoch !== jumpEpoch) return false;
     var mounted = targetElement(id);
     if (mounted) {
-      if (revealTarget(mounted)) return land(id);
+      if (revealCollapsedTarget(host, mounted)) return land(id);
       if (round < 8) {
         lifetime.later(function() { attempt(id, round + 1, epoch); }, 300, 'formulaJump');
         return false;
@@ -171,30 +203,297 @@ function createFormulaJump(host, lifetime, actions) {
       lifetime.cancel('formulaJump');
       return attempt(id, 0, jumpEpoch);
     },
+    cancel: function() {
+      jumpEpoch += 1;
+      lifetime.cancel('formulaJump');
+    },
     land: land
+  };
+}
+
+// Annotation jump controller: epoch-guarded retries under the named 'annoJump'
+// job key, disclosure reveal before scrolling, forced row re-decoration when a
+// multi-annotation row lost one mark, `host.loadThrough(seq)` paging for
+// unloaded turns, and a visible-row fallback if the exact mark cannot re-anchor.
+function createAnnotationJump(host, lifetime, store, actions) {
+  var jumpEpoch = 0;
+  var loadThroughRequested = false;
+  var loadThroughUnavailable = false;
+  var ANNO_JUMP_KEY = 'annoJump';
+
+  function findMessageRow(messageKey) {
+    if (!messageKey) return null;
+    var rows = host.queryAll('[data-chat-node-key]');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute('data-chat-node-key') === messageKey) return rows[i];
+    }
+    return null;
+  }
+
+  function findTurnSeq(turn) {
+    var targetTurn = Number(turn);
+    if (!(targetTurn > 0)) return null;
+    if (!host || typeof host.turnOutline !== 'function') return null;
+    var entries;
+    try {
+      entries = host.turnOutline();
+    } catch (_) {
+      entries = null;
+    }
+    if (!Array.isArray(entries)) return null;
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i];
+      if (!entry || typeof entry !== 'object') continue;
+      if (Number(entry.turn) === targetTurn &&
+          typeof entry.seq === 'number' && Number.isSafeInteger(entry.seq) && entry.seq >= 0) {
+        return entry.seq;
+      }
+    }
+    return null;
+  }
+
+  function findLoadEarlier() {
+    var buttons = host.queryAll('button');
+    for (var i = 0; i < buttons.length; i++) {
+      var text = (buttons[i].innerText || '').trim();
+      if (/加载更早|加载历史|Load earlier|Load history/i.test(text)) return buttons[i];
+    }
+    return null;
+  }
+
+  function findFallbackRow(item) {
+    var anchor = item && item.anchor || {};
+    if (anchor.messageKey) {
+      var exactRow = findMessageRow(anchor.messageKey);
+      if (exactRow && exactRow.isConnected !== false && !isCollapsedBox(exactRow))
+        return exactRow;
+    }
+    var turn = anchor.sourceTurn;
+    if (turn) {
+      var turnStr = String(turn);
+      var candidates = typeof host.assistantRows === 'function' ?
+          host.assistantRows() :
+          host.queryAll('[data-chat-turn="' + turnStr + '"]');
+      for (var i = 0; i < candidates.length; i++) {
+        var candidate = candidates[i];
+        if (!candidate || candidate.isConnected === false) continue;
+        if (candidate.getAttribute('data-chat-turn') !== turnStr) continue;
+        var kind = candidate.getAttribute('data-chat-flow-kind');
+        if (kind && kind !== 'assistant' && kind !== 'assistant-step') continue;
+        if (!isCollapsedBox(candidate)) return candidate;
+      }
+    }
+    return null;
+  }
+
+  function landMarks(id) {
+    var raw = host.queryAll('[data-dsh-anno-tags~="' + id + '"]');
+    var elements = [];
+    var i;
+    for (i = 0; i < raw.length; i++) {
+      if (raw[i] && raw[i].isConnected !== false) elements.push(raw[i]);
+    }
+    if (!elements.length) return 'none';
+    var visible = null;
+    for (i = 0; i < elements.length; i++) {
+      if (!isCollapsedBox(elements[i])) {
+        visible = elements[i];
+        break;
+      }
+    }
+    if (!visible) {
+      if (!revealCollapsedTarget(host, elements[0])) return 'collapsed';
+      visible = elements[0];
+    }
+    elements.forEach(actions.flash);
+    visible.scrollIntoView({block: 'center', behavior: 'smooth'});
+    return 'landed';
+  }
+
+  function expandTurnDisclosures(turn) {
+    if (!turn) return false;
+    var turnStr = String(turn);
+    if (typeof host.query === 'function') {
+      var turnControl = host.query('button[data-turn-process="' + turnStr + '"]');
+      if (turnControl && turnControl.getAttribute('aria-expanded') === 'false' &&
+          typeof turnControl.click === 'function') {
+        turnControl.click();
+        return true;
+      }
+    }
+    var groups = host.queryAll('[data-chat-turn="' + turnStr + '"] [data-step-process]');
+    for (var g = 0; g < groups.length; g++) {
+      var body = groups[g].querySelector('[data-step-process-body]');
+      if (body && isCollapsedBox(body)) {
+        var header = groups[g].querySelector('button[aria-expanded="false"]') ||
+            groups[g].querySelector('button');
+        if (header && header.getAttribute('aria-expanded') !== 'true' &&
+            typeof header.click === 'function') {
+          header.click();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function tryLoadMessage(item) {
+    var anchor = item && item.anchor || {};
+    var turn = anchor.sourceTurn;
+    if (anchor.messageKey) {
+      var row = findMessageRow(anchor.messageKey);
+      if (row) {
+        var revealed = revealCollapsedTarget(host, row);
+        if (actions.forceDecorateRow) actions.forceDecorateRow(row);
+        else actions.decorateAll();
+        return revealed ? 'redrawn' : true;
+      }
+    }
+    if (turn && expandTurnDisclosures(turn)) return true;
+    if (turn && !loadThroughUnavailable && typeof host.loadThrough === 'function') {
+      var seq = findTurnSeq(turn);
+      if (seq != null) {
+        if (!loadThroughRequested) {
+          loadThroughRequested = true;
+          return host.loadThrough(seq);
+        }
+        if (typeof host.consumeOlder === 'function') {
+          try { host.consumeOlder(); } catch (_) {}
+        }
+        if (actions.forceDecorateAll) actions.forceDecorateAll();
+        else actions.decorateAll();
+        return true;
+      }
+    }
+    var earlier = findLoadEarlier();
+    if (earlier) {
+      earlier.click();
+      return true;
+    }
+    var scroller = typeof host.scrollContainer === 'function' ? host.scrollContainer() : null;
+    if (scroller && scroller.scrollTop > 0) {
+      scroller.scrollTop = 0;
+      return true;
+    }
+    return false;
+  }
+
+  function attempt(id, round, epoch) {
+    if (epoch !== jumpEpoch) return false;
+    var item = store.get(id);
+    if (!item) return false;
+    if (actions.selectCluster) actions.selectCluster(id);
+    var status = landMarks(id);
+    if (status === 'landed') return true;
+    if (status === 'collapsed') {
+      if (round < 8) {
+        lifetime.later(function() { attempt(id, round + 1, epoch); }, 300, ANNO_JUMP_KEY);
+        return false;
+      }
+    }
+    if (round >= 8) {
+      var fallback = findFallbackRow(item);
+      if (fallback) {
+        actions.scrollToElement(fallback);
+        return true;
+      }
+      if (status === 'collapsed') {
+        actions.toast('目标批注所在步骤未能展开，请检查折叠状态');
+        return false;
+      }
+      actions.toast('目标消息尚未加载，请先向上滚动到' + locationText(item.anchor));
+      return false;
+    }
+    /** @type {any} */
+    var acted;
+    try {
+      acted = tryLoadMessage(item);
+    } catch (_) {
+      acted = false;
+    }
+    if (acted === 'redrawn') {
+      var afterRedraw = landMarks(id);
+      if (afterRedraw === 'landed') return true;
+      if (afterRedraw === 'collapsed') {
+        lifetime.later(function() { attempt(id, round + 1, epoch); }, 300, ANNO_JUMP_KEY);
+        return false;
+      }
+    }
+    var waiting = acted && typeof acted.then === 'function' ? acted : null;
+    if (waiting) {
+      waiting.then(function(loaded) {
+        if (epoch !== jumpEpoch) return;
+        if (loaded === false) {
+          loadThroughUnavailable = true;
+          loadThroughRequested = false;
+        }
+        if (host && typeof host.consumeOlder === 'function') {
+          try { host.consumeOlder(); } catch (_) {}
+        }
+        lifetime.cancel(ANNO_JUMP_KEY);
+        if (actions.forceDecorateAll) actions.forceDecorateAll();
+        else actions.decorateAll();
+        attempt(id, round + 1, epoch);
+      }, function() {});
+    }
+    lifetime.later(function() {
+      attempt(id, round + 1, epoch);
+    }, waiting ? 380 : (acted ? 650 : 300), ANNO_JUMP_KEY);
+    return false;
+  }
+
+  return {
+    jump: function(id) {
+      jumpEpoch += 1;
+      loadThroughRequested = false;
+      loadThroughUnavailable = false;
+      lifetime.cancel(ANNO_JUMP_KEY);
+      return attempt(id, 0, jumpEpoch);
+    },
+    cancel: function() {
+      jumpEpoch += 1;
+      loadThroughRequested = false;
+      loadThroughUnavailable = false;
+      lifetime.cancel(ANNO_JUMP_KEY);
+    },
+    tryLoadMessage: tryLoadMessage
   };
 }
 
 // Composition root: selection surface and transcript decoration/navigation.
 function createApp(ctx) {
   var state = {sessionId: null, disposed: false, bar: null, barPayload: null, contextMenuIntent: null,
-    decorateEpoch: 0, picksVersion: 0, formulaMap: new Map(), formulaRows: new Map()};
+    decorateEpoch: 0, picksVersion: 0, transcriptDirty: true, formulaMap: new Map(), formulaRows: new Map()};
   var store = createStore();
   var reader = createAnnotationReader({ctx: ctx, React: React, require: require});
   var interactionRegistered = false;
 
   var lifetime = createLifetime();
+  lifetime.add(store.subscribe(function() { state.transcriptDirty = true; }));
   var host = createAnnotationHost(ctx, state, lifetime);
   var overlays = createAnnotationOverlays(host, lifetime, store, {
     addAnnotation: addAnnotation, hideBar: hideBar, decorateAll: decorateAll, deleteAnno: deleteAnno,
     // The 350ms hover preview resolves its TeX/lead through this lookup; without
     // it every formula preview is silently inert in the real composition.
     getFormula: getFormula,
-    onPickChanged: function() { state.picksVersion += 1; decorateAll(); }
+    onPickChanged: function() { state.picksVersion += 1; state.transcriptDirty = true; decorateAll(); },
+    onOutlineTipLeave: function(event) {
+      if (outline && typeof outline.scheduleCloseHover === 'function')
+        outline.scheduleCloseHover(event);
+    }
   });
   var formulaJump = createFormulaJump(host, lifetime, {
     getFormula: getFormula, decorateAll: function() { decorateAll(); }, flash: flashElement,
     toast: overlays.toast, load: loadFormulaTarget
+  });
+  var annoJump = createAnnotationJump(host, lifetime, store, {
+    selectCluster: selectClusterForJump,
+    forceDecorateRow: forceDecorateRow,
+    forceDecorateAll: forceDecorateAll,
+    decorateAll: function() { decorateAll(); },
+    flash: flashElement,
+    scrollToElement: scrollToElement,
+    toast: overlays.toast
   });
   // The dock renders only the body-level chip × overlay: composer formula chips
   // stay native `Fn-m` text and their preview lives in the ! completion popup.
@@ -202,7 +501,6 @@ function createApp(ctx) {
   var composer = createComposer(host, lifetime, store, {
     getFormula: getFormula,
     detectSent: function() { flow.detectSent(); },
-    rememberInflightRef: function(id) { flow.rememberInflightRef(id); },
     jumpTo: jumpTo, toast: overlays.toast, anchorRectOf: overlays.anchorRectOf,
     stripTitles: dock.stripTitles, scheduleChipDock: dock.schedule,
     onDeleted: function() { overlays.hideTip(); overlays.hideChooser(); decorateAll(); dock.schedule(40); }
@@ -224,7 +522,7 @@ function createApp(ctx) {
     resetSessionUI: resetSessionUI, decorateAll: decorateAll, decorateUserRows: decorateUserRows,
     maintainAssistantRows: maintainAssistantRows, scheduleDecorate: scheduleDecorate,
     positionToast: overlays.positionToast, scheduleChipDock: dock.schedule,
-    scheduleChipScan: composer.schedule, refreshPicker: picker.refresh, movePendingTo: composer.movePendingTo,
+    scheduleChipScan: composer.schedule, refreshPicker: picker.refresh,
     syncOutline: function() { outline.sync(); },
     onBackfill: function() { overlays.hideTip(); decorateUserRows(); dock.schedule(40); }
   });
@@ -251,18 +549,35 @@ function createApp(ctx) {
     if (formulaFeedSid !== state.sessionId) releaseFormulaFeed();
     formulaFeedSid = state.sessionId;
     if (!state.sessionId) return;
-    formulaFeedRelease = host.subscribeFormulaOutline(function() { scheduleDecorate(); }) || null;
+    formulaFeedRelease = host.subscribeFormulaOutline(function() {
+      state.transcriptDirty = true;
+      scheduleDecorate();
+    }) || null;
+  }
+  function readFormulaProjection() {
+    try {
+      var list = host.formulaOutline();
+      if (Array.isArray(list)) return list;
+    } catch (_) {
+    }
+    return null;
+  }
+  function formulaProjectionSig(list) {
+    if (!Array.isArray(list)) return 'null';
+    var out = String(list.length);
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i];
+      if (!entry) continue;
+      out += '|' + (entry.id || '') + ':' + (entry.seq == null ? '' : entry.seq);
+    }
+    return out;
   }
   // The projection covers every turn (including unloaded pages); the DOM adds
   // the live element, message key and the TeX actually rendered right now.
-  function refreshFormulas() {
-    var projected = null;
-    try {
-      var list = host.formulaOutline();
-      if (Array.isArray(list)) projected = list;
-    } catch (_) {
-    }
-    var built = buildFormulaMap(projected, collectDomFormulas(host.assistantRows()));
+  function refreshFormulas(rows, projected) {
+    var list = projected !== undefined ? projected : readFormulaProjection();
+    var targetRows = rows !== undefined ? rows : host.assistantRows();
+    var built = buildFormulaMap(list, collectDomFormulas(targetRows));
     state.formulaMap = built.map;
     state.formulaRows = built.rows;
   }
@@ -270,13 +585,69 @@ function createApp(ctx) {
     if (!entry) return false;
     if (Number.isSafeInteger(entry.seq) && entry.seq >= 0) return host.loadThrough(entry.seq);
     try {
-      return tryLoadMessage({anchor: {sourceTurn: entry.turn, messageKey: entry.messageKey || ''}});
+      return annoJump.tryLoadMessage({anchor: {sourceTurn: entry.turn, messageKey: entry.messageKey || ''}});
     } catch (_) {
       return false;
     }
   }
 
+  // Keep unified overlay underlines aligned when rows reflow (sidebar toggle,
+  // window resize, font load). Only rows carrying `.dshAnnoHasUnifiedLayer` are
+  // observed; the observer is disconnected on session reset and dispose.
+  var unifiedResizeObserver = null;
+  var unifiedObservedRows = new Set();
+  function disconnectUnifiedObserver() {
+    if (unifiedResizeObserver) {
+      try { unifiedResizeObserver.disconnect(); } catch (_) {}
+      unifiedResizeObserver = null;
+    }
+    unifiedObservedRows.clear();
+  }
+  function syncUnifiedObserver() {
+    if (state.disposed || typeof ResizeObserver !== 'function') return;
+    var activeRows = host.queryAll('.dshAnnoHasUnifiedLayer');
+    if (!activeRows.length) {
+      disconnectUnifiedObserver();
+      return;
+    }
+    if (!unifiedResizeObserver) {
+      unifiedResizeObserver = new ResizeObserver(function(entries) {
+        if (state.disposed) return;
+        for (var i = 0; i < entries.length; i++) {
+          var target = entries[i] && entries[i].target;
+          if (target && target.isConnected !== false &&
+              target.classList && target.classList.contains('dshAnnoHasUnifiedLayer')) {
+            syncUnifiedUnderlines(target);
+          }
+        }
+      });
+    }
+    var nextSet = new Set(activeRows);
+    unifiedObservedRows.forEach(function(row) {
+      if (!nextSet.has(row)) {
+        try { unifiedResizeObserver.unobserve(row); } catch (_) {}
+        unifiedObservedRows.delete(row);
+      }
+    });
+    activeRows.forEach(function(row) {
+      if (!unifiedObservedRows.has(row)) {
+        try {
+          unifiedResizeObserver.observe(row);
+          unifiedObservedRows.add(row);
+        } catch (_) {}
+      }
+    });
+  }
+  function refreshUnifiedUnderlines() {
+    if (state.disposed) return;
+    host.queryAll('.dshAnnoHasUnifiedLayer').forEach(function(row) {
+      syncUnifiedUnderlines(row);
+    });
+    syncUnifiedObserver();
+  }
+
   function resetSessionUI() {
+    disconnectUnifiedObserver();
     releaseFormulaFeed();
     state.formulaMap = new Map();
     state.formulaRows = new Map();
@@ -286,6 +657,8 @@ function createApp(ctx) {
       staging.refresh();
     }
     state.contextMenuIntent = null;
+    formulaJump.cancel();
+    annoJump.cancel();
     hideBar();
     overlays.reset();
     dock.reset();
@@ -293,6 +666,10 @@ function createApp(ctx) {
     hideReader();
     teardownAllUserRich();
     rowStreaming.clear();
+    rowStableCheck = new WeakMap();
+    lastDecorateGuard = null;
+    pendingDecorateForce = false;
+    state.transcriptDirty = true;
     clearClusters();
     state.decorateEpoch += 1;
   }
@@ -402,7 +779,13 @@ function createApp(ctx) {
   var DIGEST_ATTR = 'data-dsh-anno-digest';
   // Latest streaming state per assistant row key, for the settle transition.
   var rowStreaming = new Map();
+  var rowStableCheck = new WeakMap();
+  var lastDecorateGuard = null;
+  var pendingDecorateForce = false;
   var TICK_ROW_MAINTENANCE = 3;
+  var skipSelector = typeof DECORATE_SKIP_SELECTOR !== 'undefined' ?
+      DECORATE_SKIP_SELECTOR : 'pre,.katex,math,svg,.' + OWN_CLASS;
+  var tokenShortcut = TOKEN_SHORTCUT_RE;
 
   // Re-decorating an already decorated row replaces the marks, which drops
   // the element under the pointer and makes the hover tooltip flicker. The
@@ -420,22 +803,40 @@ function createApp(ctx) {
   function dropRowStamp(row) {
     row.removeAttribute(STAMP_ATTR);
     row.removeAttribute(DIGEST_ATTR);
-  }
-
-  function markTextNode(node) {
-    return node && node.nodeValue &&
-        !(node.parentElement && node.parentElement.closest('pre,.katex,math,svg,.' + OWN_CLASS));
+    rowStableCheck.delete(row);
   }
 
   // Does the row still show a literal `!n-m!` token that belongs to a known
   // question, while no reply-tag span carries it? Such a row must be decorated
   // even when its stamp happens to match (the host re-rendered our span away).
-  function hasUntaggedReply(row) {
-    var text = row.textContent || '';
-    if (text.indexOf('!') < 0) return false;
-    var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
+  function hasUntaggedReply(row, precomputedText) {
+    if (!row) return false;
+    if (row.nodeType === 1 && typeof row.closest === 'function' && row.closest(skipSelector))
+      return false;
+    var text = precomputedText !== undefined ? String(precomputedText || '') : (row.textContent || '');
+    if (!tokenShortcut.test(text)) return false;
+    var showMask = (NodeFilter.SHOW_ELEMENT || 1) | (NodeFilter.SHOW_TEXT || 4);
+    var filterSkip = NodeFilter.FILTER_SKIP || 3;
+    var sawElement = false;
+    var walker = document.createTreeWalker(row, showMask, {
       acceptNode: function(node) {
-        return markTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        if (node.nodeType === 1) {
+          sawElement = true;
+          var el = /** @type {Element} */ (node);
+          return typeof el.matches === 'function' && el.matches(skipSelector) ?
+              NodeFilter.FILTER_REJECT :
+              filterSkip;
+        }
+        if (node.nodeType === 3) {
+          if (!node.nodeValue) return filterSkip;
+          if (!sawElement && node.parentElement && node.parentElement !== row &&
+              typeof node.parentElement.closest === 'function' &&
+              node.parentElement.closest(skipSelector)) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+        return filterSkip;
       }
     });
     var pattern = /!(F?\d+)-(\d+)!/;
@@ -444,6 +845,7 @@ function createApp(ctx) {
     }
     var node;
     while ((node = walker.nextNode())) {
+      if (node.nodeType !== 3) continue;
       var probe = node.nodeValue;
       // The host may have split one token across adjacent text nodes.
       var sibling = node.nextSibling, guard = 0;
@@ -476,11 +878,40 @@ function createApp(ctx) {
     return row.querySelector('.dshAnnoMark') !== null;
   }
 
-  function decorateAll() {
+  function canSkipSafetyDecorate(rows, projected) {
+    if (state.transcriptDirty || !lastDecorateGuard) return false;
+    if (lastDecorateGuard.sessionId !== state.sessionId ||
+        lastDecorateGuard.epoch !== state.decorateEpoch ||
+        lastDecorateGuard.storeVersion !== store.version() ||
+        lastDecorateGuard.picksVersion !== state.picksVersion ||
+        lastDecorateGuard.formulaSig !== formulaProjectionSig(projected) ||
+        lastDecorateGuard.rowCount !== rows.length) {
+      return false;
+    }
+    if (rows.length > 0) {
+      var firstKey = rows[0].getAttribute('data-chat-node-key') || '';
+      var lastKey = rows[rows.length - 1].getAttribute('data-chat-node-key') || '';
+      if (firstKey !== lastDecorateGuard.firstKey || lastKey !== lastDecorateGuard.lastKey)
+        return false;
+    }
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      if (!row.getAttribute('data-chat-node-key')) continue;
+      if (isStreamingRow(row) || !row.getAttribute(STAMP_ATTR)) return false;
+    }
+    return true;
+  }
+
+  function decorateAll(options) {
     if (state.disposed) return;
-    refreshFormulas();
-    bindFormulaFeed();
     var rows = host.assistantRows();
+    var projected = readFormulaProjection();
+    if (options && options.safety === true && canSkipSafetyDecorate(rows, projected)) {
+      return;
+    }
+    refreshFormulas(rows, projected);
+    bindFormulaFeed();
+    var anyStreaming = false;
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       var key = row.getAttribute('data-chat-node-key');
@@ -489,10 +920,21 @@ function createApp(ctx) {
         return item.anchor && item.anchor.messageKey === key;
       });
       var rowFormulas = state.formulaRows.get(key) || [];
-      if (!isStreamingRow(row) &&
-          row.getAttribute(STAMP_ATTR) === rowStamp(row, items, undefined, rowFormulas) &&
-          decorationIntact(row, items, rowFormulas) && !hasUntaggedReply(row)) {
-        continue;
+      var streaming = isStreamingRow(row);
+      if (streaming) anyStreaming = true;
+      if (!streaming) {
+        var rowText = row.textContent || '';
+        var currentDigest = textDigest(rowText);
+        if (row.getAttribute(STAMP_ATTR) === rowStamp(row, items, currentDigest, rowFormulas) &&
+            decorationIntact(row, items, rowFormulas) && !hasUntaggedReply(row, rowText)) {
+          rowStableCheck.set(row, {
+            epoch: state.decorateEpoch,
+            storeVersion: store.version(),
+            digest: row.getAttribute(DIGEST_ATTR) || currentDigest,
+            key: key
+          });
+          continue;
+        }
       }
       try {
         if (!items.length) {
@@ -513,8 +955,35 @@ function createApp(ctx) {
       var digest = textDigest(row.textContent);
       row.setAttribute(STAMP_ATTR, rowStamp(row, items, digest, rowFormulas));
       row.setAttribute(DIGEST_ATTR, digest);
+      if (!streaming) {
+        rowStableCheck.set(row, {
+          epoch: state.decorateEpoch,
+          storeVersion: store.version(),
+          digest: digest,
+          key: key
+        });
+      } else {
+        rowStableCheck.delete(row);
+      }
+    }
+    if (!anyStreaming) {
+      state.transcriptDirty = false;
+      lastDecorateGuard = {
+        sessionId: state.sessionId,
+        epoch: state.decorateEpoch,
+        storeVersion: store.version(),
+        picksVersion: state.picksVersion,
+        formulaSig: formulaProjectionSig(projected),
+        rowCount: rows.length,
+        firstKey: rows.length ? (rows[0].getAttribute('data-chat-node-key') || '') : '',
+        lastKey: rows.length ? (rows[rows.length - 1].getAttribute('data-chat-node-key') || '') : ''
+      };
+    } else {
+      state.transcriptDirty = true;
+      lastDecorateGuard = null;
     }
     decorateUserRows();
+    syncUnifiedObserver();
     // A rebind lands here after `state.sessionId` changed (bindSession calls
     // resetSessionUI first, then decorateAll), so the rail re-binds the new
     // session's turnOutline feed exactly once per session generation.
@@ -596,7 +1065,18 @@ function createApp(ctx) {
     lifetime.frame('richDecorate', decorateRichRoots);
   }
 
-  function scheduleDecorate() { lifetime.later(decorateAll, 120, 'decorate'); }
+  function scheduleDecorate(options) {
+    var isSafety = !!(options && options.safety === true);
+    if (!isSafety) {
+      state.transcriptDirty = true;
+      pendingDecorateForce = true;
+    }
+    lifetime.later(function() {
+      var force = pendingDecorateForce;
+      pendingDecorateForce = false;
+      decorateAll(force ? undefined : {safety: true});
+    }, 120, 'decorate');
+  }
 
   // The host (react.memo AssistantMarkdown) re-commits its markdown subtree when
   // an answer settles and can drop our reply spans without leaving a mutation we
@@ -608,13 +1088,56 @@ function createApp(ctx) {
     var streaming = isStreamingRow(row);
     var wasStreaming = rowStreaming.get(key) === true;
     rowStreaming.set(key, streaming);
-    if (wasStreaming && !streaming) return true;
-    if (streaming || !row.getAttribute(STAMP_ATTR)) return false;
-    var text = row.textContent || '';
-    if (text.indexOf('!') < 0) return false;
+    if (wasStreaming && !streaming) {
+      rowStableCheck.delete(row);
+      state.transcriptDirty = true;
+      return true;
+    }
+    if (streaming) {
+      rowStableCheck.delete(row);
+      return false;
+    }
+    if (!row.getAttribute(STAMP_ATTR)) return false;
     var digest = row.getAttribute(DIGEST_ATTR);
-    if (digest !== textDigest(text)) return true;
-    return hasUntaggedReply(row);
+    if (!state.transcriptDirty && digest) {
+      var cached = rowStableCheck.get(row);
+      if (cached && cached.epoch === state.decorateEpoch &&
+          cached.storeVersion === store.version() &&
+          cached.digest === digest && cached.key === key) {
+        return false;
+      }
+    }
+    var text = row.textContent || '';
+    if (!tokenShortcut.test(text)) {
+      if (digest && !state.transcriptDirty) {
+        rowStableCheck.set(row, {
+          epoch: state.decorateEpoch,
+          storeVersion: store.version(),
+          digest: digest,
+          key: key
+        });
+      }
+      return false;
+    }
+    if (digest !== textDigest(text)) {
+      rowStableCheck.delete(row);
+      state.transcriptDirty = true;
+      return true;
+    }
+    if (hasUntaggedReply(row, text)) {
+      rowStableCheck.delete(row);
+      state.transcriptDirty = true;
+      return true;
+    }
+    if (digest && !state.transcriptDirty) {
+      rowStableCheck.set(row, {
+        epoch: state.decorateEpoch,
+        storeVersion: store.version(),
+        digest: digest,
+        key: key
+      });
+    }
+    return false;
   }
 
   function maintainAssistantRows() {
@@ -703,7 +1226,7 @@ function createApp(ctx) {
 
   function addAnnotation(anchor, note, previousTags, type) {
     type = type === 'note' ? 'note' : 'question';
-    var turn = type === 'note' ? anchor.sourceTurn : host.lastTurn() + 1;
+    var turn = (anchor && anchor.sourceTurn) || host.lastTurn() || 1;
     var tag = store.nextTag(turn, type);
     var item = {
       id: tag.id,
@@ -784,84 +1307,28 @@ function createApp(ctx) {
   }
 
   // ---------- jump ----------
-  function flash(id) {
-    var elements = host.queryAll('[data-dsh-anno-tags~="' + id + '"]');
-    if (!elements.length) return false;
-    elements.forEach(flashElement);
-    elements[0].scrollIntoView({block: 'center', behavior: 'smooth'});
-    return true;
-  }
-
-  function findLoadEarlier() {
-    var buttons = host.queryAll('button');
-    for (var i = 0; i < buttons.length; i++) {
-      var text = (buttons[i].innerText || '').trim();
-      if (/加载更早|加载历史|Load earlier|Load history/i.test(text)) return buttons[i];
-    }
-    return null;
-  }
-
-  function tryLoadMessage(item) {
-    var anchor = item.anchor || {};
-    var turn = anchor.sourceTurn;
-    if (turn) {
-      var groups = host.queryAll('[data-chat-turn="' + turn + '"] [data-step-process]');
-      for (var g = 0; g < groups.length; g++) {
-        var body = groups[g].querySelector('[data-step-process-body]');
-        if (body && body.offsetHeight === 0) {
-          var header = groups[g].querySelector('button');
-          if (header) {
-            header.click();
-            return true;
-          }
-        }
-      }
-    }
-    if (anchor.messageKey) {
-      var row = host.queryAll('[data-chat-node-key]').find(function(element) {
-        return element.getAttribute('data-chat-node-key') === anchor.messageKey;
-      });
-      if (row) {
-        decorateAll();
-        return true;
-      }
-    }
-    var earlier = findLoadEarlier();
-    if (earlier) {
-      earlier.click();
-      return true;
-    }
-    var scroller = host.scrollContainer();
-    if (scroller && scroller.scrollTop > 0) {
-      scroller.scrollTop = 0;
-      return true;
-    }
-    return false;
-  }
-
-  function attemptJump(id, attempt) {
-    var item = store.get(id);
-    if (!item) return;
+  function selectClusterForJump(id) {
     var key = clusterOfAnno.get(id);
     if (key && clusterPicks.get(key) !== id) {
       clusterPicks.set(key, id);
       state.picksVersion += 1;
+      state.transcriptDirty = true;
+      lastDecorateGuard = null;
       decorateAll();
     }
-    if (flash(id)) return;
-    if (attempt >= 8) {
-      overlays.toast('目标消息尚未加载，请先向上滚动到' + locationText(item.anchor));
-      return;
-    }
-    var acted;
-    try {
-      acted = tryLoadMessage(item);
-    } catch (_) {
-      acted = false;
-    }
-    lifetime.later(function() {
-      attemptJump(id, attempt + 1);
-    }, acted ? 650 : 300);
+  }
+
+  function forceDecorateRow(row) {
+    if (row) dropRowStamp(row);
+    state.transcriptDirty = true;
+    lastDecorateGuard = null;
+    decorateAll();
+  }
+
+  function forceDecorateAll() {
+    state.transcriptDirty = true;
+    lastDecorateGuard = null;
+    decorateAll();
   }
 
   function jumpTo(id) {
@@ -871,7 +1338,7 @@ function createApp(ctx) {
       formulaJump.jump(id);
       return;
     }
-    attemptJump(id, 0);
+    annoJump.jump(id);
   }
 
   function jumpToItem(item) {
@@ -936,7 +1403,10 @@ function createApp(ctx) {
   }
 
   function onKeyDown(event) {
-    if (event.key === 'Enter' && !event.isComposing && !event.shiftKey) {
+    // IME composition reports keyCode 229 even when isComposing is already
+    // false on some engines; committing the composition must not submit.
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 &&
+        !event.shiftKey) {
       // Plain/accelerated Enter submits. Run the chip pass before the host's
       // keymap sees the gesture, so a just-typed second `!2-2!` cannot be
       // serialized as literal text.
@@ -1003,10 +1473,7 @@ function createApp(ctx) {
         var id = marker.getAttribute('data-dsh-anno-tag');
         if (isFormulaId(id)) {
           var formulaLatest = referenceEntries(id)[0];
-          if (formulaLatest)
-            jumpToReference(formulaLatest);
-          else
-            overlays.toast('在输入框输入 !' + id + '! 即可引用该公式', marker);
+          if (formulaLatest) jumpToReference(formulaLatest);
           return;
         }
         var latest = referenceEntries(id)[0];
@@ -1016,8 +1483,6 @@ function createApp(ctx) {
           var item = store.get(id);
           if (item && isNote(item))
             overlays.openEditor({mode: 'edit', anno: item, rect: marker.getBoundingClientRect()});
-          else if (item)
-            overlays.toast('在输入框输入 !' + id + '! 并附上追问内容', marker);
         }
         return;
       }
@@ -1032,7 +1497,7 @@ function createApp(ctx) {
       if (!mark) return;
       if (target.closest('a')) return;
       // The second press of a double click edits/deletes, it never arms the
-      // single-click editor/toast timer.
+      // single-click editor timer.
       if (event.detail > 1 || lifetime.has('markClick')) {
         cancelMarkClick();
         return;
@@ -1040,12 +1505,9 @@ function createApp(ctx) {
       var selection = window.getSelection();
       if (selection && !selection.isCollapsed) return;
       var markItem = store.get(mark.getAttribute('data-dsh-anno-id'));
-      if (!markItem) return;
+      if (!markItem || !isNote(markItem)) return;
       lifetime.later(function() {
-        if (isNote(markItem))
-          overlays.openEditor({mode: 'edit', anno: markItem, rect: mark.getBoundingClientRect()});
-        else
-          overlays.toast('在输入框输入 !' + markItem.id + '! 并附上追问内容', mark);
+        overlays.openEditor({mode: 'edit', anno: markItem, rect: mark.getBoundingClientRect()});
       }, 260, 'markClick');
     };
     function cancelMarkClick() { lifetime.cancel('markClick'); }
@@ -1173,9 +1635,9 @@ function createApp(ctx) {
           var endElement = /** @type {Element|null} */ (
               range.endContainer.nodeType === 3 ? range.endContainer.parentElement :
                                                   range.endContainer);
-          var source = startElement?.closest?.('[data-dsh-anno-reader-source]');
-          if (source && source === endElement?.closest?.('[data-dsh-anno-reader-source]'))
-            selection = {row: source, range: range, rect: source.getBoundingClientRect()};
+          var row = readerCopyRow(startElement, endElement);
+          if (row)
+            selection = {row: row, range: range, rect: row.getBoundingClientRect()};
         }
       }
       if (!selection || !event.clipboardData) return;
@@ -1209,6 +1671,7 @@ function createApp(ctx) {
     var resize = function() {
       overlays.positionToast();
       dock.schedule(80);
+      refreshUnifiedUnderlines();
     };
     lifetime.listen(window, 'resize', resize);
   }

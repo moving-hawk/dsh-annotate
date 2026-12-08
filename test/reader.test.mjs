@@ -87,13 +87,18 @@ function harness({markdown, rendererAvailable = true} = {}) {
   document.createElement = tag => new Element(tag);
   document.querySelector = selector => document.body.querySelector(selector);
   const ranges = [];
+  // Tests move the selected range inside / outside the reader viewport.
+  let rangeRect = {top: 150, height: 20};
   document.createRange = () => {
     const range = {
       setStart(node, offset) { this.start = {node, offset}; },
       setEnd(node, offset) { this.end = {node, offset}; },
       setStartBefore(node) { this.before = node; },
       setEndAfter(node) { this.after = node; },
-      getBoundingClientRect() { return {top: 150, height: 20}; }
+      getBoundingClientRect() {
+        const height = rangeRect.height || 0;
+        return {...rangeRect, height, bottom: (rangeRect.top || 0) + height};
+      }
     };
     ranges.push(range); return range;
   };
@@ -181,7 +186,8 @@ function harness({markdown, rendererAvailable = true} = {}) {
   function flushFrames() {
     const callbacks = [...frames.values()]; frames.clear(); callbacks.forEach(callback => callback());
   }
-  return {api, reader, show, card, seat, trigger, anchor, ctx, chat, nodes, calls, roots, document, window, store, ranges, sourceText, sessions, observers, frames, flushFrames};
+  return {api, reader, show, card, seat, trigger, anchor, ctx, chat, nodes, calls, roots, document, window, store, ranges, sourceText, sessions, observers, frames, flushFrames,
+    setRangeRect(next) { rangeRect = {...next}; }};
 }
 
 test('official renderer receives exact raw Markdown blocks, never reasoning/tool chrome', () => {
@@ -464,4 +470,22 @@ test('async code DOM replacement rebuilds ranges in one frame without moving rea
   h.observers[0].emit(); assert.equal(h.frames.size, 0);
   assert.equal(h.window.CSS.highlights.size, 0);
   h.reader.dispose();
+});
+
+test('an already visible reader target keeps the opening scroll instead of re-centering', () => {
+  const visible = harness();
+  visible.setRangeRect({top: 40, height: 20});
+  visible.show();
+  const body = visible.card().querySelector('.dshAnnoReaderBody');
+  assert.equal(body.scrollTop, 0,
+      'a target fully inside the reader must not push the first-line heading out');
+  visible.reader.dispose();
+
+  const hidden = harness();
+  hidden.setRangeRect({top: 400, height: 20});
+  hidden.show();
+  const scrolled = hidden.card().querySelector('.dshAnnoReaderBody');
+  // target center 410 - body top 0 - clientHeight 160 / 2 = 330.
+  assert.equal(scrolled.scrollTop, 330, 'an off-screen target is still centered');
+  hidden.reader.dispose();
 });

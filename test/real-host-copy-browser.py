@@ -6,7 +6,8 @@ Never print the URL or capture browser chrome. No production profile is used.
 """
 import os, tempfile, shutil, json, subprocess
 from pathlib import Path
-R=Path(__file__).resolve().parent.parent/'.screenshots/real-host-20261117'
+ROOT=Path(__file__).resolve().parent.parent
+R=ROOT/'.screenshots/real-host-20261117'
 B=R/'browser'; E=R/'evidence'
 for name in ('home','tmp','cache','selenium-cache'):
  (B/name).mkdir(parents=True,exist_ok=True)
@@ -96,7 +97,7 @@ try:
    ActionChains(d).move_by_offset(500,428).click().perform()
    WebDriverWait(d,10).until(EC.element_to_be_clickable((By.CSS_SELECTOR,'button[aria-label="Edit path"]'))).click()
    pathbox=d.find_element(By.CSS_SELECTOR,'input[aria-label="Edit path"]')
-   pathbox.send_keys(Keys.CONTROL,'a');pathbox.send_keys('/home/zjh/Code/agent/dsh-annotate/.screenshots/real-host-20261117/runtime/workspace');pathbox.send_keys(Keys.ENTER)
+   pathbox.send_keys(Keys.CONTROL,'a');pathbox.send_keys(str(R/'runtime/workspace'));pathbox.send_keys(Keys.ENTER)
    WebDriverWait(d,10).until(EC.element_to_be_clickable((By.XPATH,"//button[normalize-space()='Open']"))).click()
   time.sleep(1)
   d.save_screenshot(str(E/'workspace.png'))

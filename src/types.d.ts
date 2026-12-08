@@ -97,6 +97,11 @@ interface AnnotationItem {
   updatedAt?: number;
   /** Epoch millis of the send that consumed a question. */
   sentAt?: number;
+  /**
+   * 1-based user turn that actually sent a question. It can be later than the
+   * annotated turn (`turn`), so a fork must compare this field with its cut.
+   */
+  sentTurn?: number;
   /** Extra runtime fields recorded by the UI (resolved DOM info, etc.). */
   [extra: string]: any;
 }
@@ -121,8 +126,10 @@ interface AnnotationStore {
   updateNote(id: string, note: string): boolean;
   remove(id: string): false | Record<string, string>;
   renumberTurn(turn: number, type: 'note' | 'question'): false | Record<string, string>;
-  movePendingTo(turn: number): false | Record<string, string>;
-  markSent(ids: string[]): boolean;
+  markSent(
+    target: string[] | Map<string, number> | Record<string, number>,
+    sentTurn?: number
+  ): boolean;
   subscribe(fn: () => void): () => void;
 }
 

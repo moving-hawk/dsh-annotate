@@ -23,15 +23,27 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
   // switching sessions or disposing the app drops every staged draft.
   var noteDrafts = new Map();
 
-  function noteDraftKey(payload) {
-    if (!payload) return '';
-    if (payload.anno && payload.anno.id) return 'id:' + payload.anno.id;
-    var anchor = payload.anchor;
+  // The record id is reassigned by renumberGroup, so an editor draft must key
+  // on the immutable anchor (plus creation time) instead of `anno.id`.
+  function anchorDraftKey(anchor) {
     if (!anchor) return '';
     var exact = anchor.exact != null ? anchor.exact : anchor.quote;
-    return 'anchor:' + String(anchor.messageKey || '') + ':' +
+    return String(anchor.messageKey || '') + ':' +
         (typeof anchor.offset === 'number' ? anchor.offset : '') + ':' +
         String(exact == null ? '' : exact);
+  }
+
+  function noteDraftKey(payload) {
+    if (!payload) return '';
+    var anno = payload.anno;
+    if (anno) {
+      if (anno.anchor) return 'note:' + String(anno.createdAt || '') + ':' + anchorDraftKey(anno.anchor);
+      // Only a payload without an anchor has no stable identity left: fall back
+      // to the (mutable) id rather than sharing one draft across every note.
+      return anno.id ? 'id:' + anno.id : '';
+    }
+    if (!payload.anchor) return '';
+    return 'anchor:' + anchorDraftKey(payload.anchor);
   }
 
   function clampToViewport(element, left, top, margin) {
@@ -355,7 +367,20 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     tip.addEventListener('mouseenter', function() {
       lifetime.cancel('tipHide');
     });
-    tip.addEventListener('mouseleave', hideTipSoon);
+    tip.addEventListener('mouseleave', function(event) {
+      var related = /** @type {any} */ (event && event.relatedTarget);
+      var relatedEl = related && related.nodeType === 3 ? related.parentElement : related;
+      if (relatedEl && typeof tip.contains === 'function' && tip.contains(relatedEl)) return;
+      hideTipSoon();
+      var intoOutline = relatedEl && typeof relatedEl.closest === 'function' &&
+          relatedEl.closest('.dshAnnoOutline');
+      if (!intoOutline && actions && typeof actions.onOutlineTipLeave === 'function') {
+        try {
+          actions.onOutlineTipLeave(event);
+        } catch (_) {
+        }
+      }
+    });
     var rawQuote = String(item.anchor && (item.anchor.quote || item.anchor.exact) || '');
     var limit = typeof readHoverContextLimit === 'function' ? readHoverContextLimit() : 180;
     var normalizedQuote = normalizeText(rawQuote);
@@ -547,7 +572,15 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
   function placeTip(tip, union) {
     if (!tip || !union) return;
     var margin = 8;
-    if (tip.style.maxHeight) tip.style.maxHeight = '';
+    // A cap left by an earlier pass is only dropped when the card no longer
+    // needs to scroll. Clearing and re-writing the same `max-height` on every
+    // ResizeObserver callback forces a synchronous layout each frame and can
+    // re-trigger the observer forever.
+    var capped = !!tip.style.maxHeight;
+    if (capped && typeof tip.scrollHeight === 'number' && typeof tip.clientHeight === 'number' &&
+        tip.scrollHeight <= tip.clientHeight + 1) {
+      tip.style.maxHeight = '';
+    }
     var width = tip.offsetWidth, height = tip.offsetHeight;
     var viewportWidth = window.innerWidth, viewportHeight = window.innerHeight;
     var seat = composerSeatRect();
@@ -633,9 +666,24 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
   }
 
   function watchTipSize(tip, anchorRectFn) {
+    // A fresh tip replaces the watched one even when the caller skipped
+    // hideTip(): drop the previous observer instead of leaking it.
+    if (state.tipResizeObserver) {
+      try {
+        state.tipResizeObserver.disconnect();
+      } catch (_) {
+      }
+      state.tipResizeObserver = null;
+    }
     var repositioning = false;
+    var lastWidth = tip.offsetWidth, lastHeight = tip.offsetHeight;
     function reposition() {
       if (repositioning || state.tip !== tip || tip.isConnected === false) return;
+      // A same-size callback is not a real layout change; placing again would
+      // only churn styles (and, with a max-height clamp, layout).
+      if (tip.offsetWidth === lastWidth && tip.offsetHeight === lastHeight) return;
+      lastWidth = tip.offsetWidth;
+      lastHeight = tip.offsetHeight;
       var rect = typeof anchorRectFn === 'function' ? anchorRectFn() : null;
       if (!rect) return;
       repositioning = true;
@@ -981,9 +1029,8 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     if (state.editor && !state.editor.contains(target)) {
       // An outside click is not an explicit cancel: stage non-empty edits for
       // this session so reopening the same note/selection resumes them.
-      var stashed = stashEditorDraft();
+      stashEditorDraft();
       closeEditor(true);
-      if (stashed) toast('已暂存笔记草稿，再次打开可继续');
     }
     if (state.chooser && !state.chooser.contains(target)) hideChooser();
     hideTip();
@@ -1001,6 +1048,7 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     closeOutside: closeOutside, showChooser: showChooser, hideChooser: hideChooser,
     onMouseOver: onMouseOver, onMouseOut: onMouseOut, hideTip: hideTip, hideTipSoon: hideTipSoon,
     cancelFormulaTip: cancelFormulaTip,
+    watchTipSize: watchTipSize,
     scheduleItemTip: scheduleItemTip, cancelItemTip: cancelItemTip, leaveItemTip: leaveItemTip,
     formulaTipId: function() { return state.formulaTipId; },
     outlineTipId: function() { return state.outlineTipId; },

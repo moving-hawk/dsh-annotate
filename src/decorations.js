@@ -6,6 +6,13 @@ function clearClusters() {
   clusterOfAnno.clear();
 }
 function unwrapRow(row) {
+  row.querySelectorAll('.dshAnnoUnderlineLayer').forEach(function(layer) {
+    layer.remove();
+  });
+  if (row.classList) row.classList.remove('dshAnnoHasUnifiedLayer');
+  row.querySelectorAll('.dshAnnoMarkUnified').forEach(function(mark) {
+    mark.classList.remove('dshAnnoMarkUnified');
+  });
   row.querySelectorAll('.dshAnnoDisplayTags').forEach(function(group) {
     group.remove();
   });
@@ -19,7 +26,8 @@ function unwrapRow(row) {
     mark.replaceWith.apply(mark, Array.from(mark.childNodes));
   });
   row.querySelectorAll('.dshAnnoAtomic').forEach(function(element) {
-    element.classList.remove('dshAnnoMark', 'dshAnnoAtomic', 'dshAnnoMulti', 'dshAnnoNoteMark');
+    element.classList.remove(
+        'dshAnnoMark', 'dshAnnoAtomic', 'dshAnnoMulti', 'dshAnnoNoteMark', 'dshAnnoMarkUnified');
     ['data-dsh-anno-id', 'data-dsh-anno-tags', 'data-dsh-anno-cluster'].forEach(function(name) {
       element.removeAttribute(name);
     });
@@ -33,26 +41,52 @@ function unwrapRow(row) {
 }
 // Decoration never rewrites formula/code internals or its own spans. One walker
 // factory keeps that acceptance rule identical for merging and decorating.
+var DECORATE_SKIP_SELECTOR = 'pre,.katex,math,svg,.' + OWN_CLASS;
+function hasTokenShortcut(text) {
+  return TOKEN_SHORTCUT_RE.test(text || '');
+}
 /** @returns {Text[]} */
 function decoratableTextNodes(root) {
-  var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+  if (!root) return [];
+  if (root.nodeType === 1 && typeof root.closest === 'function' &&
+      root.closest(DECORATE_SKIP_SELECTOR)) return [];
+  var showMask = (NodeFilter.SHOW_ELEMENT || 1) | (NodeFilter.SHOW_TEXT || 4);
+  var filterSkip = NodeFilter.FILTER_SKIP || 3;
+  var sawElement = false;
+  var walker = document.createTreeWalker(root, showMask, {
     acceptNode: function(node) {
-      return node.nodeValue && !node.parentElement.closest('pre,.katex,math,svg,.' + OWN_CLASS) ?
-          NodeFilter.FILTER_ACCEPT :
-          NodeFilter.FILTER_REJECT;
+      if (node.nodeType === 1) {
+        sawElement = true;
+        var el = /** @type {Element} */ (node);
+        return typeof el.matches === 'function' && el.matches(DECORATE_SKIP_SELECTOR) ?
+            NodeFilter.FILTER_REJECT :
+            filterSkip;
+      }
+      if (node.nodeType === 3) {
+        if (!node.nodeValue) return filterSkip;
+        if (!sawElement && node.parentElement && node.parentElement !== root &&
+            typeof node.parentElement.closest === 'function' &&
+            node.parentElement.closest(DECORATE_SKIP_SELECTOR)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+      return filterSkip;
     }
   });
   var nodes = [], node;
-  while ((node = walker.nextNode())) nodes.push(/** @type {Text} */ (node));
+  while ((node = walker.nextNode())) {
+    if (node.nodeType === 3) nodes.push(/** @type {Text} */ (node));
+  }
   return nodes;
 }
 // An incremental host render can leave one visual line split across several
 // adjacent text nodes. A `!n-m!` token spanning that boundary is invisible to a
 // per-node pattern, so merge only the runs that actually hide one - merging
 // adjacent text nodes keeps the rendered text byte-identical.
-function mergeSplitTokens(root) {
-  // Cheap short circuit: rows without a literal token have nothing to merge.
-  if ((root.textContent || '').indexOf('!') < 0) return;
+function mergeSplitTokens(root, skipShortcut) {
+  // Cheap short circuit: rows without a canonical token have nothing to merge.
+  if (!root || (!skipShortcut && !hasTokenShortcut(root.textContent))) return;
   var nodes = decoratableTextNodes(root);
   var token = /!(F?\d+)-(\d+)!/g;
   var i = 0;
@@ -97,8 +131,9 @@ function mergeSplitTokens(root) {
 }
 
 function decorateTokens(row, store, user, formulaLookup) {
+  if (!row || !hasTokenShortcut(row.textContent)) return;
   var attr = user ? 'data-dsh-anno-user-tag' : 'data-dsh-anno-reply';
-  mergeSplitTokens(row);
+  mergeSplitTokens(row, true);
   decoratableTextNodes(row).forEach(function(node) {
     var pattern = /!(F?\d+-\d+)!/g, match, last = 0, fragment = document.createDocumentFragment();
     while ((match = pattern.exec(node.nodeValue))) {
@@ -136,9 +171,9 @@ function decorateUserTags(row, store, formulaLookup) {
 // hidden host bubble keeps its own decoration via decorateUserTags().
 function decorateUserRichTags(root, store, formulaLookup) {
   if (!root || !root.querySelectorAll) return;
-  // Cheap short circuit: a Markdown container without a literal token has
+  // Cheap short circuit: a Markdown container without a canonical token has
   // nothing to decorate, and this runs for every rendered user message per tick.
-  if ((root.textContent || '').indexOf('!') < 0) return;
+  if (!hasTokenShortcut(root.textContent)) return;
   decorateTokens(root, store, true, formulaLookup);
 }
 function unwrapUserRow(row) {
@@ -233,7 +268,10 @@ function decorateRowFormulas(row, rowFormulas) {
   if (isStreamingRow(row)) return;
   // Idempotent and self-contained: drop this pass's previous markers first so
   // a direct call cannot leave a stale id on a formula the host re-rendered.
+  var touchedMarkedDisplay = false;
   row.querySelectorAll('.katex-display[data-dsh-anno-formula-id]').forEach(function(element) {
+    if (element.classList && element.classList.contains('dshAnnoMark'))
+      touchedMarkedDisplay = true;
     element.removeAttribute('data-dsh-anno-formula-id');
     element.classList.remove('dshAnnoFormulaHost');
   });
@@ -249,6 +287,8 @@ function decorateRowFormulas(row, rowFormulas) {
     var element = entry && entry.element;
     if (!element || element.isConnected === false) continue;
     if (typeof row.contains === 'function' && !row.contains(element)) continue;
+    if (element.classList && element.classList.contains('dshAnnoMark'))
+      touchedMarkedDisplay = true;
     element.setAttribute('data-dsh-anno-formula-id', entry.id);
     element.classList.add('dshAnnoFormulaHost');
     var group = element.querySelector('.dshAnnoDisplayTags');
@@ -273,6 +313,7 @@ function decorateRowFormulas(row, rowFormulas) {
     else
       group.classList.remove('has-katex-tag');
   }
+  if (touchedMarkedDisplay) syncUnifiedUnderlines(row);
 }
 
 function decorateRow(row, items) {
@@ -354,4 +395,236 @@ function decorateRow(row, items) {
     }
     piece.node.replaceWith(fragment);
   });
+  syncUnifiedUnderlines(row);
+}
+
+/**
+ * Pure geometry merger for unified dashed underlines.
+ * - Rects sharing a `blockGroup` (e.g. Shiki tokens inside one `pre` / `.md-code-block`)
+ *   collapse into one continuous segment at the bottom edge of the selected block area.
+ * - Inline rects overlapping vertically (`a.top < b.bottom - 1 && b.top < a.bottom - 1`)
+ *   collapse into one visual line at `max(bottom)` so prose + tall inline math share a
+ *   single straight dashed underline.
+ * @param {Array<{left: number, right: number, top: number, bottom: number, blockGroup?: string}>} rawRects
+ * @returns {Array<{left: number, right: number, bottom: number}>}
+ */
+function mergeUnderlineRects(rawRects) {
+  if (!Array.isArray(rawRects) || !rawRects.length) return [];
+  var blockGroups = new Map();
+  var inlineRects = [];
+  for (var i = 0; i < rawRects.length; i++) {
+    var rect = rawRects[i];
+    if (!rect) continue;
+    var left = Number(rect.left), right = Number(rect.right);
+    var top = Number(rect.top), bottom = Number(rect.bottom);
+    if (!Number.isFinite(left) || !Number.isFinite(right) ||
+        !Number.isFinite(top) || !Number.isFinite(bottom)) continue;
+    if (!(right > left) || !(bottom > top)) continue;
+    if (rect.blockGroup) {
+      var group = blockGroups.get(rect.blockGroup);
+      if (!group) {
+        blockGroups.set(rect.blockGroup, {left: left, right: right, top: top, bottom: bottom});
+      } else {
+        if (left < group.left) group.left = left;
+        if (right > group.right) group.right = right;
+        if (top < group.top) group.top = top;
+        if (bottom > group.bottom) group.bottom = bottom;
+      }
+    } else {
+      inlineRects.push({left: left, right: right, top: top, bottom: bottom});
+    }
+  }
+  inlineRects.sort(function(a, b) {
+    return (a.top - b.top) || (a.left - b.left);
+  });
+  var lines = [];
+  for (var j = 0; j < inlineRects.length; j++) {
+    var cur = inlineRects[j];
+    var merged = null;
+    for (var k = lines.length - 1; k >= 0; k--) {
+      var line = lines[k];
+      if (cur.top < line.bottom - 1 && line.top < cur.bottom - 1) {
+        if (cur.left < line.left) line.left = cur.left;
+        if (cur.right > line.right) line.right = cur.right;
+        if (cur.top < line.top) line.top = cur.top;
+        if (cur.bottom > line.bottom) line.bottom = cur.bottom;
+        merged = line;
+        break;
+      }
+    }
+    if (!merged) {
+      lines.push({left: cur.left, right: cur.right, top: cur.top, bottom: cur.bottom});
+    }
+  }
+  // Transitive closure pass: a tall formula can bridge two previously disjoint fragments.
+  if (lines.length > 1) {
+    lines.sort(function(a, b) { return (a.top - b.top) || (a.left - b.left); });
+    var collapsed = [lines[0]];
+    for (var m = 1; m < lines.length; m++) {
+      var prev = collapsed[collapsed.length - 1];
+      var next = lines[m];
+      if (next.top < prev.bottom - 1 && prev.top < next.bottom - 1) {
+        if (next.left < prev.left) prev.left = next.left;
+        if (next.right > prev.right) prev.right = next.right;
+        if (next.top < prev.top) prev.top = next.top;
+        if (next.bottom > prev.bottom) prev.bottom = next.bottom;
+      } else {
+        collapsed.push(next);
+      }
+    }
+    lines = collapsed;
+  }
+  var combined = lines.slice();
+  blockGroups.forEach(function(block) {
+    combined.push(block);
+  });
+  combined.sort(function(a, b) {
+    return (a.bottom - b.bottom) || (a.left - b.left);
+  });
+  return combined.map(function(seg) {
+    return {left: seg.left, right: seg.right, bottom: seg.bottom};
+  });
+}
+
+function isFormulaMark(mark) {
+  if (!mark) return false;
+  if (typeof mark.matches === 'function' && mark.matches('.katex,.katex-display')) return true;
+  return typeof mark.closest === 'function' && !!mark.closest('.katex,.katex-display');
+}
+
+function codeBlockContainerOf(mark) {
+  if (!mark || typeof mark.closest !== 'function') return null;
+  return mark.closest('pre') || mark.closest('.md-code-block');
+}
+
+function directChildWithClass(parent, cls) {
+  var children = parent && parent.children;
+  if (!children) return null;
+  for (var i = 0; i < children.length; i++) {
+    var child = children[i];
+    if (child && child.nodeType === 1 && child.classList && child.classList.contains(cls))
+      return child;
+  }
+  return null;
+}
+
+function markBoundingBox(mark) {
+  if (mark && typeof mark.matches === 'function' && mark.matches('.katex-display')) {
+    // Plan 3b CSS Grid pins `.dshAnnoDisplayTags` in column 1 and `> .katex` in
+    // column 2. Measure the formula column itself so the unified underline never
+    // spans underneath the left-gutter badge.
+    var hasGutter = (mark.classList && mark.classList.contains('dshAnnoFormulaHost')) ||
+        !!directChildWithClass(mark, 'dshAnnoDisplayTags');
+    if (hasGutter) {
+      var inner = directChildWithClass(mark, 'katex');
+      if (inner && typeof inner.getBoundingClientRect === 'function') {
+        var innerBox = inner.getBoundingClientRect();
+        if (innerBox && innerBox.width > 0 && innerBox.height > 0) return innerBox;
+      }
+    }
+  }
+  return mark && typeof mark.getBoundingClientRect === 'function' ?
+      mark.getBoundingClientRect() : null;
+}
+
+function collectMarkRects(mark, blockGroup) {
+  var out = [];
+  var atomic = isFormulaMark(mark) ||
+      (mark.classList && mark.classList.contains('dshAnnoAtomic'));
+  if (!atomic && typeof mark.getClientRects === 'function') {
+    var list = mark.getClientRects();
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i];
+      if (!r || !(r.width > 0) || !(r.height > 0)) continue;
+      out.push(blockGroup ?
+          {left: r.left, right: r.right, top: r.top, bottom: r.bottom, blockGroup: blockGroup} :
+          {left: r.left, right: r.right, top: r.top, bottom: r.bottom});
+    }
+    if (out.length) return out;
+  }
+  var box = atomic ? markBoundingBox(mark) :
+      (mark && typeof mark.getBoundingClientRect === 'function' ?
+          mark.getBoundingClientRect() : null);
+  if (box && box.width > 0 && box.height > 0) {
+    out.push(blockGroup ?
+        {left: box.left, right: box.right, top: box.top, bottom: box.bottom, blockGroup: blockGroup} :
+        {left: box.left, right: box.right, top: box.top, bottom: box.bottom});
+  }
+  return out;
+}
+
+function syncUnifiedUnderlines(row) {
+  if (!row || typeof row.querySelectorAll !== 'function') return;
+  row.querySelectorAll('.dshAnnoUnderlineLayer').forEach(function(layer) {
+    layer.remove();
+  });
+  row.querySelectorAll('.dshAnnoMarkUnified').forEach(function(mark) {
+    mark.classList.remove('dshAnnoMarkUnified');
+  });
+  if (row.classList) row.classList.remove('dshAnnoHasUnifiedLayer');
+  var marks = Array.from(row.querySelectorAll('.dshAnnoMark'));
+  if (!marks.length || typeof row.getBoundingClientRect !== 'function') return;
+  var rowRect = row.getBoundingClientRect();
+  if (!rowRect || !(rowRect.width > 0) || !(rowRect.height > 0)) return;
+  var groups = new Map();
+  marks.forEach(function(mark) {
+    var key = mark.getAttribute('data-dsh-anno-cluster') ||
+        mark.getAttribute('data-dsh-anno-id') || '';
+    if (!key) return;
+    var list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push(mark);
+  });
+  var blockIds = new Map();
+  var blockSeq = 0;
+  var allSegments = [];
+  groups.forEach(function(groupMarks) {
+    var needsUnified = groupMarks.some(function(mark) {
+      return isFormulaMark(mark) || !!codeBlockContainerOf(mark);
+    });
+    if (!needsUnified) return;
+    var rawRects = [];
+    var isNoteGroup = groupMarks.some(function(mark) {
+      return mark.classList && mark.classList.contains('dshAnnoNoteMark');
+    });
+    groupMarks.forEach(function(mark) {
+      var container = codeBlockContainerOf(mark);
+      var blockGroup = '';
+      if (container) {
+        blockGroup = blockIds.get(container) || '';
+        if (!blockGroup) {
+          blockGroup = 'block-' + (++blockSeq);
+          blockIds.set(container, blockGroup);
+        }
+      }
+      var rects = collectMarkRects(mark, blockGroup);
+      for (var i = 0; i < rects.length; i++) rawRects.push(rects[i]);
+    });
+    var segments = mergeUnderlineRects(rawRects);
+    if (!segments.length) return;
+    groupMarks.forEach(function(mark) {
+      if (mark.classList) mark.classList.add('dshAnnoMarkUnified');
+    });
+    for (var s = 0; s < segments.length; s++) {
+      allSegments.push({seg: segments[s], note: isNoteGroup});
+    }
+  });
+  if (!allSegments.length) return;
+  if (row.classList) row.classList.add('dshAnnoHasUnifiedLayer');
+  var layer = document.createElement('span');
+  layer.className = OWN_CLASS + ' dshAnnoUnderlineLayer';
+  layer.setAttribute('aria-hidden', 'true');
+  for (var idx = 0; idx < allSegments.length; idx++) {
+    var entry = allSegments[idx];
+    var segEl = document.createElement('span');
+    segEl.className = 'dshAnnoUnderlineSeg' + (entry.note ? ' dshAnnoNoteMark' : '');
+    segEl.style.left = (entry.seg.left - rowRect.left) + 'px';
+    segEl.style.top = (entry.seg.bottom - rowRect.top + 1) + 'px';
+    segEl.style.width = Math.max(0, entry.seg.right - entry.seg.left) + 'px';
+    layer.appendChild(segEl);
+  }
+  row.appendChild(layer);
 }

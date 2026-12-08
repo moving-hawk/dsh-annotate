@@ -1,7 +1,11 @@
 // Quiet reading chrome; all colors follow the host theme.
 var STYLE_SHEET = `
-:root { --dshAnnoAccent: var(--dsw-alias-brand-primary, #2d99ff);
-  --dshAnnoFormula: var(--dsw-alias-state-info, light-dark(#0d7490, #38bdf8)); }
+body { --dshAnnoAccent: #2d99ff;
+  --dshAnnoFormula: #0891b2; }
+@supports (color: light-dark(#000, #fff)) {
+  body { --dshAnnoFormula: light-dark(#0891b2, #38bdf8); }
+}
+body[data-ds-dark-theme] { --dshAnnoFormula: #38bdf8; }
 [data-dsh-annotate], [data-dsh-annotate] * { box-sizing: border-box; }
 .dshAnnoMark { border-bottom: 1.5px dashed var(--dshAnnoAccent); cursor: pointer; }
 .dshAnnoMark:hover { background: color-mix(in srgb, var(--dshAnnoAccent) 12%, transparent); }
@@ -46,6 +50,17 @@ var STYLE_SHEET = `
   border-bottom: 1.5px dashed var(--dshAnnoAccent); pointer-events: none; }
 .dshAnnoMark.dshAnnoAtomic.katex-display:hover {
   background: color-mix(in srgb, var(--dshAnnoAccent) 8%, transparent); border-radius: 4px; }
+/* Unified overlay underlines for annotations spanning math or code blocks:
+   hide fragmented per-span/per-token borders and draw one continuous dashed
+   segment at the lowest edge of each visual line or code block. */
+.dshAnnoHasUnifiedLayer { position: relative; }
+.dshAnnoMark.dshAnnoMarkUnified { border-bottom-color: transparent; border-bottom-width: 0; }
+.dshAnnoMark.dshAnnoMarkUnified.dshAnnoAtomic.katex::after,
+.dshAnnoMark.dshAnnoMarkUnified.dshAnnoAtomic.katex-display::after,
+.dshAnnoMark.dshAnnoMarkUnified.dshAnnoAtomic.katex-display > .katex::after { content: none; }
+.dshAnnoUnderlineLayer { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.dshAnnoUnderlineSeg { position: absolute; height: 0;
+  border-bottom: 1.5px dashed var(--dshAnnoAccent); pointer-events: none; }
 /* A jump flash on a display formula keeps the same soft corner, never a hard
    rectangle around a tall fraction. */
 .katex-display.dshAnnoFlash { border-radius: 6px; }
@@ -55,31 +70,54 @@ sup.dshAnnoTag { color: var(--dshAnnoAccent); font: 600 10px/1 var(--dsw-font-fa
 sup.dshAnnoTag[data-dsh-anno-type="note"] { color: var(--dsw-alias-label-secondary, #aaa); }
 sup.dshAnnoTag.dshAnnoMulti { text-decoration: underline dotted; }
 .dshAnnoAtomic.katex-display { position: relative; }
-.dshAnnoDisplayTags { position: absolute; left: 0; top: 0; display: inline-flex; gap: 3px;
+/* Pure CSS Grid left-gutter layout (leqno style, separated solely by column-gap
+   with no divider border): column 1 pins formula/annotation badges while column 2
+   scrolls wide formulas independently without moving or overlapping the badges. */
+.katex-display.dshAnnoFormulaHost,
+.dshAnnoAtomic.katex-display:has(> .dshAnnoDisplayTags) {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+  column-gap: 8px; overflow-x: visible; overflow-y: visible;
+}
+.katex-display.dshAnnoFormulaHost > .katex,
+.dshAnnoAtomic.katex-display:has(> .dshAnnoDisplayTags) > .katex {
+  grid-column: 2; grid-row: 1; min-width: 0; max-width: 100%;
+  overflow-x: auto; overflow-y: hidden; text-align: center;
+}
+.dshAnnoMark.dshAnnoAtomic.katex-display.dshAnnoFormulaHost:not(:has(.tag)):not(:has(.katex-tag)) > .katex,
+.dshAnnoMark.dshAnnoAtomic.katex-display:has(> .dshAnnoDisplayTags):not(:has(.tag)):not(:has(.katex-tag)) > .katex {
+  justify-self: center;
+}
+.dshAnnoMark.dshAnnoAtomic.katex-display.dshAnnoFormulaHost:has(.tag, .katex-tag)::after,
+.dshAnnoMark.dshAnnoAtomic.katex-display:has(> .dshAnnoDisplayTags):has(.tag, .katex-tag)::after {
+  grid-column: 2 / 3;
+}
+.dshAnnoDisplayTags { grid-column: 1; grid-row: 1; position: static;
+  display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px;
   font-family: var(--dsw-font-family, system-ui); }
-.dshAnnoDisplayTags > sup.dshAnnoTag { position: static; }
-/* Display-formula clips: a soft cyan badge that stays quiet until the reader
-   points at the formula, and a host marker that never looks like a note mark. */
+.dshAnnoDisplayTags > sup.dshAnnoTag { position: static; margin-left: 0; }
+/* Display-formula clips: the gutter label and the prose reference share one
+   plain cyan inline treatment — coloured text only, no border, no fill — so a
+   reference never reads as a button and both stay legible over any host
+   surface. Hover raises opacity and adds an underline instead of a box. */
 .katex-display.dshAnnoFormulaHost { position: relative; }
-sup.dshAnnoTag.dshAnnoFormulaTag { color: var(--dshAnnoFormula); opacity: .58; }
-.katex-display.dshAnnoFormulaHost:hover sup.dshAnnoFormulaTag,
-sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
-/* All display-formula badge groups sit inside the top-left corner so every
-   formula aligns identically, avoids KaTeX's right-edge \tag{} number, and
-   cannot be clipped by host .katex-display { overflow-y: hidden }. */
-.dshAnnoDisplayTags.has-katex-tag { top: 0; left: 0; right: auto; }
-/* A formula reference in reply prose or in a sent user message reads as one
-   compact capsule, not as loose text with a bang syntax around it. The doubled
-   class outranks the later .dshAnnoUserTag/.dshAnnoReplyTag colour rules. */
+sup.dshAnnoTag.dshAnnoFormulaTag { color: var(--dshAnnoFormula); opacity: .92;
+  font-size: 10.5px; line-height: 1.2; padding: 0;
+  background: none; border: 0; text-decoration: none;
+  transition: opacity 120ms ease; }
+.katex-display.dshAnnoFormulaHost:hover sup.dshAnnoTag.dshAnnoFormulaTag,
+sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; text-decoration: underline;
+  text-decoration-thickness: 1px; text-underline-offset: 2px; }
+/* A formula reference in reply prose or in a sent user message is plain cyan
+   text with the sentence's own spacing; the doubled class outranks the later
+   .dshAnnoUserTag/.dshAnnoReplyTag colour rules. */
 .dshAnnoFormulaRef, .dshAnnoUserTag.dshAnnoFormulaRef, .dshAnnoReplyTag.dshAnnoFormulaRef {
-  display: inline-block; padding: 0 5px; margin: 0 1px; border-radius: 4px;
+  display: inline-block; padding: 0; margin: 0;
   font-size: .9em; font-weight: 500; color: var(--dshAnnoFormula);
-  background: color-mix(in srgb, var(--dshAnnoFormula) 12%, transparent);
-  text-decoration: none; }
+  background: none; border: 0; text-decoration: none; }
 .dshAnnoFormulaRef:hover, .dshAnnoUserTag.dshAnnoFormulaRef:hover,
 .dshAnnoReplyTag.dshAnnoFormulaRef:hover {
-  background: color-mix(in srgb, var(--dshAnnoFormula) 20%, transparent);
-  text-decoration: none; }
+  text-decoration: underline; text-decoration-thickness: 1px;
+  text-underline-offset: 2px; }
 .dshAnnoUserTag, .dshAnnoReplyTag { color: var(--dshAnnoAccent); cursor: pointer; user-select: none; }
 .dshAnnoUserTag:hover, .dshAnnoReplyTag:hover { text-decoration: underline; }
 .dshAnnoBar, .dshAnnoEditor, .dshAnnoTip, .dshAnnoChooser, .dshAnnoToast {
@@ -107,14 +145,31 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
   max-width: min(460px, calc(100vw - 16px)); max-height: 300px; overflow: auto; overscroll-behavior: contain; }
 .dshAnnoTipNote, .dshAnnoTipContext, .dshAnnoTipQuote { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dshAnnoTipContext { margin-top: 8px; border-top: 1px solid var(--dsw-alias-border-l1, #444);
-  padding-top: 6px; color: var(--dsw-alias-label-secondary, #aaa); font-size: 12px; }
+  padding-top: 6px; font-size: 12px; }
 .dshAnnoTip.is-formula { width: max-content; max-width: min(460px, calc(100vw - 16px)); }
 .dshAnnoTip.is-outline-preview { width: max-content; max-width: min(460px, calc(100vw - 16px)); }
-.dshAnnoTipLead { min-width: 0; font-size: 12px; color: var(--dsw-alias-label-secondary, #b5b5bc);
+.dshAnnoTipLead { min-width: 0; font-size: 12px;
   margin-bottom: 6px; line-height: 1.5; font-weight: 400; overflow-wrap: anywhere; }
 .dshAnnoTipLead p { margin: 0; }
 .dshAnnoTipFormula { overflow-x: auto; overflow-y: hidden; padding: 4px 0;
   max-width: min(420px, calc(100vw - 48px)); }
+/* Hover previews are reading surfaces, not dimmed tooltips: every prose block
+   and the KaTeX formula use the host's primary label colour with no reduced
+   opacity, so a preview matches the reply text it was taken from. Hierarchy
+   inside a preview comes from font size and layout, never from a weaker ink. */
+.dshAnnoTip, .dshAnnoTipLead, .dshAnnoTipQuote, .dshAnnoTipNote, .dshAnnoTipContext,
+.dshAnnoTipFormula, .dshAnnoTip .dshAnnoTipFormula .katex,
+.dshAnnoTip .dshAnnoTipFormula .katex-display {
+  color: var(--dsw-alias-label-primary, inherit); }
+/* The official MarkdownText "compact" root declares its own tertiary label ink.
+   A declaration on that mounted child always outranks the colour a preview card
+   passes down by inheritance, so a Markdown lead, quote or note reads grey while
+   the KaTeX formula beside it stays bright. Every official root mounted in a
+   preview inherits the card ink instead: the doubled attribute keeps this rule
+   (0,3,0) ahead of the host's .markdown.compact pair (0,2,0) whatever the
+   <style> injection order, and inherit keeps the formula rule above in charge. */
+.dshAnnoTip [data-markdown-variant="compact"][data-markdown-variant="compact"] {
+  color: inherit; }
 .dshAnnoChooser { position: fixed; z-index: 1378; width: 300px; max-width: calc(100vw - 16px);
   max-height: 300px; overflow: auto; padding: 6px; }
 .dshAnnoChooserHead { padding: 4px 6px; color: var(--dsw-alias-label-secondary, #aaa); font-size: 11px; }
@@ -395,9 +450,21 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
 .dshAnnoBangPickerOption.is-used .dshAnnoBangPickerToken { color: var(--dshAnnoUiMuted); }
 .dshAnnoBangPickerOption.is-formula .dshAnnoBangPickerToken { color: var(--dshAnnoFormula); }
 .dshAnnoBangPickerLabel, .dshAnnoBangPickerHint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dshAnnoBangPickerHint { grid-column: 2; font-size: 11px; color: var(--dshAnnoUiMuted); }
+.dshAnnoBangPickerHint { grid-column: 2; font-size: 11px; color: var(--dshAnnoUiInk); }
 .dshAnnoBangPickerHint p, .dshAnnoBangPickerLabel p { display: inline; margin: 0; }
 .dshAnnoBangPickerHint .katex, .dshAnnoBangPickerLabel .katex { font-size: 1em; }
+/* A candidate row is a reading surface, not dimmed chrome: the excerpt under a
+   token and the KaTeX preview are body text and take the popup's primary ink
+   (hierarchy stays with font size). The host's official compact Markdown root
+   declares its own tertiary ink on the mounted child, which outranks the colour
+   inherited from the row; the doubled attribute keeps this rule (0,3,0) ahead of
+   the host's .markdown.compact pair (0,2,0) whatever the <style> injection
+   order. Formula tokens keep their own semantic colour. */
+.dshAnnoBangPicker [data-markdown-variant="compact"][data-markdown-variant="compact"] {
+  color: inherit; }
+.dshAnnoBangPickerFormula .katex, .dshAnnoBangPickerFormula .katex-display,
+.dshAnnoBangPickerLabel .katex, .dshAnnoBangPickerHint .katex {
+  color: var(--dshAnnoUiInk); }
 /* Formula candidates render as left-aligned display math in the second column;
    the popup widens for them and a long formula scrolls horizontally. */
 .dshAnnoBangPicker.has-formula { width: 420px; max-width: calc(100vw - 16px); }
@@ -416,6 +483,14 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
   text-align: left !important; white-space: nowrap; }
 .dshAnnoBangPickerFormula .katex-display > .katex > .katex-html {
   display: inline-block !important; text-align: left !important; }
+/* KaTeX places a display tag in an absolutely/flex positioned right-hand box;
+   under the
+   left-aligned inline-block row it would overlap the formula's right edge, so
+   the tag flows inline after the formula instead. */
+.dshAnnoBangPickerFormula .katex-display > .katex > .katex-html > .tag,
+.dshAnnoBangPickerFormula .katex-tag {
+  position: static !important; float: none !important; display: inline-block;
+  margin-left: 1.2em; }
 
 /* Fixed-pitch navigation aligned with TurnNavigator.module.css.
    Keep the official rail mounted and measurable for @tanstack/react-virtual
@@ -431,11 +506,23 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
    \`.slot\` (z-index 7): above code-block banners (6), below the composer (9). */
 .dshAnnoOutline.is-anchored { position: absolute; left: 12px; z-index: 7; }
 .dshAnnoOutlineTicks {
-  position: absolute; top: 50%; left: 0; width: 100%; padding: 4px 0; transform: translateY(-50%);
-  max-height: min(max(0px, calc(100vh - 220px)), 420px, 100%);
+  position: absolute; top: 50%; left: 0; width: 100%; padding: 1px 0; transform: translateY(-50%);
+  max-height: min(max(0px, calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 64px)), 420px, 100%);
   overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; pointer-events: auto;
 }
 .dshAnnoOutlineTicks::-webkit-scrollbar { display: none; }
+.dshAnnoOutlineTicks.is-fade-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%);
+}
+.dshAnnoOutlineTicks.is-fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
+.dshAnnoOutlineTicks.is-fade-top.is-fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+}
 .dshAnnoOutline button.dshAnnoOutlineTick {
   display: flex; align-items: center; gap: 2px; width: 100%; height: 10px;
   padding: 0; border-radius: var(--dsw-radius-sm, 4px);
@@ -477,7 +564,7 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
 .dshAnnoOutline [data-anno-kind="sent"] { --dshAnnoUiKind: var(--dshAnnoUiGreen); }
 .dshAnnoOutline [data-anno-kind="note"] { --dshAnnoUiKind: var(--dsw-alias-state-warn-primary, var(--dshAnnoUiAmber)); }
 .dshAnnoOutlineCard {
-  position: absolute; left: calc(100% + 10px); box-sizing: border-box;
+  position: absolute; left: 26px; box-sizing: border-box;
   width: 280px; max-width: calc(100vw - 64px);
   padding: 10px 12px; border: 0;
   border-radius: var(--dsw-radius-lg, 12px);
@@ -710,6 +797,7 @@ sup.dshAnnoTag.dshAnnoFormulaTag:hover { opacity: 1; }
   50% { opacity: .35; }
 }
 @media (prefers-reduced-motion: reduce) {
+  sup.dshAnnoTag.dshAnnoFormulaTag,
   .dshAnnoStagingCapsule,
   .dshAnnoOutlineTick::before,
   .dshAnnoOutlineTick.is-busy::before,

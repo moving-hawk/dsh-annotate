@@ -49,36 +49,13 @@ function createComposer(host, lifetime, store, actions) {
     return end;
   }
 
-  // Apply edits right-to-left so earlier clipboard offsets are still valid.
-  // Each edit uses the latest revision, and leaves other sources' nodes intact.
-  function editDraft(shell, snapshot, units, edits, fallback) {
-    if (!edits.length || !units || isFrozenPhase(snapshot.phase)) return false;
-    var current = snapshot;
-    for (var i = edits.length - 1; i >= 0; i--) {
-      var edit = edits[i];
-      var liveUnits = projection(shell, current);
-      if (!liveUnits || isFrozenPhase(current.phase)) return false;
-      var span = draftSpanToDetect(current, edit.start, edit.end, liveUnits);
-      if (!host.insertText(shell, edit.text, span)) {
-        // A present, rejecting CAS endpoint must not be bypassed; compatibility
-        // shells without one can fall back before any partial edit.
-        return i === edits.length - 1 && typeof shell.insertText !== 'function' &&
-            writeDraftText(shell, snapshot, fallback, units);
-      }
-      if (i > 0) {
-        current = host.readSnapshot(shell);
-        if (!current) return false;
-      }
-    }
-    return true;
-  }
-
-  function rewriteDraftTags(changes, removeId) {
-    var shell = currentShell(), snapshot = host.readSnapshot(shell);
-    if (!snapshot || isFrozenPhase(snapshot.phase)) return false;
-    var units = projection(shell, snapshot);
-    if (!units) return false;
-    var draft = String(snapshot.draft || ''), edits = [],
+  // Draft `!id!` tokens a rewrite may touch: the same scan and atomic skip
+  // rules as rewriteDraftTags. Shares them with the "does this draft care?"
+  // pre-flight checks, so a token inside a Quote, command, or foreign node is
+  // never counted as affected (and then silently skipped by the rewrite).
+  function editableDraftTokens(snapshot, units) {
+    if (!snapshot || !units) return [];
+    var draft = String(snapshot.draft || ''), tokens = [],
         re = /!(F\d+-\d+|N?\d+-\d+)!/g, match;
     while ((match = re.exec(draft)) !== null) {
       var id = match[1], start = match.index, end = re.lastIndex;
@@ -87,20 +64,194 @@ function createComposer(host, lifetime, store, actions) {
             !(unit.source === 'annotate' && unit.ref === id && unit.offset === start &&
               unit.offset + unit.length === end);
       })) continue;
-      if (id === removeId) {
-        end = retainedSeparatorStart(draft, start, end, units);
-        edits.push({start: start, end: end, text: ''});
-      } else {
-        var next = applyTagChanges(match[0], '', changes);
-        if (next !== match[0]) edits.push({start: start, end: end, text: next});
+      tokens.push({id: id, start: start, end: end, text: match[0]});
+    }
+    return tokens;
+  }
+
+  // Undo the spans a failed pass already rewrote. They were applied
+  // right-to-left, so restoring them left-to-right puts every span back at its
+  // original offset. A span whose text no longer matches was changed by
+  // someone else: stop instead of overwriting that concurrent edit.
+  function revertDraftEdits(shell, edits, oldTexts, from) {
+    for (var k = from; k < edits.length; k++) {
+      var edit = edits[k], oldText = oldTexts[k];
+      var cur = host.readSnapshot(shell);
+      if (!cur || isFrozenPhase(cur.phase)) return false;
+      if (String(cur.draft || '').slice(edit.start, edit.start + edit.text.length) !== edit.text)
+        return false;
+      var curUnits = projection(shell, cur);
+      if (!curUnits) return false;
+      var span = draftSpanToDetect(cur, edit.start, edit.start + edit.text.length, curUnits);
+      if (!host.insertText(shell, oldText, span)) return false;
+    }
+    return true;
+  }
+
+  // Apply edits right-to-left so earlier clipboard offsets are still valid.
+  // Each edit uses the latest revision, and leaves other sources' nodes intact.
+  // A failure mid-way is not a partial rename: the applied spans are restored
+  // before reporting the failure, so the draft keeps its original ids.
+  function editDraft(shell, snapshot, units, edits, fallback) {
+    if (!edits.length || !units || isFrozenPhase(snapshot.phase)) return false;
+    var current = snapshot;
+    var oldTexts = edits.map(function(edit) {
+      return String(snapshot.draft || '').slice(edit.start, edit.end);
+    });
+    for (var i = edits.length - 1; i >= 0; i--) {
+      var edit = edits[i];
+      var liveUnits = projection(shell, current);
+      if (!liveUnits || isFrozenPhase(current.phase)) {
+        revertDraftEdits(shell, edits, oldTexts, i + 1);
+        return false;
+      }
+      var span = draftSpanToDetect(current, edit.start, edit.end, liveUnits);
+      if (!host.insertText(shell, edit.text, span)) {
+        // A present, rejecting CAS endpoint must not be bypassed; compatibility
+        // shells without one can fall back before any partial edit.
+        var applied = i === edits.length - 1 && typeof shell.insertText !== 'function' &&
+            writeDraftText(shell, snapshot, fallback, units);
+        if (!applied) revertDraftEdits(shell, edits, oldTexts, i + 1);
+        return !!applied;
+      }
+      if (i > 0) {
+        current = host.readSnapshot(shell);
+        if (!current) {
+          revertDraftEdits(shell, edits, oldTexts, i);
+          return false;
+        }
       }
     }
+    return true;
+  }
+
+  function rewriteDraftTags(changes, removeId, requireEdit) {
+    var shell = currentShell(), snapshot = host.readSnapshot(shell);
+    if (!snapshot || isFrozenPhase(snapshot.phase)) return false;
+    var units = projection(shell, snapshot);
+    if (!units) return false;
+    var draft = String(snapshot.draft || ''), edits = [];
+    editableDraftTokens(snapshot, units).forEach(function(token) {
+      var start = token.start, end = token.end;
+      if (token.id === removeId) {
+        end = retainedSeparatorStart(draft, start, end, units);
+        edits.push({start: start, end: end, text: ''});
+        return;
+      }
+      var next = applyTagChanges(token.text, '', changes);
+      if (next !== token.text) edits.push({start: start, end: end, text: next});
+    });
+    // A draft with nothing to rewrite is not a failed rewrite; only the chip
+    // unbind paths that must really detach one token require an edit.
+    if (!edits.length) return !requireEdit;
     var fallback = draft;
     for (var i = edits.length - 1; i >= 0; i--)
       fallback = fallback.slice(0, edits[i].start) + edits[i].text + fallback.slice(edits[i].end);
     var applied = editDraft(shell, snapshot, units, edits, fallback);
-    if (edits.length) scheduleChipScan();
+    scheduleChipScan();
     return applied;
+  }
+
+  function tagPosition(id) {
+    var match = /^(N?)(\d+)-(\d+)$/.exec(String(id == null ? '' : id));
+    if (!match) return null;
+    return {note: match[1] === 'N', turn: Number(match[2]), c: Number(match[3])};
+  }
+
+  // Predict the exact {oldId: newId} map `store.remove(item.id)` will produce,
+  // mirroring `renumberGroup` in core.js so pre-flight checks match the store.
+  function predictedRenumberChanges(item) {
+    if (!item || typeof store.list !== 'function') return null;
+    var note = isNote(item), list = store.list(), group = [], offset = 0;
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i];
+      if (!entry || entry.id === item.id) continue;
+      if (isNote(entry) !== note || entry.turn !== item.turn) continue;
+      if (!note && entry.sentAt) {
+        if (entry.c > offset) offset = entry.c;
+        continue;
+      }
+      group.push(entry);
+    }
+    group.sort(function(a, b) {
+      return (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) ||
+          (Number(a.c) || 0) - (Number(b.c) || 0) ||
+          (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
+    });
+    var changes = /** @type {Record<string, string>} */ (Object.create(null));
+    for (var j = 0; j < group.length; j++) {
+      var c = offset + j + 1;
+      var nextId = (note ? 'N' : '') + item.turn + '-' + c;
+      if (group[j].c !== c || group[j].id !== nextId) changes[group[j].id] = nextId;
+    }
+    return changes;
+  }
+
+  function draftHasContent(snapshot) {
+    if (!snapshot) return false;
+    if (typeof snapshot.draft !== 'string' || snapshot.draft.length > 0) return true;
+    return Array.isArray(snapshot.occurrences) && snapshot.occurrences.length > 0;
+  }
+
+  function rawDraftMentionsAffected(snapshot, item, changes) {
+    var draft = String(snapshot && snapshot.draft || '');
+    var re = /!(F\d+-\d+|N?\d+-\d+)!/g, match;
+    while ((match = re.exec(draft)) !== null) {
+      if (match[1] === item.id || (changes && changes[match[1]])) return true;
+    }
+    var occurrences = Array.isArray(snapshot && snapshot.occurrences) ? snapshot.occurrences : [];
+    return occurrences.some(function(occ) {
+      return occ && occ.source === 'annotate' &&
+          (occ.ref === item.id || (changes && !!changes[occ.ref]));
+    });
+  }
+
+  // A renumber only rewrites draft tags that name a record which actually
+  // moves. `!id!` tags are the only draft state at risk, so guard the store
+  // mutation when one of them is present and would change. When the draft is
+  // non-empty and its projection is unavailable (`units === null`), fail closed
+  // whenever removing `item` would renumber sibling records or the raw draft
+  // mentions an affected id, so deleteAnno never mutates the store past an
+  // unwritable draft.
+  function draftRenumberAffected(shell, snapshot, item) {
+    if (!snapshot || !item) return false;
+    var note = isNote(item);
+    var changes = predictedRenumberChanges(item);
+    var units = projection(shell, snapshot);
+    if (!units) {
+      if (!draftHasContent(snapshot)) return false;
+      if (typeof snapshot.draft !== 'string') return true;
+      if (!changes || Object.keys(changes).length > 0) return true;
+      return rawDraftMentionsAffected(snapshot, item, changes);
+    }
+    return editableDraftTokens(snapshot, units).some(function(token) {
+      if (token.id === item.id) return true;
+      if (changes) return !!changes[token.id];
+      var position = tagPosition(token.id);
+      if (!position || position.note !== note || position.turn !== item.turn ||
+          position.c <= item.c) return false;
+      var target = typeof store.get === 'function' ? store.get(token.id) : null;
+      return !!target && isNote(target) === note && (note || !target.sentAt);
+    });
+  }
+
+  // A draft rewrite needs a live, editable shell: never mutate the store first
+  // and then discover the draft cannot be updated.
+  function draftWritable(shell, snapshot) {
+    return !!snapshot && !isFrozenPhase(snapshot.phase) && !!projection(shell, snapshot);
+  }
+
+  function undoSnapshot() {
+    return typeof store.snapshotData === 'function' ? store.snapshotData() : null;
+  }
+
+  function restoreUndo(snapshot) {
+    if (!snapshot || typeof store.restoreData !== 'function') return false;
+    try {
+      return store.restoreData(snapshot) !== false;
+    } catch (_) {
+      return false;
+    }
   }
 
   function findOccurrence(snapshot, id, wanted) {
@@ -124,75 +275,62 @@ function createComposer(host, lifetime, store, actions) {
         draft.slice(0, start) + draft.slice(end));
   }
 
-  function draftStillReferences(id) {
-    var shell = currentShell(), snapshot = host.readSnapshot(shell);
-    if (!snapshot) return true;  // Do not delete on an unverifiable draft.
-    if ((snapshot.occurrences || []).some(function(o) { return o.source === 'annotate' && o.ref === id; }))
-      return true;
-    var units = projection(shell, snapshot);
-    if (!units) return true;
-    var token = '!' + id + '!', draft = String(snapshot.draft || ''), at = -1;
-    while ((at = draft.indexOf(token, at + 1)) >= 0) {
-      if (!overlapsAtomic(units, at, at + token.length)) return true;
-    }
-    return false;
-  }
-
-  function deleteAnno(id, anchorEl, occurrence) {
+  function deleteAnno(id, _anchorEl, occurrence) {
     if (!id) return false;
-    var anchorRect = actions.anchorRectOf(anchorEl);
     actions.detectSent();
     // A formula clip is not a stored annotation record: deleting its chip is
     // only an unbind of this draft occurrence, never a record removal.
     if (isFormulaId(id)) {
-      var unbound = occurrence ? unlinkOccurrence(id, occurrence) : rewriteDraftTags(null, id);
-      if (unbound) {
-        actions.onDeleted();
-        actions.toast('已移除公式引用 !' + id + '!', anchorEl, anchorRect);
-      }
+      var unbound = occurrence ? unlinkOccurrence(id, occurrence) : rewriteDraftTags(null, id, true);
+      if (unbound) actions.onDeleted();
       actions.scheduleChipDock(40);
       return !!unbound;
     }
     var item = store.get(id);
     if (occurrence && !unlinkOccurrence(id, occurrence)) return false;
     if (!item) {
-      var stale = occurrence || rewriteDraftTags(null, id);
-      if (stale) actions.toast('已移除失效引用 !' + id + '!', anchorEl, anchorRect);
+      var stale = occurrence || rewriteDraftTags(null, id, true);
       actions.scheduleChipDock(40);
       return !!stale;
     }
-    if ((isQuestion(item) && item.sentAt) || (occurrence && draftStillReferences(id))) {
-      var unlinked = occurrence || rewriteDraftTags(null, id);
-      if (unlinked && item.sentAt) {
-        actions.onDeleted();
-        actions.toast('已移除引用 !' + id + '!，已发送的追问记录保留', anchorEl, anchorRect);
-      }
+    // Clicking the composer chip × only unlinks that draft chip; the stored
+    // question or note record always stays intact.
+    if (occurrence) {
+      actions.onDeleted();
+      actions.scheduleChipDock(40);
+      return true;
+    }
+    if (isQuestion(item) && item.sentAt) {
+      var unlinked = rewriteDraftTags(null, id, true);
+      if (unlinked) actions.onDeleted();
       actions.scheduleChipDock(40);
       return !!unlinked;
     }
+    var shell = currentShell(), snapshot = shell ? host.readSnapshot(shell) : null;
+    var affected = draftRenumberAffected(shell, snapshot, item);
+    if (affected && !draftWritable(shell, snapshot)) return false;
+    var undo = affected ? undoSnapshot() : null;
     var changes;
     try { changes = store.remove(item.id); } catch (_) { return false; }
     if (changes === false || changes == null) return false;
-    rewriteDraftTags(changes, occurrence ? null : item.id);
+    // `changes` (not the pre-flight guess) is authoritative: a no-op rewrite
+    // must not be reported as failure and roll the delete back.
+    var rewritten = rewriteDraftTags(changes, item.id);
+    if (affected && rewritten === false) {
+      restoreUndo(undo);
+      return false;
+    }
     actions.onDeleted();
-    return true;
-  }
-
-  function movePendingTo(turn) {
-    var changes;
-    try { changes = store.movePendingTo(turn); } catch (_) { return false; }
-    if (!changes) return false;
-    rewriteDraftTags(changes);
     return true;
   }
 
   // The codec expands a chip into the annotation's reference block (which
   // ends with a newline), so the user's text becomes the next-line comment.
   //
-  // Referencing an already-sent question cannot reuse its number: the record
-  // belongs to an older question turn. The send path creates the current-turn
-  // copy once and serializes the new id, so the source marker and the message
-  // reference share one cluster with the old record.
+  // Referencing an already-sent question cannot reuse its number: the sent
+  // record is immutable history. The send path creates a new pending copy under
+  // the anchor's source turn once and serializes the new id, so the source
+  // marker and the message reference share one cluster with the old record.
   //
   // A private note index (`!N2-1!`) is copied the same way when the send
   // happens before the chip scan replaced it: the message carries the new
@@ -205,19 +343,15 @@ function createComposer(host, lifetime, store, actions) {
     if (isNote(item)) {
       var noteCopy = noteCodecCopy(item);
       if (!noteCopy) return '';
-      actions.rememberInflightRef(noteCopy.id);
       var body = String(item.note || '').trim();
       return ' ' + annotationRowText(noteCopy) + (body ? body + '\n' : '');
     }
     if (!isQuestion(item)) return '';
     var target = item;
     if (item.sentAt) {
-      var copyId = requoteToCurrentTurn(item.id);
+      var copyId = requoteToSourceTurn(item.id);
       if (copyId) target = store.get(copyId) || item;
     }
-    // The host is serializing this exact id into the prompt now. Keep it out of
-    // renumbering until the sent message (or its echo) is observable.
-    actions.rememberInflightRef(target.id);
     return ' ' + annotationRowText(target);
   }
 
@@ -231,8 +365,8 @@ function createComposer(host, lifetime, store, actions) {
     };
   }
 
-  // A pending current-turn copy of one sent question, created by an earlier
-  // attempt at this send (the codec is retried, the draft is kept on failure).
+  // A pending copy of one sent question, created by an earlier attempt at this
+  // send (the codec is retried, the draft is kept on failure).
   function pendingRequoteOf(id) {
     var pending = store.pending();
     for (var i = pending.length - 1; i >= 0; i--) {
@@ -242,16 +376,16 @@ function createComposer(host, lifetime, store, actions) {
     return null;
   }
 
-  // Create (or reuse) the current-turn copy of a sent question. The copy keeps
-  // the old anchor and chains previousTags, while the old record stays
-  // untouched. Returns the copy id, or '' when the record is not a sent
+  // Create (or reuse) a pending copy of a sent question under its source turn.
+  // The copy keeps the old anchor and chains previousTags, while the old record
+  // stays untouched. Returns the copy id, or '' when the record is not a sent
   // question.
-  function requoteToCurrentTurn(id) {
+  function requoteToSourceTurn(id) {
     var item = store.get(id);
     if (!isQuestion(item) || !item.sentAt) return '';
     var target = pendingRequoteOf(item.id);
     if (!target) {
-      var turn = host.lastTurn() + 1;
+      var turn = (item.anchor && item.anchor.sourceTurn) || item.turn || host.lastTurn() || 1;
       var tag = store.nextTag(turn, 'question');
       target = store.add({
         id: tag.id,
@@ -278,11 +412,11 @@ function createComposer(host, lifetime, store, actions) {
   }
 
   function noteCopyCandidate(note) {
-    var turn = host.lastTurn() + 1;
+    var turn = (note.anchor && note.anchor.sourceTurn) || note.turn || host.lastTurn() || 1;
     var tag = store.nextTag(turn, 'question');
     return {id: tag.id, turn: turn, c: tag.c, type: 'question', sentAt: null,
       createdAt: Date.now(), updatedAt: Date.now(), note: '',
-      anchor: JSON.parse(JSON.stringify(note.anchor)), previousTags: []};
+      anchor: JSON.parse(JSON.stringify(note.anchor || {})), previousTags: []};
   }
 
   function noteCodecCopy(note) {
@@ -472,7 +606,7 @@ function createComposer(host, lifetime, store, actions) {
   function reset() { scanBlock = null; noteCodecCopies.clear(); }
 
   return {register: registerAnnotationSource, scan: scanChips, schedule: scheduleChipScan,
-    onInput: onComposerInput, reset: reset, deleteAnno: deleteAnno, movePendingTo: movePendingTo};
+    onInput: onComposerInput, reset: reset, deleteAnno: deleteAnno};
 }
 
 function isFrozenPhase(phase) {
