@@ -64,6 +64,7 @@ exports.__internals = {
   formulaReaderItem: formulaReaderItem,
   collectDomFormulas: collectDomFormulas,
   buildFormulaMap: buildFormulaMap,
+  formulaDisplayUnambiguous: formulaDisplayUnambiguous,
   formulaListOf: formulaListOf,
   createFormulaJump: createFormulaJump,
   formulaInteractionTarget: formulaInteractionTarget,

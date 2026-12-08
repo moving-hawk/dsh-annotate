@@ -211,7 +211,11 @@ function registerAnnotationHistory(host, store, actions) {
 
     function saveEdit() {
       if (!editing) return;
-      store.updateNote(editing.id, editing.text);
+      if (store.updateNote(editing.id, editing.text) === false) {
+        // Keep the edit box open with its text: the record was not persisted.
+        actions.toast(t('editor.saveFailed'));
+        return;
+      }
       setEditing(null);
       actions.decorateAll();
     }

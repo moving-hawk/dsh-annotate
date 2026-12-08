@@ -230,10 +230,18 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     var payload = state.editorPayload;
     if (!payload) return;
     var value = String(note == null ? '' : note);
+    var stored = false;
     if (payload.mode === 'edit' && payload.anno && isNote(payload.anno)) {
-      store.updateNote(payload.anno.id, value);
+      stored = store.updateNote(payload.anno.id, value) !== false;
     } else if (payload.mode === 'new' && payload.type === 'note' && payload.anchor) {
-      actions.addAnnotation(payload.anchor, value, [], 'note');
+      stored = !!actions.addAnnotation(payload.anchor, value, [], 'note');
+    }
+    if (!stored) {
+      // The write failed (quota, storage unavailable, a throwing shim): keep the
+      // editor open with the typed text instead of discarding a note the user
+      // cannot recover, and say why once.
+      toast(t('editor.saveFailed'), state.editor, anchorRectOf(state.editor));
+      return;
     }
     closeEditor();
     actions.decorateAll();

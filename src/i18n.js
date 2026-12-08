@@ -130,6 +130,9 @@ var I18N_DICTS = {
     'editor.hint': 'Ctrl+Enter 保存 · Esc 取消',
     'editor.cancel': '取消',
     'editor.save': '保存',
+    'editor.saveFailed': '保存失败：本地存储写入被拒绝，内容仍保留在编辑框',
+    'draft.detachFirst': '草稿里还引用着这一轮的批注：先在草稿中删掉相关编号，再删除批注',
+    'draft.unreadable': '读不到当前草稿，暂不能删除会改号的批注，请稍后重试',
 
     // ---- hover tip and cluster chooser ----
     'tip.head': '{kind} {id} · ',
@@ -150,6 +153,7 @@ var I18N_DICTS = {
     'selection.formulaCopied': '该公式选区无法精确转换为源码，已复制完整公式',
     'selection.copyFailed': '复制失败，请使用 Ctrl/Cmd+C',
     'selection.copyHint': '请使用 Ctrl/Cmd+C 复制当前选区',
+    'selection.createFailed': '创建失败：本地存储写入被拒绝',
     'jump.formulaUnfoldFailed': '目标公式所在步骤未能展开，请检查折叠状态',
     'jump.formulaMissing': '未找到公式 !{id}!，可能已随会话切换失效',
     'jump.formulaNotLoaded': '目标公式尚未加载，请先向上滚动到第{turn}轮',
@@ -306,6 +310,9 @@ var I18N_DICTS = {
     'editor.hint': 'Ctrl+Enter saves · Esc cancels',
     'editor.cancel': 'Cancel',
     'editor.save': 'Save',
+    'editor.saveFailed': 'Save failed: local storage refused the write; your text is kept',
+    'draft.detachFirst': 'The draft still references this turn: remove those IDs from the draft, then delete the annotation',
+    'draft.unreadable': 'The current draft cannot be read, so a renumbering delete is refused for now; try again shortly',
 
     // ---- hover tip and cluster chooser ----
     'tip.head': '{kind} {id} · ',
@@ -326,6 +333,7 @@ var I18N_DICTS = {
     'selection.formulaCopied': 'This formula selection cannot be mapped to source exactly; the whole formula was copied',
     'selection.copyFailed': 'Copy failed; use Ctrl/Cmd+C',
     'selection.copyHint': 'Use Ctrl/Cmd+C to copy the current selection',
+    'selection.createFailed': 'Create failed: local storage refused the write',
     'jump.formulaUnfoldFailed': 'The step holding the target formula did not expand; check the collapsed state',
     'jump.formulaMissing': 'Formula !{id}! was not found; it may be gone after a session switch',
     'jump.formulaNotLoaded': 'The target formula is not loaded yet; scroll up to turn {turn} first',

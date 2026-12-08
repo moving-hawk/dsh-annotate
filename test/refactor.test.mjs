@@ -284,7 +284,7 @@ function composerHarness(options = {}) {
     }
     return ran;
   }
-  return {composer, host, store, calls, actions, snapshot: () => snapshot, timers, runTimers};
+  return {composer, host, store, calls, actions, core, snapshot: () => snapshot, timers, runTimers};
 }
 
 const pendingQuestion = (id, turn, c, createdAt) => ({
@@ -293,6 +293,33 @@ const pendingQuestion = (id, turn, c, createdAt) => ({
 });
 const sentQuestion = (id, turn, c, createdAt) => ({
   ...pendingQuestion(id, turn, c, createdAt), sentAt: createdAt + 1
+});
+
+test('composer: a refused note-copy write leaves the draft and the record set intact', () => {
+  const note = {
+    id: 'N2-1', turn: 2, c: 1, type: 'note', createdAt: 3, updatedAt: 3, sentAt: null,
+    note: 'note body', anchor: {sourceTurn: 2, quote: 'turn two passage'}
+  };
+  const h = composerHarness({draft: '!N2-1!', lastTurn: 2, items: [note]});
+  const storage = h.core.localStorage;
+  const original = storage.setItem;
+  storage.setItem = () => { throw new Error('QuotaExceededError'); };
+  try {
+    h.composer.scan();
+    assert.deepEqual(h.store.list().map(item => item.id), ['N2-1'],
+        'the copy is not created when storage refuses the write');
+    assert.equal(h.snapshot().draft, '!N2-1!', 'the draft keeps the note index');
+    assert.equal(h.actions.toasts.length, 1, 'and the failure is reported once');
+  } finally {
+    storage.setItem = original;
+  }
+  // The same scan succeeds once storage accepts writes again: the copy exists
+  // before the draft names it, and the record is readable back.
+  h.composer.scan();
+  assert.deepEqual(h.store.list().map(item => item.id).sort(), ['2-1', 'N2-1']);
+  assert.equal(h.snapshot().draft, '!2-1! note body');
+  const stored = JSON.parse(storage.getItem('dsh-annotate/v1/synthetic'));
+  assert.deepEqual(stored.items.map(item => item.id).sort(), ['2-1', 'N2-1']);
 });
 
 test('composer: !all! expands every pending question and then chips each token', () => {
@@ -364,7 +391,10 @@ test('composer: an always-rejecting shell is retried at most CHIP_RETRIES times'
   assert.equal(h.snapshot().draft, '!2-1!');
 });
 
-test('composer: deleting a note rewrites N-prefixed draft tokens after renumbering', () => {
+test('composer: a delete that would renumber a draft reference is refused', () => {
+  // The host offers no guaranteed semantic draft rollback, so the plugin never
+  // rewrites the draft for a record deletion: it asks for the reference to be
+  // removed first, which keeps memory, disk and draft in one consistent state.
   const h = composerHarness({
     draft: '看 !N1-2!',
     items: [
@@ -374,10 +404,20 @@ test('composer: deleting a note rewrites N-prefixed draft tokens after renumberi
         note: 'b', anchor: {quote: 'qb'}}
     ]
   });
-  assert.equal(h.composer.deleteAnno('N1-1'), true);
-  assert.equal(h.snapshot().draft, '看 !N1-1!');
-  assert.equal(h.store.get('N1-2'), null);
-  assert.equal(h.store.get('N1-1').note, 'b');
+  assert.equal(h.composer.deleteAnno('N1-1'), false);
+  assert.equal(h.snapshot().draft, '看 !N1-2!', 'the draft is untouched');
+  assert.equal(h.store.get('N1-1').note, 'a');
+  assert.equal(h.store.get('N1-2').note, 'b');
+  assert.equal(h.actions.toasts.length, 1, 'the refusal explains itself');
+  // Without a reference in the draft the same delete is a single store write.
+  const clean = composerHarness({
+    draft: '没有引用',
+    items: [noteRecord('N1-1', 1, 1, 'a'), noteRecord('N1-2', 2, 2, 'b')]
+  });
+  assert.equal(clean.composer.deleteAnno('N1-1'), true);
+  assert.equal(clean.store.get('N1-2'), null);
+  assert.equal(clean.store.get('N1-1').note, 'b');
+  assert.deepEqual(clean.actions.toasts, []);
 });
 
 function noteRecord(id, c, createdAt, note) {
@@ -387,20 +427,20 @@ function noteRecord(id, c, createdAt, note) {
   };
 }
 
-test('composer: a rejected draft rewrite rolls a renumbering delete back', () => {
+test('composer: a delete mentioning the record itself in the draft is refused too', () => {
   let deleted = 0;
   const h = composerHarness({
-    draft: '看 !N1-2!',
+    draft: '看 !N1-1!',
     items: [noteRecord('N1-1', 1, 1, 'a'), noteRecord('N1-2', 2, 2, 'b')],
     insertText: () => false
   });
   h.actions.onDeleted = () => { deleted += 1; };
   assert.equal(h.composer.deleteAnno('N1-1'), false);
-  assert.equal(deleted, 0, 'a rolled-back delete must not report onDeleted');
+  assert.equal(deleted, 0, 'a refused delete must not report onDeleted');
   assert.equal(h.store.get('N1-1').note, 'a');
   assert.equal(h.store.get('N1-2').note, 'b');
-  assert.equal(h.snapshot().draft, '看 !N1-2!');
-  assert.deepEqual(h.actions.toasts, []);
+  assert.equal(h.snapshot().draft, '看 !N1-1!');
+  assert.equal(h.actions.toasts.length, 1);
 });
 
 test('composer: a frozen draft blocks a renumbering delete before the store changes', () => {
@@ -428,9 +468,9 @@ test('composer: an unaffected draft still deletes normally in a frozen phase', (
   assert.equal(h.snapshot().draft, '与编号无关的文字');
 });
 
-test('composer: movePendingTo is removed and same-turn delete keeps sent questions intact', () => {
+test('composer: movePendingTo is removed and a draft-free delete keeps sent questions intact', () => {
   const h = composerHarness({
-    draft: '看 !1-1! 与 !1-3!',
+    draft: '看 !1-1!',
     items: [
       sentQuestion('1-1', 1, 1, 10),
       pendingQuestion('1-2', 1, 2, 20),
@@ -439,11 +479,13 @@ test('composer: movePendingTo is removed and same-turn delete keeps sent questio
   });
   assert.equal(h.composer.movePendingTo, undefined);
   assert.equal(h.store.movePendingTo, undefined);
+  // Deleting the pending 1-2 renumbers the unsent 1-3 onto 1-2; the draft only
+  // names the sent 1-1, so nothing in it moves.
   assert.equal(h.composer.deleteAnno('1-2'), true);
   assert.equal(h.store.get('1-1').sentAt, 11);
   assert.equal(h.store.get('1-2').createdAt, 30);
   assert.equal(h.store.get('1-3'), null);
-  assert.equal(h.snapshot().draft, '看 !1-1! 与 !1-2!');
+  assert.equal(h.snapshot().draft, '看 !1-1!');
   assert.deepEqual(h.store.nextTag(1, 'question'), {turn: 1, c: 3, id: '1-3'});
 });
 
@@ -562,6 +604,47 @@ test('composer: unavailable draftProjection fails closed on deleteAnno and rolls
   assert.equal(race.store.get('1-1').createdAt, 10);
   assert.equal(race.store.get('1-2').createdAt, 20);
   assert.equal(race.snapshot().draft, '看 !1-2!');
+});
+
+test('composer: a three-record turn never lets a draft token outlive its record', () => {
+  // A/B/C in one turn: deleting A without touching the draft would move B and C
+  // onto the ids the draft still names, so the delete is refused up front and
+  // the user is asked to remove the references first.
+  const notes = [1, 2, 3].map(c => noteRecord('N1-' + c, c, c * 10, String.fromCharCode(96 + c)));
+  const h = composerHarness({draft: '看 !N1-2! 与 !N1-3!', items: notes});
+  assert.equal(h.composer.deleteAnno('N1-1'), false);
+  assert.deepEqual(h.store.list().map(entry => entry.id), ['N1-1', 'N1-2', 'N1-3']);
+  assert.equal(h.snapshot().draft, '看 !N1-2! 与 !N1-3!');
+  assert.equal(h.actions.toasts.length, 1);
+  // With both references removed from the draft the delete proceeds.
+  h.snapshot().draft = '看 其它内容';
+  assert.equal(h.composer.deleteAnno('N1-1'), true);
+  assert.deepEqual(h.store.list().map(entry => entry.id), ['N1-1', 'N1-2']);
+  assert.equal(h.store.get('N1-1').note, 'b', 'B keeps its own content under the freed id');
+  assert.equal(h.snapshot().draft, '看 其它内容', 'a draft without affected references is untouched');
+});
+
+test('composer: every record delete needs a readable draft', () => {
+  // A host rebind or a failed read returns no snapshot; that is not the same as
+  // an empty draft, so a delete that would release an id is refused.
+  const items = [noteRecord('N1-1', 1, 1, 'a'), noteRecord('N1-2', 2, 2, 'b')];
+  const blind = composerHarness({draft: '看 !N1-2!', items});
+  blind.host.readSnapshot = () => null;
+  assert.equal(blind.composer.deleteAnno('N1-1'), false);
+  assert.equal(blind.store.get('N1-1').note, 'a');
+  assert.equal(blind.store.get('N1-2').note, 'b');
+  assert.equal(blind.actions.toasts.length, 1, 'the refusal is visible');
+  // Even a delete that renumbers nothing frees an id the store may hand to the
+  // next record, so a blind delete is refused as well.
+  const solo = composerHarness({draft: '没有引用', items: [noteRecord('N2-1', 1, 5, 'only')]});
+  solo.host.readSnapshot = () => null;
+  assert.equal(solo.composer.deleteAnno('N2-1'), false);
+  assert.equal(solo.store.get('N2-1').note, 'only');
+  assert.equal(solo.actions.toasts.length, 1);
+  // With a readable draft the same delete proceeds.
+  solo.host.readSnapshot = () => ({draft: '没有引用', draftRev: 1, phase: 'idle', occurrences: []});
+  assert.equal(solo.composer.deleteAnno('N2-1'), true);
+  assert.equal(solo.store.get('N2-1'), null);
 });
 
 test('composer: requote and note copy allocate under anchor.sourceTurn with fallbacks', async () => {
@@ -1005,6 +1088,54 @@ test('receipts: a whitespace-normalized sent row is detected through the loose f
   assert.ok(marked && marked.sentAt != null, 'the loose row still counts as a send receipt');
   assert.equal(marked.note, '这是评论', 'the typed comment is backfilled from the loose row');
   assert.equal(h.state.backfills, 1);
+});
+
+test('receipts: a refused write keeps the same receipt retryable until it lands', () => {
+  // A local echo is already a send receipt, but only the durable user node can
+  // name its turn. The first attempt meets refused storage; the retry must land
+  // the turn and the comment from the same node, with no remount.
+  const sent = '!2-1! “quote 2-1”\n\n这是评论';
+  let snapshot = null;
+  let echoes = ['!2-1! “quote 2-1”\n\n先看这个'];
+  const h = receiptSessionHarness({
+    lastTurn: 4,
+    items: [pendingQuestion('2-1', 2, 1, 10)],
+    snapshot: () => snapshot,
+    pendingSubmissionTexts: () => echoes
+  });
+  const storage = h.localStorage;
+  const original = storage.setItem;
+  h.start();
+  const echoed = h.store.get('2-1');
+  assert.ok(echoed.sentAt != null, 'the echo is the first receipt');
+  assert.equal(echoed.sentTurn, undefined);
+  storage.setItem = () => { throw new Error('QuotaExceededError'); };
+  try {
+    echoes = [];
+    snapshot = {
+      order: ['u6'],
+      nodes: new Map([['u6', {
+        kind: 'user',
+        location: {turn: 6},
+        data: {content: [{type: 'text', text: sent}]}
+      }]])
+    };
+    h.tick();
+    const refused = h.store.get('2-1');
+    assert.equal(refused.sentTurn, undefined, 'a refused write records no turn');
+    assert.equal(refused.note, '先看这个', 'and no comment is overwritten');
+  } finally {
+    storage.setItem = original;
+  }
+  // Same receipt, no new DOM: the retained job retries and now persists.
+  h.tick();
+  const recovered = h.store.get('2-1');
+  assert.equal(recovered.sentTurn, 6, 'the same receipt lands its turn after recovery');
+  assert.equal(recovered.note, '这是评论', 'and its comment');
+  const stored = JSON.parse(storage.getItem('dsh-annotate/v1/s1'));
+  const persisted = stored.items.find(entry => entry.id === '2-1');
+  assert.equal(persisted.sentTurn, 6, 'the retry is persisted, not only in memory');
+  assert.equal(persisted.note, '这是评论');
 });
 
 test('session flow: bindSession and new replies never renumber pending questions across turns', () => {
@@ -2182,7 +2313,9 @@ function overlaysHarness() {
   const items = new Map();
   const store = {
     get: id => items.get(id) || null,
+    refuseWrites: false,
     updateNote(id, text) {
+      if (store.refuseWrites) return false;
       const item = items.get(id);
       if (item) item.note = text;
       return true;
@@ -2191,9 +2324,15 @@ function overlaysHarness() {
   const actions = {
     added: [],
     hideBar() {},
+    // Mirrors the real contract: the created record on success, null when the
+    // store refused the write.
     addAnnotation(anchor, note, previousTags, type) {
-      actions.added.push({anchor, note, previousTags, type});
+      if (actions.refuseAdds) return null;
+      const entry = {id: 'N9-' + (actions.added.length + 1), anchor, note, previousTags, type};
+      actions.added.push(entry);
+      return entry;
     },
+    refuseAdds: false,
     decorateAll() {}
   };
   const lifetime = {
@@ -2217,7 +2356,7 @@ function overlaysHarness() {
     document.body.appendChild(element);
     return element;
   };
-  return {document, overlays, items, actions, byClass, textarea, button, outside};
+  return {document, overlays, items, actions, store, byClass, textarea, button, outside};
 }
 
 const noteAnchor = (extra = {}) =>
@@ -2258,6 +2397,36 @@ test('note drafts: Cancel and Esc discard the staged draft for that key', () => 
   assert.equal(h.overlays.hasEditor(), false);
   h.overlays.openEditor({mode: 'new', type: 'note', anchor: noteAnchor()});
   assert.equal(h.textarea().value, '');
+});
+
+test('note drafts: a refused write keeps the editor, its text and a notice', () => {
+  const h = overlaysHarness();
+  h.overlays.openEditor({mode: 'new', type: 'note', anchor: noteAnchor()});
+  h.textarea().value = '写不进去的笔记';
+  h.actions.refuseAdds = true;
+  h.button('保存').emit('click');
+  assert.equal(h.overlays.hasEditor(), true, 'the editor stays open');
+  assert.equal(h.textarea().value, '写不进去的笔记', 'the text is not discarded');
+  assert.ok(h.byClass('dshAnnoToast'), 'the failure is visible');
+  // The same guard covers an edit whose persisted update was refused.
+  h.actions.refuseAdds = false;
+  h.overlays.closeEditor();
+  const note = {
+    id: 'N1-1', type: 'note', turn: 1, c: 1, note: '原笔记',
+    anchor: {messageKey: 'm1', offset: 0, exact: '甲', quote: '甲'}
+  };
+  h.items.set(note.id, note);
+  h.overlays.openEditor({mode: 'edit', anno: note});
+  h.textarea().value = '改不进去';
+  h.store.refuseWrites = true;
+  h.button('保存').emit('click');
+  assert.equal(h.overlays.hasEditor(), true, 'a refused edit keeps the editor too');
+  assert.equal(h.textarea().value, '改不进去');
+  assert.equal(note.note, '原笔记', 'and the record is untouched');
+  h.store.refuseWrites = false;
+  h.button('保存').emit('click');
+  assert.equal(h.overlays.hasEditor(), false, 'a successful retry closes it');
+  assert.equal(note.note, '改不进去');
 });
 
 test('note drafts: a successful save clears the staged draft', () => {

@@ -15,7 +15,21 @@ THEME_CSS = '\n'.join(json.loads(match) for match in re.findall(r'var \w+_css_de
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / 'fixtures'
 OFFICIAL = Path('/usr/lib/deepseek-harness/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
+# The installed packages whose module bundles the fixtures load (React and the
+# Markdown renderer). Their chunk names are part of the package build, not
+# content-hashed, so the routes stay stable across DSH upgrades.
+PKG = Path('/usr/lib/deepseek-harness/node_modules/@deepseek-ai')
+MODULE_ROOTS = {
+    '/official/pkg/react/': PKG / 'dsh-client-ui-react' / 'lib',
+    '/official/pkg/primitives/': PKG / 'dsh-client-ui-primitives' / 'lib',
+}
 ROUTES = {}
+for prefix, root in MODULE_ROOTS.items():
+    if not root.is_dir():
+        continue
+    for entry in sorted(root.glob('client*.js')):
+        if entry.is_file() and not entry.is_symlink() and '.map' not in entry.name:
+            ROUTES[prefix + entry.name] = entry
 def add_tree(root, prefix):
     root = root.resolve(strict=True)
     for entry in root.rglob('*'):
@@ -29,25 +43,20 @@ ROUTES['/plugin.js'] = HERE.parent / 'lib/client.js'
 for name in ('core.js', 'selection.js', 'reader.js'):
     ROUTES['/source/' + name] = HERE.parent / 'src' / name
 
-# The installed frontend content-hashes its entry chunks on every upgrade, so a
-# fixture that hardcoded yesterday's hash silently 404s today (and the page
-# reports "Loading..." forever). Fixtures import the stable names below; this
-# table maps each one onto whatever the installed assets directory actually
-# contains, and the two legacy hashes stay as aliases for older scripts.
-def _asset_alias(prefix, suffix):
-    matches = sorted(OFFICIAL.glob(f'{prefix}-*{suffix}'))
+# The installed frontend content-hashes its own stylesheet on every upgrade, so a
+# fixture that hardcoded yesterday's hash silently 404s today. `index.css` is the
+# only stable name a fixture may ask for; the DSH entry script is never imported
+# (a fixture must not boot the app), so no vendor/entry alias is needed.
+def _stylesheet_alias():
+    matches = sorted(OFFICIAL.glob('index-*.css'))
     if len(matches) != 1:
-        raise SystemExit(f'fixture server: expected exactly one {prefix}-*{suffix} in {OFFICIAL}, found {[m.name for m in matches]}')
+        raise SystemExit(f'fixture server: expected exactly one index-*.css in {OFFICIAL}, found {[m.name for m in matches]}')
     return matches[0]
 
 ASSET_ALIASES = {
-    '/official/assets/index.js': _asset_alias('index', '.js'),
-    '/official/assets/index.css': _asset_alias('index', '.css'),
-    '/official/assets/vendor.js': _asset_alias('vendor', '.js'),
-    '/official/assets/vendor.css': _asset_alias('vendor', '.css'),
-    # Stale hashes baked into the fixtures before this mapping existed.
-    '/official/assets/index--TtJvO-i.js': _asset_alias('index', '.js'),
-    '/official/assets/index-Jtzf36XE.css': _asset_alias('index', '.css'),
+    '/official/assets/index.css': _stylesheet_alias(),
+    # Stale hash baked into fixtures written before this mapping existed.
+    '/official/assets/index-Jtzf36XE.css': _stylesheet_alias(),
 }
 
 class Handler(BaseHTTPRequestHandler):
@@ -69,7 +78,11 @@ class Handler(BaseHTTPRequestHandler):
         if target is None or '..' in path.split('/') or not target.is_file() or target.is_symlink():
             self.send_error(404)
             return
-        permitted = target.resolve().is_relative_to(OFFICIAL.resolve()) or target.resolve().is_relative_to(FIXTURES.resolve()) or target.resolve() == (HERE.parent / 'lib/client.js').resolve() or target.resolve() in {(HERE.parent / 'src' / name).resolve() for name in ('core.js', 'selection.js', 'reader.js')}
+        permitted = (target.resolve().is_relative_to(OFFICIAL.resolve())
+                     or target.resolve().is_relative_to(FIXTURES.resolve())
+                     or any(target.resolve().is_relative_to(root.resolve()) for root in MODULE_ROOTS.values())
+                     or target.resolve() == (HERE.parent / 'lib/client.js').resolve()
+                     or target.resolve() in {(HERE.parent / 'src' / name).resolve() for name in ('core.js', 'selection.js', 'reader.js')})
         if not permitted:
             self.send_error(403)
             return

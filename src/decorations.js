@@ -132,6 +132,10 @@ function mergeSplitTokens(root, skipShortcut) {
 
 function decorateTokens(row, store, user, formulaLookup) {
   if (!row || !hasTokenShortcut(row.textContent)) return;
+  // Defense in depth: a row still receiving chunks is React-owned, and the
+  // merge/replace below would strand the host's next update on a detached node.
+  // Callers already skip such rows; a direct caller must not bypass that.
+  if (isStreamingRow(row)) return;
   var attr = user ? 'data-dsh-anno-user-tag' : 'data-dsh-anno-reply';
   mergeSplitTokens(row, true);
   decoratableTextNodes(row).forEach(function(node) {

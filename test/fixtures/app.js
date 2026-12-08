@@ -10,10 +10,11 @@ document.addEventListener('securitypolicyviolation',e=>record.violations.push({u
 // Observe trusted native copy before plugin's stopImmediatePropagation; never fake a copy event.
 document.addEventListener('contextmenu',event=>{record.contextTargets??=[];record.contextTargets.push({className:event.target.className,tag:event.target.tagName,annotation:event.target.closest('[data-dsh-anno-tag]')?.getAttribute('data-dsh-anno-tag')});},true);
 document.addEventListener('copy',event=>{const selected=window.getSelection()?.toString();setTimeout(()=>record.copyEvents.push({trusted:event.isTrusted,selected,prevented:event.defaultPrevented,text:event.clipboardData?.getData('text/plain')}),0);},true);
-window.__ModuleLoader__={create(o){window.fixtureModules=o.staticModules;record.expectedBootStops++;throw new Error('FixtureStop: module capture only; DSH boot denied');},load(entry){window.fixturePlugin=entry.factory(id=>{if(!window.fixtureModules[id])throw new Error('Unmapped require:'+id);return window.fixtureModules[id];});}};
+// /fixture/modules.js already registered the React and primitives bundles and
+// owns __ModuleLoader__.create(); only the plugin bundle needs a factory adapter.
+window.__ModuleLoader__.load=entry=>{window.fixturePlugin=entry.factory(id=>{if(!window.fixtureModules[id])throw new Error('Unmapped require:'+id);return window.fixtureModules[id];});};
 try{
- await import('/official/assets/index.js');
- const modules=window.fixtureModules, primitives=modules['@deepseek-ai/dsh-client-ui-primitives'], React=modules.react, h=React.createElement, {createRoot}=modules['react-dom/client'];
+ const modules=window.__materializeFixtureModules(), primitives=modules['@deepseek-ai/dsh-client-ui-primitives'], React=modules.react, h=React.createElement, {createRoot}=modules['react-dom/client'];
  const copyCases=new URL(location.href).searchParams.get('copycases')==='1';
  const displayCases=copyCases?'$$\na^2+b^2=c^2\n$$\n\n$$\n\\int_0^1 x^2\\,dx=\\frac{a+b}{c+d}\n$$\n\n$$\n\\begin{aligned} a^2+b^2&=c^2 \\\\ x+y&=z \\end{aligned}\n$$\n\n$$\n\\mathbb{R}+x^2=y^2\\tag{1}\n$$\n\n$$\n\\begin{cases} x^2 & x>0 \\\\ -x & x\\le 0 \\end{cases}\n$$':'$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$';
  const text='Alpha beta prose target.\n\n文前 $x^2+y^2=z^2$ 文后。\n\n'+displayCases+'\n\n```javascript\nfunction square(x) {\n  const b = 2;\n  return x * x + b;\n}\n```\n\nAfter code final paragraph.\n\n## Markdown 标记段\n\n**粗体** 与 *斜体* 与 ~~删除~~ 与 `行内代码` 与 [链接](https://example.com/docs)。\n\n- 列表一\n- 列表二\n\n> 引用行 **粗体引用**';
@@ -89,6 +90,42 @@ try{
  const rebuildUserButton=document.createElement('button');rebuildUserButton.id='rebuild-user-row';rebuildUserButton.textContent='重建用户行';rebuildUserButton.onclick=()=>{rebuildUserRow();};
  document.querySelector('header').append(remountUserButton,rebuildUserButton);
  document.getElementById('send').onclick=async()=>{let value=draft.value;for(const o of occurrences.slice().sort((a,b)=>b.offset-a.offset)){const serialized=await source.codec.serialize(o.ref);if(typeof serialized!=='string')throw new Error('codec returned non-string for '+o.ref);record.serialized??=[];record.serialized.push({ref:o.ref,text:serialized});value=value.slice(0,o.offset)+serialized+value.slice(o.offset+o.length);}record.sent.push(value);const turn=record.sent.length+1,key='user-'+turn;nodes.set(key,{kind:'user',location:{turn},data:{content:[{type:'text',text:value}]}});snapshot.order.push(key);document.getElementById('transcript').append(createUserRow(key,value,turn));occurrences=[];setDraft('');};
+ // A streaming assistant row built the way the host builds one: a
+ // `[data-streaming]` wrapper around the official MarkdownText, inside a
+ // `[data-chat-node-key]` row. The plugin decorates this DOM for real, so the
+ // chunk sequence below exercises its decoration pass against React's own
+ // text/strong nodes (the misaligned-text report).
+ const streamRows=new Map();
+ window.fixtureStreamRow=(()=>{
+  function rowFor(key,turn){const row=document.createElement('div');row.id=key;row.dataset.chatFlowKind='assistant-step';row.dataset.chatNodeKey=key;row.dataset.chatTurn=String(turn);document.getElementById('transcript').append(row);return row;}
+  function mount(entry){const root=createRoot(entry.mount);entry.root=root;const LABELS=labels;render(entry,true);}
+  let entry=null;
+  function render(e,streaming){
+   const wrapper=h('div',streaming?{'data-streaming':''}:{},
+    h(primitives.MarkdownText,{text:e.text,streaming:streaming,labels:labels}));
+   e.wrapper=wrapper;
+   e.root.render(wrapper);
+  }
+  function state(key){const row=document.getElementById(key);if(!row)return null;return {text:row.textContent,
+    tags:row.querySelectorAll('span.dshAnnoReplyTag').length,
+    stamp:row.getAttribute('data-dsh-anno-stamp'),
+    streaming:!!row.querySelector('[data-streaming]'),
+    strongs:row.querySelectorAll('strong').length,
+    strongText:[...row.querySelectorAll('strong')].map(node=>node.textContent).join('|'),
+    bareMarkers:(row.textContent.match(/[*][*]/g)||[]).length};}
+  return {
+   start(key,turn,text,ref){const row=rowFor(key,turn);const mountPoint=document.createElement('div');row.appendChild(mountPoint);
+    const node=ref?{kind:'assistant-step',location:{turn},data:{status:'running',turn,blocks:[{kind:'text',text}]}}:null;
+    if(node){nodes.set(key,node);snapshot.order.push(key);}
+    const created={key,turn,text,mount:mountPoint,root:null,node};streamRows.set(key,created);mount(created);return state(key);},
+   update(key,text){const e=streamRows.get(key);if(!e)return null;e.text=String(text);
+    if(e.node)e.node.data.blocks=[{kind:'text',text:e.text}];render(e,true);return state(key);},
+   settle(key){const e=streamRows.get(key);if(!e)return null;if(e.node){e.node.data.status='settled';}
+    render(e,false);return state(key);},
+   state,
+   remove(key){const row=document.getElementById(key);if(row)row.remove();streamRows.delete(key);}
+  };
+ })();
  window.fixtureRunShortcut=(target)=>{if(!shortcutCommand)return {status:'missing',reason:'not registered'};const result=shortcutCommand.resolve({target:target||{}});if(result&&result.status==='handled'&&typeof result.run==='function')result.run();return {status:result&&result.status||'none',reason:result&&result.reason||''};};
  document.getElementById('dispose').onclick=()=>{for(const fn of effects.reverse())fn();sidebarRoot?.unmount();nativeRoot?.unmount();record.disposed=true;document.getElementById('status').textContent='DISPOSED';};
  // Expose read-only measurements / deliberate codec probes, never a production context.

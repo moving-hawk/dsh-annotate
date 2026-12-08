@@ -771,6 +771,27 @@ function userNodeTextOf(node) {
   return parts.join('');
 }
 
+// Markdown source of one assistant row's text blocks. The host stores an
+// assistant message as `{kind: 'text', text}` blocks (a user node uses
+// `type`/`kind` with `content`); both shapes are read, and every non-text block
+// (reasoning, tool call, image) is skipped because the projection never numbers
+// a formula inside one.
+function assistantNodeTextOf(node) {
+  if (!node || !node.data) return '';
+  var blocks = Array.isArray(node.data.blocks) ?
+      node.data.blocks :
+      (Array.isArray(node.data.content) ? node.data.content : []);
+  var parts = [];
+  for (var i = 0; i < blocks.length; i++) {
+    var block = blocks[i];
+    if (!block || typeof block.text !== 'string') continue;
+    var kind = block.kind === undefined ? block.type : block.kind;
+    if (kind !== 'text') continue;
+    parts.push(block.text);
+  }
+  return parts.join('');
+}
+
 // One node from the public snapshot, tolerating a Map or a plain object.
 function chatSnapshotNode(snapshot, key) {
   if (!snapshot || !snapshot.nodes || !key) return null;
@@ -858,13 +879,16 @@ function collectRowFormulaElements(row) {
 
 /**
  * Number the settled assistant rows' display formulas per turn, in document
- * order. `isStreaming` defaults to the shared row test.
+ * order. `isStreaming` defaults to the shared row test; `messageSeqOf` resolves
+ * the `assistant/message` event seq of a row key so the merge can confirm the
+ * message each formula came from.
  * @param {Element[]} rows
  * @param {(row: Element) => boolean} [isStreaming]
+ * @param {(key: string) => {seq: number|undefined, text: string}|null} [messageSeqOf]
  * @returns {Array<{id: string, turn: number, index: number, sourceTurn: number,
- *   messageKey: string, tex: string, element: Element}>}
+ *   messageKey: string, messageSeq?: number, tex: string, element: Element}>}
  */
-function collectDomFormulas(rows, isStreaming) {
+function collectDomFormulas(rows, isStreaming, messageSeqOf) {
   var out = [];
   var counters = {};
   var list = Array.isArray(rows) ? rows : [];
@@ -881,12 +905,19 @@ function collectDomFormulas(rows, isStreaming) {
     for (var j = 0; j < found.length; j++) {
       counters[turn] = (counters[turn] || 0) + 1;
       var index = counters[turn];
+      var evidence = typeof messageSeqOf === 'function' && key ? messageSeqOf(key) : null;
+      var messageSeq = evidence && Number.isSafeInteger(evidence.seq) && evidence.seq >= 0
+        ? evidence.seq : undefined;
       out.push({
         id: 'F' + turn + '-' + index,
         turn: turn,
         index: index,
         sourceTurn: turn,
         messageKey: key,
+        messageSeq: messageSeq,
+        // The message's own Markdown source: the merge uses it to prove that
+        // display vs inline is unambiguous for this message.
+        messageText: evidence && typeof evidence.text === 'string' ? evidence.text : '',
         tex: found[j].tex,
         element: found[j].element
       });
@@ -895,9 +926,107 @@ function collectDomFormulas(rows, isStreaming) {
   return out;
 }
 
+// Whether every display formula in one message is written in a form whose
+// block/inline classification both halves agree on. The host extractor counts
+// `$$…$$` / `\[…\]` pairs and column-0 math fences; the renderer only makes a
+// block out of a pair that starts a line and ends one (or a fence). Any form in
+// between - prose-inline `$$b$$`, emphasis-wrapped `**$$x$$**`, a quoted or list
+// math fence, `$$` inside indented code - can make the two counts agree while
+// describing different formulas, so a message containing one is not provable
+// from Tex alone and gets no badge.
+function formulaDisplayUnambiguous(markdownText) {
+  var source = String(markdownText == null ? '' : markdownText).replace(/\r\n?/g, '\n');
+  // Nothing to prove is not a proof: without source text no badge is justified.
+  if (!source.trim()) return false;
+  // Raw HTML renders as literal text, so a `$$` inside it is not a block.
+  if (/<[A-Za-z/!]/.test(source)) return false;
+  // One delimiter family only. `\[…\]` has its own opener/closer rules in the
+  // renderer, and a math fence is a third; mixing them lets two formulas swap
+  // source positions while both counts still agree.
+  if (source.indexOf('\\[') >= 0) return false;
+  var lines = source.split('\n');
+  var fenceClose = null;
+  var blockOpen = false;
+  for (var i = 0; i < lines.length; i++) {
+    var raw = lines[i];
+    var trimmed = raw.trim();
+    if (fenceClose) {
+      if (fenceClose.test(raw)) fenceClose = null;
+      continue;
+    }
+    if (blockOpen) {
+      if (trimmed === '$$') {
+        blockOpen = false;
+        continue;
+      }
+      // The body of a display block is TeX: no delimiter may appear inside it.
+      if (raw.indexOf('$$') >= 0) return false;
+      continue;
+    }
+    if (!trimmed) continue;
+    // Whitelist: only top-level, unindented, uncontainerized lines can prove
+    // anything. A container (quote, list) or an indentation is where the host
+    // extractor and the renderer diverge, so the message simply gets no badge.
+    if (blockBodyPrefix(raw) !== raw || /^[ \t]/.test(raw)) return false;
+    var fence = FORMULA_FENCE_OPEN.exec(raw);
+    if (fence) {
+      var info = fence[2].trim().toLowerCase();
+      var marker = fence[1].charAt(0);
+      // A backtick fence whose info carries a backtick is text for the renderer
+      // and a fence for the extractor, and a math fence is a display formula to
+      // one side only in the forms the extractor tolerates.
+      if (marker === '`' && info.indexOf('`') >= 0) return false;
+      if (info === 'math' || /^math\s/.test(info)) return false;
+      fenceClose = new RegExp('^' + marker + '{' + fence[1].length + ',}\\s*$');
+      continue;
+    }
+    if (trimmed === '$$') {
+      blockOpen = true;
+      continue;
+    }
+    // One formula per line, and only in its exact `$$…$$` form: a second `$$`
+    // run inside the line (`$$a$$ $$b$$`) has no proven pairing.
+    var single = /^\$\$([\s\S]*)\$\$$/.exec(trimmed);
+    if (single) {
+      if (single[1].indexOf('$$') >= 0) return false;
+      continue;
+    }
+    if (raw.indexOf('$$') >= 0) return false;
+    if (/^\$\$/.test(raw) || /\$\$$/.test(raw)) return false;
+  }
+  // An unclosed fence or display block is not reliably counted either.
+  return !blockOpen && fenceClose === null;
+}
+
+// The line content after its block-quote/list/heading markers, so "starts the
+// line" means the same thing inside a container as at the top level.
+function blockBodyPrefix(line) {
+  return String(line == null ? '' : line)
+    .replace(/^(?:\s{0,3}>\s?)+/, '')
+    .replace(/^\s{0,3}(?:[-*+]|\d+[.)])\s+/, '')
+    .replace(/^\s{0,3}#{1,6}\s+/, '');
+}
+
+// TeX compared across the two halves: whitespace is layout, not content, so a
+// re-indented block must not read as a different formula.
+function formulaTexKey(tex) {
+  return String(tex == null ? '' : tex).replace(/\s+/g, ' ').trim();
+}
+
 // Merge the host projection (whole log, including unloaded turns) with the
-// live DOM (exact element + measured TeX). Projection `seq`/`lead` survive;
-// the DOM contributes its element, message key and current TeX.
+// live DOM (exact element + measured TeX). The projection owns the ID, the TeX
+// and the citation metadata; the DOM contributes only the element and message
+// key, and only for the IDs the projection actually numbers that way.
+//
+// An ID is bound to a DOM element only when the turn's two ordered TeX lists
+// agree up to that position: the DOM is numbered by walked `.katex-display`
+// nodes, so one formula the host counts but the renderer treats as inline math
+// (or a formula the renderer dropped as unparsable) shifts every later ID of
+// that turn. Binding by the number alone would then point a citation at the
+// wrong formula, which is worse than an unavailable jump: the citation keeps
+// its projected TeX (the reader still shows the right formula) but that turn
+// gets no badge past the first disagreement. A turn is never renumbered from
+// the DOM to make the numbers line up.
 /** @param {FormulaProjectionEntry[]|null} projected @param {any[]|null} domEntries
  * @returns {FormulaRegistry} */
 function buildFormulaMap(projected, domEntries) {
@@ -917,27 +1046,113 @@ function buildFormulaMap(projected, domEntries) {
       element: null
     };
   }
-  (Array.isArray(projected) ? projected : []).forEach(function(source) {
-    if (!source || !isFormulaId(source.id)) return;
-    map.set(source.id, entryOf(source));
-  });
-  (Array.isArray(domEntries) ? domEntries : []).forEach(function(source) {
-    if (!source || !isFormulaId(source.id)) return;
-    var merged = map.get(source.id) || entryOf(source);
-    merged.tex = String(source.tex == null ? '' : source.tex) || merged.tex;
-    merged.element = source.element || null;
-    merged.messageKey = source.messageKey || '';
-    if (!merged.turn) merged.turn = Number(source.turn) || 0;
-    if (!merged.index) merged.index = Number(source.index) || 0;
-    if (!map.has(source.id)) map.set(source.id, merged);
-    var key = merged.messageKey;
+  function attach(entry, source) {
+    entry.element = source.element || null;
+    entry.messageKey = source.messageKey || '';
+    var key = entry.messageKey;
     if (!key) return;
     var list = rows.get(key);
     if (!list) {
       list = [];
       rows.set(key, list);
     }
-    list.push(merged);
+    list.push(entry);
+  }
+  var domList = (Array.isArray(domEntries) ? domEntries : [])
+    .filter(function(source) { return !!source && isFormulaId(source.id); });
+  // `null`/`undefined` means the host projection service is absent: the DOM is
+  // then the only numbering there is. An authoritative but empty projection ([])
+  // is the opposite case - the host numbered nothing, so no DOM element may be
+  // given a number of its own.
+  if (!Array.isArray(projected)) {
+    domList.forEach(function(source) {
+      var merged = map.get(source.id) || entryOf(source);
+      merged.tex = String(source.tex == null ? '' : source.tex) || merged.tex;
+      if (!merged.turn) merged.turn = Number(source.turn) || 0;
+      if (!merged.index) merged.index = Number(source.index) || 0;
+      if (!map.has(source.id)) map.set(source.id, merged);
+      attach(merged, source);
+    });
+    return {map: map, rows: rows};
+  }
+  var projectedList = projected
+    .filter(function(source) { return !!source && isFormulaId(source.id); });
+  projectedList.forEach(function(source) {
+    map.set(source.id, entryOf(source));
+  });
+  var byTurn = new Map();
+  function turnGroup(turn) {
+    var group = byTurn.get(turn);
+    if (!group) {
+      group = {projected: [], dom: []};
+      byTurn.set(turn, group);
+    }
+    return group;
+  }
+  projectedList.forEach(function(source) {
+    turnGroup(Number(source.turn) || 0).projected.push(source);
+  });
+  domList.forEach(function(source) {
+    turnGroup(Number(source.turn) || 0).dom.push(source);
+  });
+  // Bind only where the two halves describe the same formulas in the same
+  // order. Identity comes from the message that carried each formula when both
+  // sides expose its event seq (strictly better than a turn-wide guess: one
+  // message can hold an inline `$$x$$` the renderer keeps inline next to a
+  // display `x`, so source plus equal TeX alone is not a proof). Entries that
+  // predate that evidence fall back to the turn itself.
+  //
+  // Either way the comparison is the whole ordered TeX list, not one position:
+  // a formula the host counted but the renderer did not (inline math, indented
+  // code, unparsable TeX) or a row that is not mounted yet makes the lengths
+  // differ, and a difference means NO binding rather than a shifted one. The
+  // cited ID keeps its projected TeX (the reader still shows the right
+  // formula), affected elements get no badge, and numbers are never re-derived
+  // from the DOM to close a gap.
+  function bindSequence(projectedSeq, domSeq) {
+    if (!projectedSeq.length || projectedSeq.length !== domSeq.length) return;
+    for (var i = 0; i < projectedSeq.length; i++) {
+      var wanted = map.get(projectedSeq[i].id);
+      if (!wanted) return;
+      if (formulaTexKey(wanted.tex) !== formulaTexKey(domSeq[i].tex)) return;
+    }
+    for (var j = 0; j < projectedSeq.length; j++) attach(map.get(projectedSeq[j].id), domSeq[j]);
+  }
+  function byMessageSeq(entries) {
+    var groups = new Map();
+    entries.forEach(function(entry) {
+      var key = Number.isSafeInteger(entry.messageSeq) ? entry.messageSeq : -1;
+      var bucket = groups.get(key);
+      if (!bucket) {
+        bucket = [];
+        groups.set(key, bucket);
+      }
+      bucket.push(entry);
+    });
+    return groups;
+  }
+  // Only messages with provenance on BOTH sides are compared. An entry whose
+  // event seq is unknown is never bound, and never degrades a sibling that does
+  // have one: the alternative (grouping by turn) would pair a known entry with
+  // the wrong message as soon as a single row lacks the evidence.
+  byTurn.forEach(function(group) {
+    if (!group.projected.length) return;
+    var projectedSeq = group.projected.slice().sort(function(a, b) {
+      return (Number(a.index) || 0) - (Number(b.index) || 0);
+    });
+    var projectedBySeq = byMessageSeq(projectedSeq);
+    var domBySeq = byMessageSeq(group.dom);
+    projectedBySeq.forEach(function(projectedMessage, messageSeq) {
+      if (!(messageSeq >= 0)) return;
+      var domMessage = domBySeq.get(messageSeq);
+      if (!domMessage) return;
+      // The message's own source text decides whether display vs inline is
+      // provable; without it (or with a mixed form) the ids stay unbound.
+      for (var i = 0; i < domMessage.length; i++) {
+        if (!formulaDisplayUnambiguous(domMessage[i].messageText)) return;
+      }
+      bindSequence(projectedMessage, domMessage);
+    });
   });
   return {map: map, rows: rows};
 }
@@ -1001,6 +1216,18 @@ function createStore() {
     return STORE_PREFIX + sessionId;
   }
 
+  // Records are immutable: a mutation replaces the records it touches with
+  // shallow copies and swaps in a new `items` array, so a snapshot only has to
+  // copy the array and the counters map. No deep clone, no full-state
+  // allocation per write - a busy session keeps the same objects for the
+  // records nothing touched.
+  function snapshotData() {
+    return {
+      items: data.items.slice(),
+      counters: Object.assign({}, data.counters)
+    };
+  }
+
   function load(id) {
     sessionId = id || null;
     data = {items: [], counters: {}};
@@ -1035,13 +1262,15 @@ function createStore() {
   }
 
   function persist() {
-    if (!sessionId) return;
+    if (!sessionId) return false;
     try {
       localStorage.setItem(
           key(),
           JSON.stringify(
               {version: 2, items: data.items, counters: data.counters}));
+      return true;
     } catch (_) {
+      return false;
     }
   }
 
@@ -1055,10 +1284,37 @@ function createStore() {
     }
   }
 
-  function commit() {
+  // Run one mutation under write-after-publish: the in-memory state and every
+  // subscriber only advance once `localStorage` accepted the new snapshot.
+  // A failed write (quota, private mode, a throwing storage shim) rolls the
+  // mutation back and reports false, so no caller renders a record a reload
+  // would lose. `mutate` returns the natural result of the mutation, or false
+  // when it changed nothing.
+  function commit(mutate) {
+    // Copy-on-write at the container level only: `items`/`counters` are ready
+    // to be replaced, and mutators replace the records they change, so a
+    // refused write drops the containers and leaves every existing record
+    // object untouched.
+    var before = data;
+    data = {items: data.items.slice(), counters: Object.assign({}, data.counters)};
+    var result;
+    try {
+      result = mutate();
+    } catch (error) {
+      data = before;
+      throw error;
+    }
+    if (result === false) {
+      data = before;
+      return false;
+    }
+    if (!persist()) {
+      data = before;
+      return false;
+    }
     rev += 1;
-    persist();
     emit();
+    return result === undefined ? true : result;
   }
 
   // Counters mirror the highest c actually in use for one (turn, type). After a
@@ -1075,6 +1331,26 @@ function createStore() {
       data.counters[counterKey] = max;
     else
       delete data.counters[counterKey];
+  }
+
+  // Remove one record from `data` and renumber its group.
+  function applyRemove(id) {
+    var at = -1;
+    for (var i = 0; i < data.items.length; i++) {
+      if (data.items[i].id === id) {
+        at = i;
+        break;
+      }
+    }
+    if (at < 0) return false;
+    var item = data.items[at];
+    data.items = data.items.slice(0, at).concat(data.items.slice(at + 1));
+    var changes = null;
+    if (isNote(item))
+      changes = renumberGroup(item.turn, 'note');
+    else if (!item.sentAt)
+      changes = renumberGroup(item.turn, 'question');
+    return changes || {};
   }
 
   // Renumber one group in createdAt order. Notes always renumber from N-t-1;
@@ -1102,13 +1378,13 @@ function createStore() {
       var item = group[j];
       var c = offset + j + 1;
       var id = (note ? 'N' : '') + turn + '-' + c;
-      if (item.c !== c || item.id !== id) {
-        changes[item.id] = id;
+      if (item.c !== c || item.id !== id || item.turn !== turn) {
+        if (item.id !== id) changes[item.id] = id;
         changed = true;
-        item.c = c;
-        item.id = id;
+        var at = data.items.indexOf(item);
+        if (at >= 0)
+          data.items[at] = Object.assign({}, item, {c: c, id: id, turn: turn});
       }
-      item.turn = turn;
     }
     syncCounter(turn, note);
     return changed ? changes : null;
@@ -1125,20 +1401,23 @@ function createStore() {
     // before a delete/renumber and restores it when the matching draft rewrite
     // is rejected, so a failed draft edit never leaves records renumbered
     // behind a draft that still references the old ids.
-    snapshotData: function() {
-      return {
-        items: JSON.parse(JSON.stringify(data.items)),
-        counters: Object.assign({}, data.counters)
-      };
-    },
+    snapshotData: snapshotData,
+    // Undo point restore, under the same publish-after-write rule as every
+    // mutation: the restored state becomes visible only if it was persisted.
+    // A refused restore keeps the current (already persisted) state instead of
+    // leaving memory and disk apart.
     restoreData: function(snapshot) {
       if (!snapshot || !Array.isArray(snapshot.items)) return false;
+      var before = data;
       data = {
-        items: JSON.parse(JSON.stringify(snapshot.items)),
+        items: snapshot.items.slice(),
         counters: Object.assign({}, snapshot.counters || {})
       };
+      if (!persist()) {
+        data = before;
+        return false;
+      }
       rev += 1;
-      persist();
       emit();
       return true;
     },
@@ -1160,20 +1439,24 @@ function createStore() {
       return allocateTag(data.items, turn, type, data.counters);
     },
     add: function(entry) {
-      entry.type = isNote(entry) ? 'note' : 'question';
-      var counterKey = (isNote(entry) ? 'N' : 'Q') + entry.turn;
-      data.counters[counterKey] = Math.max(data.counters[counterKey] || 0, entry.c);
-      data.items.push(entry);
-      commit();
-      return entry;
+      return commit(function() {
+        entry.type = isNote(entry) ? 'note' : 'question';
+        var counterKey = (isNote(entry) ? 'N' : 'Q') + entry.turn;
+        data.counters[counterKey] = Math.max(data.counters[counterKey] || 0, entry.c);
+        data.items.push(entry);
+        return entry;
+      });
     },
     updateNote: function(id, note) {
-      var item = this.get(id);
-      if (!item) return false;
-      item.note = note;
-      item.updatedAt = Date.now();
-      commit();
-      return true;
+      if (!this.get(id)) return false;
+      return commit(function() {
+        for (var i = 0; i < data.items.length; i++) {
+          if (data.items[i].id !== id) continue;
+          data.items[i] = Object.assign({}, data.items[i], {note: note, updatedAt: Date.now()});
+          return true;
+        }
+        return false;
+      });
     },
     // Delete one record. Deleting a note renumbers that source turn's notes;
     // deleting an unsent question renumbers that source turn's unsent
@@ -1181,32 +1464,17 @@ function createStore() {
     // not reused). Returns false when the id is unknown, otherwise the
     // {oldId:newId} renumber map (empty object when no id changed).
     remove: function(id) {
-      var at = -1;
-      for (var i = 0; i < data.items.length; i++) {
-        if (data.items[i].id === id) {
-          at = i;
-          break;
-        }
-      }
-      if (at < 0) return false;
-      var item = data.items[at];
-      data.items.splice(at, 1);
-      var changes = null;
-      if (isNote(item))
-        changes = renumberGroup(item.turn, 'note');
-      else if (!item.sentAt)
-        changes = renumberGroup(item.turn, 'question');
-      commit();
-      return changes || {};
+      return commit(function() {
+        return applyRemove(id);
+      });
     },
     // Renumber one (turn, type) group without deleting anything. type is
     // 'note' (all notes of the turn) or 'question' (unsent questions only;
     // sent ones keep their number). Returns {oldId:newId} or false.
     renumberTurn: function(turn, type) {
-      var changes = renumberGroup(turn, type === 'note' ? 'note' : 'question');
-      if (!changes) return false;
-      commit();
-      return changes;
+      return commit(function() {
+        return renumberGroup(turn, type === 'note' ? 'note' : 'question') || false;
+      });
     },
     // Mark questions as sent. `target` is either an id array (one optional
     // `sentTurn` applies to every id) or a Map/plain object keyed by id whose
@@ -1215,7 +1483,6 @@ function createStore() {
     // supplies a valid turn, so a durable receipt can replace a local echo.
     markSent: function(target, sentTurn) {
       var at = Date.now();
-      var changed = false;
       var mapped = !!target && typeof target === 'object' && typeof target.indexOf !== 'function';
       function requested(id) {
         if (!mapped) return target.indexOf(id) >= 0;
@@ -1227,23 +1494,25 @@ function createStore() {
         var value = typeof target.get === 'function' ? target.get(id) : target[id];
         return isValidSentTurn(value) ? value : sentTurn;
       }
-      for (var i = 0; i < data.items.length; i++) {
-        var item = data.items[i];
-        if (!isQuestion(item) || !requested(item.id)) continue;
-        var turn = turnOf(item.id);
-        var touched = false;
-        if (!item.sentAt) {
-          item.sentAt = at;
-          touched = true;
+      return commit(function() {
+        var changed = false;
+        for (var i = 0; i < data.items.length; i++) {
+          var item = data.items[i];
+          if (!isQuestion(item) || !requested(item.id)) continue;
+          var turn = turnOf(item.id);
+          /** @type {Record<string, any>|null} */
+          var patch = null;
+          if (!item.sentAt) patch = {sentAt: at};
+          if (isValidSentTurn(turn) && item.sentTurn !== turn) {
+            patch = patch || {};
+            patch.sentTurn = turn;
+          }
+          if (!patch) continue;
+          data.items[i] = Object.assign({}, item, patch);
+          changed = true;
         }
-        if (isValidSentTurn(turn) && item.sentTurn !== turn) {
-          item.sentTurn = turn;
-          touched = true;
-        }
-        if (touched) changed = true;
-      }
-      if (changed) commit();
-      return changed;
+        return changed;
+      });
     },
     subscribe: function(fn) {
       listeners.push(fn);

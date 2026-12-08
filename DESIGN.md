@@ -70,6 +70,11 @@
 - `counters` 键为 `Q<turn>` / `N<turn>`，保存当前分配基准；`add`、创建时的 `nextTag` 都取现有最大 `c` 与计数器的较大值。
 - 重排后计数器被下调为**该轮实际最大 c**（无记录则删除），因此下一次分配重新连续，不会为已删除编号留洞。
 - 每次 load 或持久化变更都递增 `rev`；装饰器用它区分「真实变更」与自己的重绘。
+- **写入成功才发布**：`persist()` 返回布尔，所有变更（`add`/`updateNote`/`remove`/`renumberTurn`/`markSent`/`restoreData`）都经 `commit()` 执行——先留内存快照，写入失败（配额耗尽、隐私模式、抛错的存储桩）时回滚内存、不递增 `rev`、不通知订阅者，并向调用方返回 `false`。`add` 失败返回 `false`（不再返回记录），调用方必须据此判定「已保存」：笔记编辑器与侧栏内联编辑保留输入与打开状态并提示 `editor.saveFailed`，发送 codec 不再序列化没有记录可支撑的编号，fork 继承在被拒写时不写 `done` 以便下一轮重试。
+- **读不到草稿时拒绝任何记录删除**：`shellOf`/`readSnapshot` 在宿主重绑或读取异常时可返回 `null`，那是「不可读」而不是「空草稿」；被释放的编号会立刻被 `nextTag` 交给新记录，所以此时**所有记录删除**都拒绝（`draft.unreadable`），不只改号的那些；解绑单个 token（chip `×`）不受影响。
+- **删除不做跨系统补偿**：只要删除会改号、且草稿里确实引用了受影响的编号，`deleteAnno` 直接拒绝并提示 `draft.detachFirst`（先在草稿里删掉相关编号，再删除批注）。宿主没有「保证成功」的语义化草稿回滚，也没有跨改号稳定的引用身份，任何「先改草稿再删记录（或反之）+ 失败回滚」的组合都可能把 token 留在一条它并不描述的记录上。用户先移除引用后，删除退化为**单次 store 写入**：内存与磁盘要么一起改变，要么都不变。
+- **同一会话的草稿可能跨切换存活**：`composer.reset()` 覆盖切会话与同 id 重绑，所以插件不在内存里保留「有歧义的编号」这类跨切换防错状态；它靠「绝不改写草稿来配合删除」从根上避免产生歧义。
+- **并发写入仍未解决**：`localStorage` 无事务，两个标签页各持一份内存快照时后写覆盖先写；本轮只让写入失败可见，跨标签页并发覆盖仍是已知缺口（需要 Web Locks 或 IndexedDB 事务）。
 - `sentTurn` 缺失代表「发送轮次未知」（旧记录，或只命中本地回显且 snapshot 未补齐）；`pending()` 与重排只依赖 `sentAt`，Fork 继承对缺失 `sentTurn` 的已发送追问使用父会话用户消息证据兜底。
 - 其他键：reader 窗口位置 `dsh-annotate/v2/reader-positions`，fork 切点 `dsh-annotate/v1/fork-cuts`（逐子会话 `{parentId, cutTurn, at, cutKnown?, done?, inherited?, sentCovered?, sentTurns?}`；`cutTurn` 为 `null` 表示宿主 `atSeq` 无法解析成轮次、由子会话已渲染行决定，`cutKnown` 标记显式记录的空转录切点，`sentTurns` 是 fork 时父会话用户消息给出的逐 id 最早发送轮次），官方轮次预览隐藏开关 `dsh-annotate/v1/hide-official-outline`，轮次收藏星标 `dsh-annotate/v1/starred-turns/<sessionId>`，统一插件设置 `dsh-annotate/v1/settings`（与兼容键 `dsh-annotate/v1/hover-context-limit` 双向同步）。
 
@@ -114,11 +119,11 @@
 | `list()` / `get(id)` | 数组浅拷贝 / 记录本身（live 对象）；未知 id 为 `null` |
 | `pending()` | 全部未发送追问（question 且 `!sentAt`）的 live 对象数组 |
 | `nextTag(turn, type)` | `{turn, c, id}`，只计算不落库 |
-| `add(entry)` | 规范化 `type`、抬高计数器、写入并提交；返回该记录 |
-| `updateNote(id, note)` | 写 `note`/`updatedAt` 并提交；返回布尔 |
+| `add(entry)` | 规范化 `type`、抬高计数器、写入并提交；返回该记录，写入被拒返回 `false` |
+| `updateNote(id, note)` | 写 `note`/`updatedAt` 并提交；未知 id 或写入被拒返回 `false` |
 | `markSent(target, sentTurn?)` | 仅作用于 question。`target` 为 id 数组（可选 `sentTurn` 应用于全部 id）或 `Map`/普通对象 `{id: turn}`；未发送者写入 `sentAt=Date.now()`，提供有效 1-based 轮次时同步写入 `sentTurn`，已发送记录仅在轮次不同时校正 `sentTurn` 而不改 `sentAt`；返回是否有变更 |
-| `remove(id)` | 未知 id 返回 `false`；删除成功返回重排映射 `{oldId:newId}`，未发生改号时为 `{}`。删除笔记 → 重排该来源轮笔记；删除未发送追问 → 重排该来源轮的未发送追问（起点在该轮已发送追问的最大 `c` 之后，已发送编号不动）。**store 不判断已发送**，已发送追问的删除入口在 app 层屏蔽，绕过会直接删记录且不重排 |
-| `renumberTurn(turn, type)` | 不删除、只重排；`type='note'` 重排该轮全部笔记，`type='question'` 只重排未发送追问（已发送编号不动）。有变化返回 `{oldId:newId}`，否则 `false` |
+| `remove(id)` | 未知 id 或写入被拒返回 `false`；删除成功返回重排映射 `{oldId:newId}`，未发生改号时为 `{}`。删除笔记 → 重排该来源轮笔记；删除未发送追问 → 重排该来源轮的未发送追问（起点在该轮已发送追问的最大 `c` 之后，已发送编号不动）。**store 不判断已发送**，已发送追问的删除入口在 app 层屏蔽，绕过会直接删记录且不重排 |
+| `renumberTurn(turn, type)` | 不删除、只重排；`type='note'` 重排该轮全部笔记，`type='question'` 只重排未发送追问（已发送编号不动）。有变化返回 `{oldId:newId}`，无变化或写入被拒返回 `false` |
 | `subscribe(fn)` | 返回取消订阅函数 |
 
 所有重排都在组内按 `createdAt` 顺序执行，并保持 `id === turn/c` 一致。未发送追问始终锚定在来源回复轮（`anchor.sourceTurn`），跨轮不再自动迁号；`remove`/`renumberTurn` 的映射由 app 用于一次性改写草稿 token。
@@ -181,6 +186,7 @@
 
 - 同一选区同时有笔记与追问时，笔记用背景色/边框，追问用虚线/高亮；避免后者覆盖前者。
 - **公式/代码块批注统一虚线层**：普通纯文本保留 `1.5px` CSS 虚线底边；单条公式在无布局信息时保留外层 `::after` 兜底画线（行内 `.katex::after`、`bottom: -2px`，行间 `.katex-display` 预留 `padding-bottom: 3px`、`bottom: 0`；启用 Plan 3b CSS Grid 左栏布局且带原生 `\tag` 的行间公式通过 `grid-column: 2 / 3` 将 `::after` 对齐右栏公式列，不覆盖 `content` 以保持与 `.dshAnnoMarkUnified` 的互斥）。当同一批注包含公式（`.katex` / `.katex-display`）或行间代码块（`pre` / `.md-code-block`）且 DOM 可测出有效几何盒时，`decorateRow` 末尾调用 `syncUnifiedUnderlines(row)`：`collectMarkRects()` 对启用 Grid 左栏的 `.katex-display`（含 `.dshAnnoFormulaHost` 或直接子元素 `.dshAnnoDisplayTags`）经 `markBoundingBox()` 测量第 2 列直接子元素 `> .katex`，保证统一虚线仅覆盖右栏公式（含右对齐 `\tag{}`）而不跨越左栏 `[Fn-m]` 角标下方；`decorateRowFormulas()` 为行间公式挂上角标并启用 Grid 布局时，若命中已带 `.dshAnnoMark` 的公式则立即重调 `syncUnifiedUnderlines(row)` 触发重算。随后纯几何归并函数 `mergeUnderlineRects(rawRects)` 把同一代码块内所有 Shiki 词法 token 片段合并为代码块选中区最低处的一整段连续虚线，把同一视觉行（纵向重叠 `a.top < b.bottom - 1 && b.top < a.bottom - 1`）的文字、行内公式与行内代码合并为 `max(bottom)` 处的一整段平直连续虚线；原 `.dshAnnoMark` 挂 `.dshAnnoMarkUnified` 隐藏各自断裂虚线而保留全部 hover/点击/双击/右键交互，线段渲染在 `row` 内的可逆浮层 `.dshAnnoUnderlineLayer`（`row` 挂 `.dshAnnoHasUnifiedLayer` 设 `position: relative`），并随 `window.resize` 与轻量 `ResizeObserver`（`resetSessionUI`/`dispose` 时断开）自动重贴最低处；`unwrapRow` 完整清除该浮层与类标记，无布局信息的合成 DOM 测试环境平滑回退到 CSS 虚线。
+- **流式行零改写**：`isStreamingRow(row)`（行自身带 `data-streaming` 或含该属性的后代）为真的行整行跳过——不 `unwrapRow`、不做选区装饰、不写公式角标、不改写 `!n-m!` 引用、也不写 `STAMP_ATTR`/`DIGEST_ATTR`，只在内存中清掉该行的 `rowStableCheck` 条目并照常置 `transcriptDirty`。这些行的文本节点仍由宿主 React 持有，流式期间替换/拆分/合并文本节点会让后续 chunk 更新到已脱离文档的旧节点，表现为正文漏显、错位或残留（例如未闭合的 `**开头片段` 与新 `<strong>` 并存）。`data-streaming` 移除后的下一轮（mutation 120ms 或 tick 900ms）一次性装饰完成；已经带角标的行进入流式时保持原样，不为了「零角标」而主动拆除——拆节点同样属于改写。`decorateTokens` 入口另有一道同名守卫，防止其它调用点绕过行级判断。
 - 连续文本内的标记按整块范围聚类；跨内联元素的标记（如粗体/公式切割）在展示时合并为同一交互 cluster，hover 浮窗按 cluster 包围盒居中。
 - 点击与右键事件由祖先委托捕获，派发至目标 item。
 - **行间公式装饰**：公式角标（`sup.dshAnnoFormulaTag`）与正文引用（`.dshAnnoFormulaRef`）同样由可逆装饰写入，不替换 `.katex-display` 内部结构；两者都是无边框、无底色的青蓝纯文字（`color: var(--dshAnnoFormula)`），编号、悬停、跳转与折叠展开契约见 §11。
@@ -306,16 +312,23 @@
   - 带前置/后置正文的裸 `$$`（以及 `\[`）与行中的裸定界符在多行搜索中**遇空行或代码围栏即放弃**（`aborted`），恢复逐行扫描（`cursor` 前移而非吞到文件尾）；只有独占整行的 `$$` 才作为真正的流式开启符。
   - 多行闭合搜索先经 `maskInlineFormulaCode` 遮罩行内代码，代码段里的 `$$` / `\]` 永远不会提前闭合数学块。
 - **会话投影**：`annotateFormulasProjection`（key `annotateFormulas`，`stateVersion: 3`）按事件折叠——`turn/start` 记录该轮分页 `seq`；`assistant/message` 按 `data.turn` 对每个 `text` 块依次编号，`seq` 用于未加载轮次的分页定位，`messageSeq` 记录消息事件位点。无公式时返回同一 state 引用，wire 视图不抖动；`stateSchema` 与 `wire.viewSchema` 严格校验 id、位置与文本。
-- **静态提示词段**（name `dsh-annotate:annotation-reference`，order 9000，`interpolate: false`）：固定 2 行极简用法说明，覆盖批注与公式 Clip 两类引用规则。第 1 行：用户消息以 `!N-M!` 回指更早回复，可附带 `（历史批注：!N-M!）`；回答时在对应的句或段首以同一 `!N-M!` 原文直写（不加括号、代码格式或链接），且不得伪造 ID。第 2 行：行间公式（`$$ ... $$`）获得 `!Fn-m!` 编号，关键推导公式独立成 `$$ ... $$`，回指旧公式直接写 `!Fn-m!`（例如 `将 !F2-1! 代入 !F1-2!`）而非「由上式」等无锚点措辞，只引用已存在的 ID 且不加任何包裹。文本静态、无逐会话变化，不扰动提示词前缀缓存。
+- **静态提示词段**（name `dsh-annotate:annotation-reference`，order 9000，`interpolate: false`）：固定 2 行极简用法说明，覆盖批注与公式 Clip 两类引用规则。第 1 行：用户消息以 `!N-M!` 回指更早回复，可附带 `（历史批注：!N-M!）`；回答时一条批注对应的连续句/段只在**首段**标一次，切换到另一条批注时才再标，编号原文直写（不加括号、代码格式或链接），且不得伪造 ID——按段重复标注会让同一编号在一条回答里出现多次。第 2 行：行间公式（`$$ ... $$`）获得 `!Fn-m!` 编号，关键推导公式独立成 `$$ ... $$`，回指旧公式直接写 `!Fn-m!`（例如 `将 !F2-1! 代入 !F1-2!`）而非「由上式」等无锚点措辞，只引用已存在的 ID 且不加任何包裹。文本静态、无逐会话变化，不扰动提示词前缀缓存。
 - **按需动态上下文**（order 9050，`dsh-annotate:formula-clips`）：只有会话存在公式时才输出 `Available formula clips…`；当 `formulas.length <= 60`（`FORMULA_CONTEXT_WINDOW = 60`）时走短路直接全量列出，超出时覆盖最近 60 条以及用户最近 5 条消息中显式引用且仍存在的 id；TeX 空白折叠、截断 140 字符；无公式时返回空串，零 token 成本。宿主将 `systemPrompt.context` 投影进当步 runtime-context 用户消息（`<system-reminder>`）而非 system 正文。
 - 宿主缺少该投影时客户端退化为纯 DOM 编号，功能不中断。
-- **已知边界限制**：同一行出现第二个行内 `$$...$$`（如 `$$a$$ 与 $$b$$`）时，提取器按同行双条公式计数，而宿主 `math()` 仅把行首 `$$` 渲染为 `.katex-display`、行中的 `$$...$$` 渲染为行内公式，DOM 侧行间公式数量会少于投影编号；需要稳定编号时请让每个行间公式独占一行。
+- **已知边界限制**：提取器按「成对定界符」计数，而宿主 `math()` 只在公式**起于行首且止于行尾**（或独占整段/标题）时渲染 `.katex-display`。以下形式会被投影多算：正文中的行内 `$$b$$`（如 `前面 $$b$$ 中间`、`$$x$$ 尾巴`、`**$$x$$**`、同行 `$$a$$ $$b$$`）、缩进代码块里的 `$$x$$`、以及 KaTeX 无法解析的 TeX（宿主渲染为纯文本）。`test/refactor-gui-renderer.py` 用同版本真实 `MarkdownText` 逐条固定这份判定矩阵（`.screenshots/refactor/evidence/renderer-matrix.json`）。这类轮次由 §11.2 的绑定守卫降级为「不可绑定」而不是错绑；本轮不切换提取口径（历史轮次的编号口径保持不变），需要稳定编号时让每个行间公式独占一行。
 
 ### 11.2 客户端注册表：投影与 DOM 合并
 
 - `collectDomFormulas` 只扫描已 settle 的助手行（`[data-chat-flow-kind="assistant"|"assistant-step"]`，带 `data-chat-node-key`/`data-chat-turn`），按轮次内文档顺序编号。
 - 排除集 `FORMULA_EXCLUDE_SELECTOR` 覆盖 `[data-variant="think"]`、`[data-chat-group-part="reasoning"]`、`[data-chat-flow-kind="tool"]` 与插件自己的 `.dshAnnoQuoteBlock`/`.dshAnnoTip`/`.dshAnnoReader`。**不排除 `[data-step-process]` 容器本身**：折叠布局中若中间步骤正文落在其中，它仍是 Host 统计的助手正文；思考链与工具输出由上述精确选择器单独排除。无论宿主将助手回复渲染为 `groupPart="response"` 的独立行，还是置于折叠中间步骤内，该规则均保证两端编号口径一致。
-- `buildFormulaMap` 合并 Host 投影与 DOM：投影提供全量 `seq`/`lead`（未加载轮次也能解析），DOM 提供实时 `element`、`messageKey` 与当前渲染 TeX；同 id 以 DOM TeX 为准，投影 `seq`/`lead` 保留。
+- `buildFormulaMap` 合并 Host 投影与 DOM：投影拥有 ID、TeX 与引用元数据（`seq`/`lead`/`messageSeq`，未加载轮次也能解析），DOM 只提供 `element`、`messageKey` 与该行对应消息的事件 `seq`，并且**只在两侧描述同一组公式、顺序也相同**时才绑定。核对分两层：
+  1. **来源**：`collectDomFormulas` 通过 `formulaRowEvidenceResolver()` 从 ChatSnapshot 节点取该行的 `assistant/message` 事件 `seq`（只认 `data.finalNode.seq`，且要求 `finalNode.messageId` 为非空字符串；`node.seq`、`location.atSeq` 等视图坐标不作证据），与投影条目的 `messageSeq` 对应。两侧都有证据的消息才比较；某条缺证据只让**该条**不绑定，绝不降级整轮、也绝不按轮次兜底配对。
+  2. **序列**：同一消息内要求投影与 DOM 的**整串有序 TeX 序列**长度相同且逐位相等，才整体绑定。理由：DOM 编号来自逐 `.katex-display` 遍历，只要宿主多算一条（行内 `$$b$$`、缩进代码）或少算一条（不可解析 TeX），或该消息的行尚未挂载完整，两侧序列就会不等；同一消息内出现重复公式时同样只按序列位置判断，不做按值匹配。
+  3. **可证性白名单**：`formulaDisplayUnambiguous(messageText)` 只接受唯一一种格式——`$$` 定界、顶层、未缩进、无容器前缀，且**每行至多一个精确的 `$$…$$`**（单独成行或整行就是该公式；成对独占行的 `$$` 块体内部不得再出现 `$$`）。其余一律判为不可证：正文行内 `$$`、一行多个 `$$` 运行、加粗/强调包裹、行尾带正文、`\[…\]` 家族（含跨空白行的写法）、`math` 围栏、缩进代码、引用/列表内（含 continuation 缩进）的围栏、info 里含反引号的 backtick 围栏、原始 HTML 片段、空源文本、未闭合围栏/块。不可证 → 该消息整组不挂角标，保留旧 ID 与投影 TeX；非 math 的顶层闭合代码围栏只作不透明区跳过。
+  - 不一致即**不绑定**：引用仍按投影 TeX 打开 Reader（内容正确），相关元素不出现角标，也绝不从 DOM 另派一个默认编号。
+  - `null`/`undefined` 表示宿主投影服务缺失，此时保留纯 DOM 编号的历史回退；**空数组 `[]` 是「权威但零条」**，不得给 DOM 元素自行派号。
+  - 同一条消息的 `messageText` 取快照节点的文本块（`assistantNodeTextOf`）；拿不到文本即视为不可证。
+- 结构共享：store 的记录按不可变对象处理（变更替换被触碰的记录并换掉 `items`/`counters` 容器），`snapshotData`/`restoreData` 只复制容器，因此一次装饰或一次写入不会深拷贝整份记录集。
 - 角标与版式：`--dshAnnoAccent`（固定品牌蓝 `#2d99ff`；宿主 `--dsw-alias-brand-primary` 在 DSH 暗色主题下是中性灰白，不可复用）与 `--dshAnnoFormula` 定义在 `body` 上，后者借此继承宿主 `--dsw-*` 变量；`--dshAnnoFormula` 在 `body` 先声明浅色降级 `#0891b2`（避免不识别 `light-dark()` 的旧引擎因自定义属性 IACVT 失效），再经 `@supports (color: light-dark(#000, #fff))` 升级为 `light-dark(#0891b2, #38bdf8)`，并由 `body[data-ds-dark-theme]` 显式覆写为 `#38bdf8` 作为暗色兜底。`decorateRowFormulas` 给 `.katex-display` 写入 `data-dsh-anno-formula-id`、`dshAnnoFormulaHost` 与可逆 `sup.dshAnnoFormulaTag`（`opacity: .92` / hover `1` 的青蓝纯文字角标，`font-size: 10.5px`、`padding: 0`，无 `background` / `border` / `border-radius`，hover 仅提升 `opacity` 并加 1px 下划线）；正文引用 `.dshAnnoFormulaRef`（及 `.dshAnnoUserTag` / `.dshAnnoReplyTag` 上的同名变体）沿用同一青蓝纯文字口径：`font-size: .9em`、`font-weight: 500`、`padding: 0`、无底色与边框，hover 加下划线。挂载 `.dshAnnoDisplayTags` 的公式容器（`.katex-display.dshAnnoFormulaHost` 与 `.dshAnnoAtomic.katex-display:has(> .dshAnnoDisplayTags)`）采用纯 CSS Grid 双栏 `leqno` 布局（`grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 8px; overflow-x: visible; overflow-y: visible;`，栏间仅以 `column-gap` 分隔、无显式分割线）：第 1 列（`.dshAnnoDisplayTags`，`position: static; flex-direction: column; gap: 3px;`）纵向固定角标组（无 `margin-left` 偏移），第 2 列（`> .katex`，`min-width: 0; overflow-x: auto; overflow-y: hidden; text-align: center;`）承载公式居中展示与超宽独立横向滚动（`.dshAnnoFormulaHost` 与 `:has(> .dshAnnoDisplayTags)` 上已批注且无原生 `\tag` 的公式均对 `> .katex` 设 `justify-self: center` 以贴合下划线宽度；含 `.katex-tag`/`.tag` 时保持铺满第 2 列使右侧编号对齐）。统一虚线对右栏 `> .katex` 的测量、带 `\tag` 的 `grid-column: 2 / 3` 兜底对齐及 `decorateRowFormulas` 触发重算见 §6。无 `.dshAnnoDisplayTags` 的普通 `.katex-display` 保持原样式不变；流式行跳过，settle 后补齐。
 
 ### 11.3 悬停、跳转与 Reader（方案 C）
@@ -341,17 +354,18 @@
 
 ## 12. 性能与渲染稳定性机制
 
-针对包含大量 KaTeX 公式（数千个节点）与长对话的数学密集型会话，插件在以下四个层面减少主线程扫描开销并避免首帧闪烁：
+针对包含大量 KaTeX 公式（数千个节点）与长对话的数学密集型会话，插件在以下五个层面减少主线程扫描开销并避免首帧闪烁：
 
 1. **TreeWalker 剪枝与正则精确短路**（`src/decorations.js` / `src/app.js`）：
    - `src/decorations.js` 的 `decoratableTextNodes`（及 `decorateUserRichTags` 链路）使用 `NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT` 组合过滤器，对匹配 `DECORATE_SKIP_SELECTOR`（`pre,.katex,math,svg,.dshAnnoOwn`，源自 `src/core.js` 的 `OWN_CLASS = 'dshAnnoOwn'`）的容器节点在 `acceptNode` 阶段直接返回 `NodeFilter.FILTER_REJECT`，跳过整棵 KaTeX/SVG/代码块子树，避免对上万个公式内部字形节点逐一执行 `.closest()`。
    - `src/app.js` 的 `hasUntaggedReply` 与 `assistantRowNeedsDecorate`（与 `decorations.js` 共用 `DECORATE_SKIP_SELECTOR` 和 `TOKEN_SHORTCUT_RE` `/!(?:F?\d+)-(\d+)!/`）在进入 TreeWalker 前先对 `row.textContent` 做精确正则短路：普通文本中的阶乘号（如 `n!`）不会触发任何 DOM 遍历。
 2. **稳态 O(1) 巡检守卫**（`src/app.js`）：
    - 900ms 周期自愈巡检（`decorateAll({safety: true})`）引入 `canSkipSafetyDecorate` 与 `rowStableCheck` `WeakMap` 缓存；当会话未发生结构变化且已打 `STAMP_ATTR` 的行摘要未变时，跳过全量扫描与重装。
-3. **Navigator 稳态跳过与单次测量**（`src/app-outline.js`）：
+3. **流式行整行跳过**（`src/app.js`）：`decorateAll()` 对 `isStreamingRow(row)` 的行直接 `continue`，省掉装饰遍历并保证宿主仍独占这些文本节点；`transcriptDirty` 与 `lastDecorateGuard` 的失效语义不变，settle 后一次补齐。
+4. **Navigator 稳态跳过与单次测量**（`src/app-outline.js`）：
    - `outline.refresh()` 通过 `buildRefreshState` + `sameRefreshState(lastRefreshState, nextState)` 在稳态下直接跳过 `collectTurns`；缓存签名除 DOM 根、投影签名、store 版本与首尾轮次键外，还纳入 `scroller` 的几何尺寸签名（`Math.round(clientHeight) + ':' + clientWidth + ':' + scrollHeight`）——设置页、侧栏、锚定胶囊条与输入框增高都会改变滚动视口却不触发 `window.resize`，几何入签名后这类变化必定触发重算；同时 `onResize` 调 `scheduleRefresh(150, true)` 强制刷新，避免窗口缩放后沿用旧度量。稳态下仍是 0 次 `heading` 遍历/测量。
    - `renderTree` 通过 `treeSignature` 跳过稳态 DOM 重建，且 `collectTurns` 内部通过单次 `measureScrollerMetrics(scroller)` 复用视口度量，避免对每个标题逐一触发 `getBoundingClientRect` 强制回流。
-4. **零闪烁即时渲染路径**（`src/app-session.js` / `src/app.js` / `src/core.js`）：
+5. **零闪烁即时渲染路径**（`src/app-session.js` / `src/app.js` / `src/core.js`）：
    - **即时用户行渲染**：`app-session.js` 的 `onMutations` 在捕获到新用户消息行时，直接在 mutation 微任务内同步调用 `actions.decorateUserRows()`，不等待 120ms 节流。
    - **微任务富文本装饰**：`app.js` 的 `scheduleRichDecorate()` 在 `Promise.resolve().then(...)` 微任务中立即执行 `decorateRichRoots()`（React commit 后、浏览器首帧绘制前完成公式引用替换），同时保留 `lifetime.frame` 作为兜底。
    - **同步输入框扫描**：`scheduleComposerUxScan(composer)` 先同步调用 `composer.scan()` 使刚插入的 `!id!` 在同一事件栈内转为原生 chip，再保留异步 `scheduleChipScan` 处理延迟提交。
@@ -370,10 +384,13 @@
 - **渲染器依赖宿主环境**：公式（KaTeX）与代码块高亮（Shiki）依赖宿主 `@deepseek-ai/dsh-client-ui-primitives` 模块。在缺少该模块的环境中，插件自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
 - **自愈延迟**：宿主完全重渲染或重挂 bubble 后的自愈依赖 900ms 的周期 `tick`，最长自愈延迟在 ≤1 个 tick 周期内。
 - **comment 只能在发送后回填**：宿主没有发送前拦截/提交钩子。pending 不显示 comment（侧栏只列编号与原文，hover 显示「待发送」），发送前写的文字不会进入记录；回填依赖用户消息节点进入 snapshot。
-- **删除/重排依赖整份草稿重写**：`setDraft` 会让光标落到末尾，并把 chip 当普通引用重建；宿主可能把引用节点降级为纯文本，无法保留自定义格式。
+- **草稿改写只用于解绑与显式展开**：`rewriteDraftTags`/`unlinkOccurrence` 只服务于「仅解绑一个 token」与 `!all!` 一类由用户显式触发的批量展开；记录删除/改号**不再改写草稿**，而是要求用户先移除引用（见 §3）。原因：宿主可能把引用节点降级为纯文本，且 `setDraft` 会把光标带到末尾、丢失自定义格式。
 - **编号格式边界**：仅识别 canonical 编号（`N?\d+-\d+`），非 canonical 记录（如 `tNcM` 或纯数字编号）在 `load` 时被过滤且不提供自动迁移。
 - **已发送追问无删除/编辑**：侧栏没有入口，双击下划线也不删除（只提示）；重新引用只能手打旧编号，在原来源回复轮下生成新序号记录并链接 `previousTags`，旧记录与其编号保持不变。
 - **笔记复制是快照**：手打 `!Nn-m!` 时按当时的 anchor 与正文创建独立 question 副本；之后编辑原笔记不会更新已复制的追问，反之亦然。
 - **快捷键可能静默缺失**：注册被宿主拒绝时只 `console.warn` 一次，需用户到「设置 → 快捷键」改绑；Web·Linux 与可选 `dsh-experimental-inspector` 冲突时该平台无默认键。
 - **reader 只读已加载 snapshot（未加载公式除外）**：批注条目在未加载分页或已删除来源下显示不可用；公式条目对未加载轮次已支持通过 projection TeX `fallbackMarkdown` 渲染公式本身（仍不含完整回复上下文）；异步 Shiki 重建只覆盖当前 source。
+- **写入失败可见，并发未解决**：`localStorage.setItem` 被拒（配额、隐私模式、抛错的存储桩）时变更回滚并向调用方返回 `false`，笔记编辑器/侧栏内联编辑保留输入并提示；但两个标签页各自持有内存快照时仍会后写覆盖先写（无事务、无 Web Locks），跨标签页并发写入不在本轮修复范围内。
+- **卸载时不做流式判断**：`dispose()` 对所有行无条件 `unwrapRow`，这是单向拆解（插件自己的修饰节点、类与属性），不再有后续宿主写入需要保护；它也只在插件注销时执行一次，不属于流式改写。
+- **统一虚线浮层只动插件自有节点**：`syncUnifiedUnderlines` 与 `ResizeObserver` 重算只增删 `.dshAnnoUnderlineLayer` / `.dshAnnoUnderlineSeg` 等插件自有浮层节点并读取几何，不改写宿主正文 Text，因此与「流式行零改写」的窄契约不冲突。
 - **测试与安全隔离边界**：合成 fixture 使用严格 `ctx` 桩、伪造输入与静态白名单 server（无生产鉴权、真实 session、Lexical/IME 光标行为、真实多插件 owner 仲裁或服务端 RPC），不构成生产 `:3080` 端到端验收；自动化测试必须使用独立端口与隔离 profile，严禁读写生产 profile 或向 `:3080` 真实会话写入，本地截图、缓存与临时 profile 均不进入版本库。

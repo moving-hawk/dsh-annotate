@@ -123,13 +123,19 @@ function createSessionFlow(host, lifetime, store, state, actions) {
     for (var g = 0; g < gaps.length; g++) ids.push(gaps[g].id);
     var key = signature + '||' + ids.join(',');
     if (key === sentTurnSignature) return false;
-    sentTurnSignature = key;
     var confirmed = new Map();
     for (var i = 0; i < gaps.length; i++) {
       var receipt = findDurableReceipt(sources, gaps[i]);
       if (receipt && isValidSentTurn(receipt.turn)) confirmed.set(gaps[i].id, receipt.turn);
     }
-    return confirmed.size ? store.markSent(confirmed) : false;
+    if (!confirmed.size) return false;
+    // The signature is the "already attempted" marker of the next pass, so it
+    // may only advance once the write landed: a refused write (quota, storage
+    // unavailable) must leave the same receipt retryable instead of being
+    // suppressed for this source signature.
+    if (!store.markSent(confirmed)) return false;
+    sentTurnSignature = key;
+    return true;
   }
 
   function checkReceipts() {
@@ -161,26 +167,31 @@ function createSessionFlow(host, lifetime, store, state, actions) {
           var durable = findDurableReceipt(sources, item);
           if (durable) job.receipt = durable;
         }
+        var beforeNote = String(item.note || '');
+        var beforeTurn = item.sentTurn;
         var text = job.receipt.text || sources.raw.get(job.receipt.key);
+        var comment = '';
         if (text) {
           var at = receiptOffset(text, item);
-          var comment = at >= 0 ? commentAfter(text, at) : '';
-          if (comment && String(item.note || '') !== comment) {
-            store.updateNote(id, comment);
-            wrote = true;
-          }
+          comment = at >= 0 ? commentAfter(text, at) : '';
+          if (comment && beforeNote !== comment) store.updateNote(id, comment);
         }
         // A matched row is not a settled receipt until it names a valid send
         // turn: a durable node can be published before its turn coordinate is
         // readable, and deleting the job then loses `sentTurn` for good. Every
         // source is re-read until the turn arrives, bounded by BACKFILL_RETRIES.
         var settled = !!text && isValidSentTurn(job.receipt.turn);
-        if (settled) {
-          var confirmed = new Map();
-          confirmed.set(id, job.receipt.turn);
-          if (store.markSent(confirmed)) wrote = true;
-          commentBackfill.delete(id);
-        } else if (now >= job.retryAt) {
+        if (settled) store.markSent(new Map([[id, job.receipt.turn]]));
+        // Both writes are verified by reading the record back, because a store
+        // write may be refused (quota, unavailable storage) and its return value
+        // also covers "nothing to change". Only confirmed state settles the job;
+        // otherwise the same receipt is retried instead of being dropped.
+        var after = store.get(id) || {};
+        var commentStored = !comment || String(after.note || '') === comment;
+        var turnStored = !settled || after.sentTurn === job.receipt.turn;
+        if (String(after.note || '') !== beforeNote || after.sentTurn !== beforeTurn) wrote = true;
+        if (settled && commentStored && turnStored) commentBackfill.delete(id);
+        else if (now >= job.retryAt) {
           job.tries += 1;
           job.retryAt = now + BACKFILL_DELAY;
           if (job.tries >= BACKFILL_RETRIES) commentBackfill.delete(id);
@@ -431,7 +442,7 @@ function createSessionFlow(host, lifetime, store, state, actions) {
         typeof known.sentTurns === 'object' ?
         known.sentTurns :
         null;
-    var added = 0;
+    var added = 0, refused = false;
     var items = loadStoreItems(parentId);
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
@@ -442,14 +453,17 @@ function createSessionFlow(host, lifetime, store, state, actions) {
       copy.inheritedFrom = parentId;
       copy.inheritedAt = Date.now();
       if (Array.isArray(copy.previousTags)) copy.previousTags = copy.previousTags.slice();
-      store.add(copy);
-      added += 1;
+      // A refused write leaves the record un-inherited, and the cut is not
+      // marked done either: the next tick retries instead of losing the parent's
+      // annotations for good.
+      if (store.add(copy)) added += 1;
+      else refused = true;
     }
     cuts[childId] = {
       parentId: parentId,
       cutTurn: cut,
       at: (known && known.at) || Date.now(),
-      done: true,
+      done: !refused,
       inherited: added
     };
     writeForkCuts(cuts);

@@ -8,6 +8,7 @@ turn (note body as the comment), history is ascending, double-clicking a source
 underline deletes notes/unsent questions but never a sent one, and a sent
 question's hover shows only its comment.
 """
+from pathlib import Path
 from fixtures.firefox_support import firefox, ROOT
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -18,6 +19,8 @@ import json
 import sys
 import time
 
+PLUGIN_VERSION = json.loads(
+    (Path(__file__).resolve().parent.parent / 'package.json').read_text())['version']
 mode = 'native' if '--native' in sys.argv else 'fallback'
 observations = []
 
@@ -390,7 +393,9 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
             ('READY', 'FAILED')))
         ready = observe('00-ready')
         assert 'READY' in ready['body'], ready['body']
-        assert ready['version'] == '0.17.3', ready['version']
+        # The expected version is the checkout's own, never a literal that rots
+        # with every release.
+        assert ready['version'] == PLUGIN_VERSION, ready['version']
         assert ready['fixture']['errors'] == [], ready['fixture']['errors']
         assert ready['fixture']['shortcut']['registered'] == 1, ready['fixture']['shortcut']
         assert ready['fixture']['shortcut']['deps'] == [['shortcuts']], ready['fixture']['shortcut']
@@ -591,6 +596,57 @@ return {tagCount:tags.filter(t=>t.getAttribute('data-dsh-anno-reply')===argument
         wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '.dshAnnoReader')) == 0)
         toggled = observe('07-preview-toggled')
         assert toggled['menu'] == 0 and toggled['flash'] == 0, toggled
+
+        # A brand-new streaming row is never decorated mid-stream; the
+        # settle pass decorates exactly once, on the host's own text nodes. This
+        # is the reported misalignment: decorating a row React is still writing
+        # leaves the host updating a detached node.
+        stream_question = create_question(0, 5, '55-stream-question')
+        stream_id = stream_question['id']
+        # Real MarkdownText + the plugin's real decoration pass on the host's own
+        # nodes: the first chunk ends inside an unclosed bold run, so the host
+        # later swaps that Text for a <strong>. Decorating mid-stream is what
+        # stranded the update on a detached node in the report.
+        first = driver.execute_script(
+            'return window.fixtureStreamRow.start(arguments[0], 9, arguments[1], true);',
+            'stream-new', '!' + stream_id + '! **开头片段')
+        time.sleep(1.0)
+        during = driver.execute_script(
+            'return window.fixtureStreamRow.state(arguments[0]);', 'stream-new')
+        record_extra('56-stream-real-first-chunk', 'stream', during)
+        assert during['tags'] == 0, during
+        assert during['stamp'] is None, during
+        assert during['streaming'], during
+        assert during['strongs'] == 0, during
+        assert during['text'] == '!' + stream_id + '! **开头片段', during
+        # The host keeps writing the same message: the bold run closes.
+        driver.execute_script(
+            'return window.fixtureStreamRow.update(arguments[0], arguments[1]);',
+            'stream-new', '!' + stream_id + '! **开头片段后续。**')
+        time.sleep(1.0)
+        second = driver.execute_script(
+            'return window.fixtureStreamRow.state(arguments[0]);', 'stream-new')
+        record_extra('57-stream-real-second-chunk', 'stream', second)
+        assert second['tags'] == 0, second
+        assert second['strongs'] == 1, second
+        assert second['strongText'] == '开头片段后续。', second
+        assert second['bareMarkers'] == 0, second
+        assert second['text'].count('开头片段') == 1, second
+        # Settle: one decoration pass on the finished host DOM.
+        driver.execute_script(
+            'return window.fixtureStreamRow.settle(arguments[0]);', 'stream-new')
+        wait_for_tag('#stream-new', stream_id, 2.5)
+        settled_new = driver.execute_script(
+            'return window.fixtureStreamRow.state(arguments[0]);', 'stream-new')
+        record_extra('58-stream-real-settled', 'stream', settled_new)
+        assert settled_new['tags'] == 1, settled_new
+        assert settled_new['streaming'] is False, settled_new
+        assert settled_new['strongs'] == 1, settled_new
+        assert settled_new['strongText'] == '开头片段后续。', settled_new
+        assert settled_new['bareMarkers'] == 0, settled_new
+        assert settled_new['text'].count('开头片段') == 1, settled_new
+        assert settled_new['text'].startswith(stream_id), settled_new
+        driver.execute_script('window.fixtureStreamRow.remove(arguments[0]);', 'stream-new')
 
         # chip x still deletes the record and removes only that token.
         temp = create_question(0, 5, '08-chip-temp')
@@ -1055,7 +1111,7 @@ for (let i = 0; i < 3; i++) {
         assert safety_healed['heal']['tagCount'] == 1, safety_healed
         assert safety_healed['heal']['tagText'] == reply_id, safety_healed
 
-        # --- N. Dispose removes overlays/listeners and leaves no network errors. ---
+        # --- O. Dispose removes overlays/listeners and leaves no network errors. ---
         move_away()
         driver.find_element(By.ID, 'dispose').click()
         disposed = observe('51-disposed')

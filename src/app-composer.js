@@ -235,25 +235,6 @@ function createComposer(host, lifetime, store, actions) {
     });
   }
 
-  // A draft rewrite needs a live, editable shell: never mutate the store first
-  // and then discover the draft cannot be updated.
-  function draftWritable(shell, snapshot) {
-    return !!snapshot && !isFrozenPhase(snapshot.phase) && !!projection(shell, snapshot);
-  }
-
-  function undoSnapshot() {
-    return typeof store.snapshotData === 'function' ? store.snapshotData() : null;
-  }
-
-  function restoreUndo(snapshot) {
-    if (!snapshot || typeof store.restoreData !== 'function') return false;
-    try {
-      return store.restoreData(snapshot) !== false;
-    } catch (_) {
-      return false;
-    }
-  }
-
   function findOccurrence(snapshot, id, wanted) {
     return (snapshot.occurrences || []).find(function(occurrence) {
       if (occurrence.source !== 'annotate' || occurrence.ref !== id) return false;
@@ -307,19 +288,34 @@ function createComposer(host, lifetime, store, actions) {
       return !!unlinked;
     }
     var shell = currentShell(), snapshot = shell ? host.readSnapshot(shell) : null;
-    var affected = draftRenumberAffected(shell, snapshot, item);
-    if (affected && !draftWritable(shell, snapshot)) return false;
-    var undo = affected ? undoSnapshot() : null;
-    var changes;
-    try { changes = store.remove(item.id); } catch (_) { return false; }
-    if (changes === false || changes == null) return false;
-    // `changes` (not the pre-flight guess) is authoritative: a no-op rewrite
-    // must not be reported as failure and roll the delete back.
-    var rewritten = rewriteDraftTags(changes, item.id);
-    if (affected && rewritten === false) {
-      restoreUndo(undo);
+    // A host rebind or a failed read returns no snapshot at all, and
+    // "unreadable" is not "empty": the freed id can also be handed to a new
+    // record immediately, so a draft this pass cannot inspect could resurrect as
+    // a citation of a different record. Every record delete needs a readable
+    // draft, not only the renumbering ones.
+    if (!snapshot) {
+      actions.toast(t('draft.unreadable'));
       return false;
     }
+    var affected = draftRenumberAffected(shell, snapshot, item);
+    if (affected) {
+      // Deleting would renumber this turn while the draft still names an
+      // affected id. The host offers no guaranteed semantic draft rollback, so
+      // compensating a half-applied rewrite across the two systems can strand a
+      // token on a record it does not describe. Refuse instead of risking a
+      // wrong citation: the user removes the references first, then deletes.
+      actions.toast(t('draft.detachFirst'));
+      return false;
+    }
+    // No draft token is affected, so the delete is a single store write: either
+    // the record disappears from memory and disk together, or nothing changes.
+    var changes;
+    try {
+      changes = store.remove(item.id);
+    } catch (_) {
+      changes = false;
+    }
+    if (changes === false || changes == null) return false;
     actions.onDeleted();
     return true;
   }
@@ -399,16 +395,25 @@ function createComposer(host, lifetime, store, actions) {
         anchor: JSON.parse(JSON.stringify(item.anchor || {})),
         previousTags: [item.id].concat(Array.isArray(item.previousTags) ? item.previousTags : [])
       });
+      // A refused write must not serialize an id no record backs.
+      if (!target) return '';
     }
     return target.id;
   }
 
   // The codec runs during send and must allocate the id it serializes. A
-  // subsequent scan can reuse that pending item, but must not consume its link
-  // or persist a new item until the corresponding draft edit has succeeded.
+  // subsequent scan can reuse that pending item; the record is written before
+  // the draft names it and withdrawn again if that draft write fails.
+  // Keyed by the note object and validated against the live record: records are
+  // immutable here (a mutation replaces the ones it touches), so an unrelated
+  // write keeps both identities and the cache survives it, while a rename or an
+  // id handed to another note changes the object and misses. A cached copy is
+  // reused only while the store still holds that exact object as an unsent
+  // question, so a stale entry can never quote a different record.
   function pendingNoteCopy(note) {
-    var existing = noteCodecCopies.get(note);
-    return existing && !existing.sentAt && store.get(existing.id) === existing ? existing : null;
+    var cached = note ? noteCodecCopies.get(note) : null;
+    if (!cached) return null;
+    return store.get(cached.id) === cached && isQuestion(cached) && !cached.sentAt ? cached : null;
   }
 
   function noteCopyCandidate(note) {
@@ -423,6 +428,7 @@ function createComposer(host, lifetime, store, actions) {
     var existing = pendingNoteCopy(note);
     if (existing) return existing;
     var copy = store.add(noteCopyCandidate(note));
+    if (!copy) return null;
     noteCodecCopies.set(note, copy);
     return copy;
   }
@@ -432,8 +438,20 @@ function createComposer(host, lifetime, store, actions) {
     var copy = existing || noteCopyCandidate(note);
     var body = String(note.note || '').trim();
     var replacement = '!' + copy.id + '!' + (body ? ' ' + body : '');
-    if (!replaceText(shell, snapshot, units, start, end, replacement)) return false;
-    if (!existing) store.add(copy);
+    // Persist the copy before the draft names it: a refused write must never
+    // leave the composer referencing an id no record backs, and the failure is
+    // reported while the typed note index stays as it was.
+    if (!existing && !store.add(copy)) {
+      actions.toast(t('editor.saveFailed'));
+      return false;
+    }
+    if (!replaceText(shell, snapshot, units, start, end, replacement)) {
+      // The draft write failed, so the record it was created for is withdrawn;
+      // a refused withdrawal leaves a visible, deletable pending record rather
+      // than a dangling token.
+      if (!existing) store.remove(copy.id);
+      return false;
+    }
     noteCodecCopies.delete(note);
     return true;
   }

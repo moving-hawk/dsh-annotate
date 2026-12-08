@@ -152,7 +152,11 @@ test("install --profile links the checkout and selects the bundle", { skip: SKIP
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", LINK]);
   assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
   assert.match(r.stdout, /selected dsh-annotate/);
-  assert.match(r.stdout, /==> linking .*dsh-annotate/);
+  // The installer reports the checkout it linked, whatever directory it lives
+  // in: asserting a literal `dsh-annotate` in that path made the test depend on
+  // the clone's directory name.
+  assert.ok(r.stdout.includes(`==> linking ${REPO}`),
+      `expected the linked checkout path in:\n${r.stdout}`);
 });
 
 test("install is idempotent (no duplicate bundle entry)", { skip: SKIP_WIN }, () => {

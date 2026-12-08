@@ -596,6 +596,59 @@ test('93 factorial bangs without canonical !N-M! / !Fn-m! tokens short-circuit w
 
 // ======================= 3. Steady-state guards (app + session + outline) =======================
 
+// The app under a synthetic host: the real core/decorations/session/outline
+// sources, with every sibling surface stubbed. Used by the guard and streaming
+// tests below; `hostStub` supplies the transcript rows.
+function bootApp(env, hostStub) {
+  let mutationCallback = null;
+  class MockMutationObserver {
+    constructor(cb) { mutationCallback = cb; }
+    observe() {}
+    disconnect() {}
+  }
+  const harness = new Function(
+      'window', 'document', 'NodeFilter', 'localStorage', 'MutationObserver', 'React', 'h', 'require', 'hostStub',
+      i18nSource + '\n' +
+      coreSource + '\n' +
+      selectionSource + '\n' +
+      decorationsSource + '\n' +
+      lifetimeSource + '\n' +
+      outlineSource + '\n' +
+      sessionSource + '\n' +
+      `
+      function injectStyles() {}
+      function createAnnotationReader() { return { hide() {}, toggle() {}, dispose() {} }; }
+      function createAnnotationHost() { return hostStub; }
+      function createAnnotationOverlays() {
+        return { reset() {}, toast() {}, hideTip() {}, hideChooser() {}, closeEditor() {},
+          hideToast() {}, positionToast() {}, openEditor() {}, cancelFormulaTip() {},
+          closeOutside() {}, hasEditor() { return false; }, onMouseOver() {}, onMouseOut() {},
+          anchorRectOf() { return null; }, scheduleItemTip() {}, leaveItemTip() {}, showChooser() {} };
+      }
+      function createChipDock() { return { start() {}, reset() {}, schedule() {}, stripTitles() {} }; }
+      function createComposer() {
+        return { register() {}, reset() {}, scan() {}, schedule() {}, onInput() {},
+          deleteAnno() {} };
+      }
+      function createStagingDock() { return { register() {}, refresh() {}, dispose() {} }; }
+      function createBangPicker() { return { attach() {}, close() {}, refresh() {}, dispose() {} }; }
+      function registerAnnotationHistory() {}
+      function registerAnnotationSettings() {}
+      function syncUserRichRows() { return 0; }
+      function teardownAllUserRich() {}
+      function disposeMarkdownRoots() {}
+      function isFrozenPhase() { return false; }
+      function bodyOverlay() { return document.createElement('div'); }
+      ` +
+      appSource.replace(
+          'return {start: start, dispose: dispose};',
+          'return {start: start, dispose: dispose, state: state, store: store, outline: outline, decorateAll: decorateAll, maintainAssistantRows: maintainAssistantRows, hasUntaggedReply: hasUntaggedReply, scheduleDecorate: scheduleDecorate};'
+      ) +
+      '\nreturn { createApp, updatePluginSettings };'
+  )(env.window, env.document, SPEC_NODE_FILTER, env.localStorage, MockMutationObserver, null, null, null, hostStub);
+  return { harness, app: harness.createApp({}), mutations: () => mutationCallback };
+}
+
 test('steady-state guards skip decorateAll(safety), maintainAssistantRows and outline.refresh, and invalidate on changes', () => {
   const env = makePerfEnv();
 
@@ -641,13 +694,6 @@ test('steady-state guards skip decorateAll(safety), maintainAssistantRows and ou
   }
   env.document.body.appendChild(root);
 
-  let mutationCallback = null;
-  class MockMutationObserver {
-    constructor(cb) { mutationCallback = cb; }
-    observe() {}
-    disconnect() {}
-  }
-
   let formulaListener = null;
   const hostStub = {
     currentSessionId: () => 'sess-1',
@@ -678,49 +724,8 @@ test('steady-state guards skip decorateAll(safety), maintainAssistantRows and ou
     consumeOlder: () => false,
   };
 
-  // Load real core + decorations + lifetime + outline + session + app with stubbed sibling factories.
-  const harness = new Function(
-      'window', 'document', 'NodeFilter', 'localStorage', 'MutationObserver', 'React', 'h', 'require', 'hostStub',
-      i18nSource + '\n' +
-      coreSource + '\n' +
-      selectionSource + '\n' +
-      decorationsSource + '\n' +
-      lifetimeSource + '\n' +
-      outlineSource + '\n' +
-      sessionSource + '\n' +
-      `
-      function injectStyles() {}
-      function createAnnotationReader() { return { hide() {}, toggle() {}, dispose() {} }; }
-      function createAnnotationHost() { return hostStub; }
-      function createAnnotationOverlays() {
-        return { reset() {}, toast() {}, hideTip() {}, hideChooser() {}, closeEditor() {},
-          hideToast() {}, positionToast() {}, openEditor() {}, cancelFormulaTip() {},
-          closeOutside() {}, hasEditor() { return false; }, onMouseOver() {}, onMouseOut() {},
-          anchorRectOf() { return null; }, scheduleItemTip() {}, leaveItemTip() {}, showChooser() {} };
-      }
-      function createChipDock() { return { start() {}, reset() {}, schedule() {}, stripTitles() {} }; }
-      function createComposer() {
-        return { register() {}, reset() {}, scan() {}, schedule() {}, onInput() {},
-          deleteAnno() {} };
-      }
-      function createStagingDock() { return { register() {}, refresh() {}, dispose() {} }; }
-      function createBangPicker() { return { attach() {}, close() {}, refresh() {}, dispose() {} }; }
-      function registerAnnotationHistory() {}
-      function registerAnnotationSettings() {}
-      function syncUserRichRows() { return 0; }
-      function teardownAllUserRich() {}
-      function disposeMarkdownRoots() {}
-      function isFrozenPhase() { return false; }
-      function bodyOverlay() { return document.createElement('div'); }
-      ` +
-      appSource.replace(
-          'return {start: start, dispose: dispose};',
-          'return {start: start, dispose: dispose, state: state, store: store, outline: outline, decorateAll: decorateAll, maintainAssistantRows: maintainAssistantRows, hasUntaggedReply: hasUntaggedReply, scheduleDecorate: scheduleDecorate};'
-      ) +
-      '\nreturn { createApp, updatePluginSettings };'
-  )(env.window, env.document, SPEC_NODE_FILTER, env.localStorage, MockMutationObserver, null, null, null, hostStub);
-
-  const app = harness.createApp({});
+  const booted = bootApp(env, hostStub);
+  const app = booted.app;
   app.start();
   env.fireAllTimers();
 
@@ -775,10 +780,10 @@ test('steady-state guards skip decorateAll(safety), maintainAssistantRows and ou
   assert.equal(app.state.transcriptDirty, false);
 
   // --- Invalidation 2: DOM mutation via MutationObserver ---
-  assert.ok(typeof mutationCallback === 'function');
+  assert.ok(typeof booted.mutations() === 'function');
   const addedP = env.el('p', {}, [env.txt('新段落')]);
   rows[2].appendChild(addedP);
-  mutationCallback([{ type: 'childList', target: rows[2], addedNodes: [addedP], removedNodes: [] }]);
+  booted.mutations()([{ type: 'childList', target: rows[2], addedNodes: [addedP], removedNodes: [] }]);
   assert.equal(app.state.transcriptDirty, true, 'transcript mutation marks transcriptDirty');
   env.resetStats();
   env.fireAllTimers();
@@ -796,7 +801,7 @@ test('steady-state guards skip decorateAll(safety), maintainAssistantRows and ou
 
   // --- Invalidation 4: plugin settings change forces outline.refresh ---
   env.resetStats();
-  harness.updatePluginSettings({ outlineResponseLimit: 160 }, env.localStorage);
+  booted.harness.updatePluginSettings({ outlineResponseLimit: 160 }, env.localStorage);
   assert.equal(env.stats.headingRectReads, 30, 'settings change forces full outline.refresh');
 
   // --- Invalidation 5: formulaFeed callback marks dirty ---
@@ -836,5 +841,108 @@ test('steady-state guards skip decorateAll(safety), maintainAssistantRows and ou
       {key: 'Enter', isComposing: false, keyCode: 13, shiftKey: false, target: editor});
   assert.equal(keyTargets.length, 1, 'a real Enter still runs the composer chip scan guard');
 
+  app.dispose();
+});
+
+// ======================= 4. Streaming rows stay host-owned =======================
+
+test('a streaming row is never re-written: no tag, no node swap, one tag after settle', () => {
+  const env = makePerfEnv();
+  const root = env.el('div', {'data-conversation-session': 'sess-stream'});
+  const scroller = env.el('div', {'data-conversation-scroll': ''});
+  scroller.rect = {left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600};
+  scroller.scrollHeight = 600;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 0;
+  scroller.trackRectAsScroller = true;
+  root.appendChild(scroller);
+  const row = env.el('div', {
+    'data-chat-flow-kind': 'assistant',
+    'data-chat-turn': '7',
+    'data-chat-node-key': 'a7'
+  });
+  // The first chunk ends inside an unclosed bold run: the host will later swap
+  // this Text for a <strong>, so the node the plugin leaves behind matters.
+  const chunk = env.txt('!7-1! **开头片段');
+  row.appendChild(chunk);
+  scroller.appendChild(row);
+  env.document.body.appendChild(root);
+  env.localStorage.setItem('dsh-annotate/v1/sess-stream', JSON.stringify({
+    version: 2,
+    counters: {Q7: 1},
+    items: [{id: '7-1', turn: 7, c: 1, type: 'question', createdAt: 1, updatedAt: 1,
+      sentAt: null, note: '', anchor: {quote: '被引用的回答', messageKey: 'a5'}}]
+  }));
+  const hostStub = {
+    currentSessionId: () => 'sess-stream',
+    currentSessionRoot: () => root,
+    sessionId: () => 'sess-stream',
+    scrollContainer: () => scroller,
+    composerSeat: () => null,
+    assistantRows: () => [row],
+    query: sel => root.querySelector(sel),
+    queryAll: sel => root.querySelectorAll(sel),
+    inSession: el => !!el && root.contains(el),
+    isComposerTarget: () => false,
+    rowOfNode: () => null,
+    lastTurn: () => 7,
+    chatSnapshot: () => ({order: [], nodes: new Map()}),
+    pendingSubmissionTexts: () => [],
+    shellOf: () => null,
+    readSnapshot: () => null,
+    sessionService: () => null,
+    parentSessionOf: () => '',
+    subscribeInput: () => () => {},
+    registerSelection: () => false,
+    formulaOutline: () => [],
+    subscribeFormulaOutline: () => () => {},
+    turnOutline: () => [],
+    subscribeTurnOutline: () => () => {},
+    loadThrough: () => false,
+    consumeOlder: () => false
+  };
+  const tags = () => row.querySelectorAll('span.dshAnnoReplyTag');
+  const literal = () => {
+    const nodes = row.querySelectorAll('p, div, span.dshAnnoOwn');
+    void nodes;
+    return row.textContent;
+  };
+
+  row.setAttribute('data-streaming', 'true');
+  const {app} = bootApp(env, hostStub);
+  app.start();
+  env.fireAllTimers();
+  assert.equal(tags().length, 0, 'a streaming row gets no reply tag');
+  assert.equal(row.getAttribute('data-dsh-anno-stamp'), null,
+      'and no stamp, so the settle pass cannot skip it');
+  assert.equal(row.childNodes[0], chunk, 'the host text node is the same object');
+  assert.equal(chunk.nodeValue, '!7-1! **开头片段', 'and its text is untouched');
+
+  // Next chunk arrives on the same node (the host appends in place).
+  chunk.nodeValue = '!7-1! **开头片段后续。**';
+  app.decorateAll();
+  assert.equal(tags().length, 0, 'still no tag while streaming');
+  assert.equal(row.childNodes[0], chunk, 'still the same text node');
+  assert.equal(row.textContent, '!7-1! **开头片段后续。**', 'no duplicated or dropped prefix');
+
+  // Settle: `data-streaming` disappears and the next pass decorates once.
+  row.removeAttribute('data-streaming');
+  app.decorateAll();
+  assert.equal(tags().length, 1, 'the settled row is decorated exactly once');
+  assert.equal(tags()[0].textContent, '7-1');
+  assert.doesNotMatch(literal(), /!7-1!/, 'the literal token is replaced');
+  assert.equal(row.textContent, '7-1 **开头片段后续。**',
+      'the bold markers survive exactly once (no `**` residue, no repeated prefix)');
+
+  // A row that starts streaming again keeps what it already has: the pass must
+  // not unwrap marks for a "zero tags" state it cannot re-apply safely.
+  row.setAttribute('data-streaming', 'true');
+  app.decorateAll();
+  assert.equal(tags().length, 1, 'entering streaming does not strip an existing tag');
+
+  // A stream that ends between two ticks still gets its single pass.
+  row.removeAttribute('data-streaming');
+  app.decorateAll();
+  assert.equal(tags().length, 1, 'settle stays idempotent');
   app.dispose();
 });

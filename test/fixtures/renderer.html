@@ -1,10 +1,9 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>dsh-annotate isolated official renderer fixture</title>
 <link rel="stylesheet" href="/official/theme.css">
-<link rel="stylesheet" href="/official/assets/vendor.css">
 <link rel="stylesheet" href="/official/assets/index.css">
 <style>body{margin:24px;background:#f7f8fa;color:#202124;font-family:system-ui}#root{display:none}main{max-width:900px;margin:auto}#status{white-space:pre-wrap}#rendered{background:white;padding:20px;border:1px solid #ccd2da;border-radius:12px}</style>
-</head><body><div id="root"></div><main><h1>合成隔离 fixture / 官方 MarkdownText</h1><pre id="status">Loading official shared modules...</pre><div id="rendered"></div></main>
+</head><body><div id="root"></div><main><h1>合成隔离 fixture / 官方 MarkdownText</h1><pre id="status">Loading official bundles...</pre><div id="rendered"></div></main>
 <script>
 window.fixtureEvidence = {expectedBootStops:0, errors:[], networkAttempts:[], violations:[]};
 const record = window.fixtureEvidence;
@@ -15,18 +14,30 @@ window.EventSource = class {constructor(url){record.networkAttempts.push('EventS
 document.addEventListener('securitypolicyviolation', e => record.violations.push({uri:e.blockedURI,directive:e.effectiveDirective}));
 window.addEventListener('error', e => record.errors.push(String(e.message)));
 window.addEventListener('unhandledrejection', e => record.errors.push(String(e.reason)));
-window.__ModuleLoader__ = {create(options){window.fixtureModules=options.staticModules;record.expectedBootStops++;throw new Error('FixtureStop: captured shared modules; production app boot intentionally denied');}};
 </script>
+<!-- Loader first, then the same-version module bundles it resolves on demand. -->
+<script src="/fixture/modules.js"></script>
+<script src="/official/pkg/react/client.rolldown-runtime.js"></script>
+<script src="/official/pkg/react/client.react.js"></script>
+<script src="/official/pkg/react/client.react-jsx-runtime.js"></script>
+<script src="/official/pkg/react/client.react-dom.js"></script>
+<script src="/official/pkg/react/client.react-dom-client.js"></script>
+<script src="/official/pkg/primitives/client.js"></script>
 <script type="module">
 try {
- await import('/official/assets/index.js');
- const modules=window.fixtureModules;
- if(!modules) throw new Error('Official shared modules were not captured');
+ const modules=window.__materializeFixtureModules();
+ if(!modules) throw new Error('Installed module bundles were not materialized: '+(window.fixtureModuleRuntime.error||'unknown'));
  const React=modules.react;
  const {createRoot}=modules['react-dom/client'];
  const {MarkdownText}=modules['@deepseek-ai/dsh-client-ui-primitives'];
+ const LABELS={code:{copyLabel:'复制代码',copiedLabel:'已复制',toolbarLabels:{codeLabel:'代码',wrapLabel:'换行',unwrapLabel:'不换行'}},footnotes:'脚注'};
  window.fixtureRoot=createRoot(document.getElementById('rendered'));
- window.fixtureRoot.render(React.createElement(MarkdownText,{text:'# 原始 Markdown 正文\n\n合成内容，行内公式 $x^2+y^2=z^2$。\n\n$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$\n\n```javascript\nfunction square(x) {\n  return x * x;\n}\n```\n\n**正文** 与 `inline code`。',streaming:false,labels:{code:{copyLabel:'复制代码',copiedLabel:'已复制',toolbarLabels:{codeLabel:'代码',wrapLabel:'换行',unwrapLabel:'不换行'}},footnotes:'脚注'}}));
- document.getElementById('status').textContent='READY: original installed MarkdownText, React and createRoot captured; no DSH boot/profile/session. Expected FixtureStop='+window.fixtureEvidence.expectedBootStops;
+ // The GUI scripts drive `window.fixtureRender(text, streaming)` and count the
+ // official renderer's own DOM, so one page serves both the render smoke test
+ // and the display-math matrix.
+ window.fixtureRender=(text, streaming)=>window.fixtureRoot.render(
+   React.createElement(MarkdownText,{text:String(text),streaming:!!streaming,labels:LABELS}));
+ window.fixtureRender('# 原始 Markdown 正文\n\n合成内容，行内公式 $x^2+y^2=z^2$。\n\n$$\n\\int_0^1 x^2\\,dx=\\frac13\n$$\n\n```javascript\nfunction square(x) {\n  return x * x;\n}\n```\n\n**正文** 与 `inline code`。', false);
+ document.getElementById('status').textContent='READY: installed React '+String(modules.react.version)+', official MarkdownText and createRoot; no DSH boot/profile/session.';
 } catch(error) {window.fixtureEvidence.errors.push(String(error));document.getElementById('status').textContent='FAILED: '+error;}
 </script></body></html>

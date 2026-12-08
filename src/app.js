@@ -574,10 +574,41 @@ function createApp(ctx) {
   }
   // The projection covers every turn (including unloaded pages); the DOM adds
   // the live element, message key and the TeX actually rendered right now.
+  // Evidence for one rendered assistant row: the `assistant/message` event seq
+  // the host projection keys its entries by, plus the message's own Markdown
+  // source. The node contract is `data.finalNode` (assistant / assistant-step):
+  // its `seq` is that event, and its `messageId` is absent only for an
+  // interruption-frozen synthetic partial, which therefore has no receipt and no
+  // clippable formula. Location and node-level seqs are view coordinates, not
+  // message-event evidence, so they are not accepted. One snapshot read per
+  // decorate pass.
+  function formulaRowEvidenceResolver() {
+    var snapshot = null, read = false;
+    return function(key) {
+      if (!key) return null;
+      if (!read) {
+        read = true;
+        try {
+          snapshot = host.chatSnapshot();
+        } catch (_) {
+          snapshot = null;
+        }
+      }
+      var node = chatSnapshotNode(snapshot, key);
+      if (!node) return null;
+      var data = node.data || {};
+      var final = data.finalNode;
+      if (!final || typeof final.messageId !== 'string' || !final.messageId) return null;
+      var seq = Number.isSafeInteger(final.seq) && final.seq >= 0 ? final.seq : undefined;
+      return {seq: seq, text: assistantNodeTextOf(node)};
+    };
+  }
+
   function refreshFormulas(rows, projected) {
     var list = projected !== undefined ? projected : readFormulaProjection();
     var targetRows = rows !== undefined ? rows : host.assistantRows();
-    var built = buildFormulaMap(list, collectDomFormulas(targetRows));
+    var built = buildFormulaMap(
+        list, collectDomFormulas(targetRows, undefined, formulaRowEvidenceResolver()));
     state.formulaMap = built.map;
     state.formulaRows = built.rows;
   }
@@ -698,7 +729,9 @@ function createApp(ctx) {
   function selectionAction(index, anchor, rect, mathUnsupported) {
     hideBar();
     if (index === 0) {
-      addAnnotation(anchor, '', [], 'question');
+      // A refused write creates no record: say so instead of silently doing
+      // nothing with the marker the user just asked for.
+      if (!addAnnotation(anchor, '', [], 'question')) overlays.toast(t('selection.createFailed'));
       decorateAll();
     } else if (index === 1)
       overlays.openEditor({mode: 'new', type: 'note', anchor: anchor, quote: anchor.quote, rect: rect});
@@ -939,20 +972,30 @@ function createApp(ctx) {
       });
       var rowFormulas = state.formulaRows.get(key) || [];
       var streaming = isStreamingRow(row);
-      if (streaming) anyStreaming = true;
-      if (!streaming) {
-        var rowText = row.textContent || '';
-        var currentDigest = textDigest(rowText);
-        if (row.getAttribute(STAMP_ATTR) === rowStamp(row, items, currentDigest, rowFormulas) &&
-            decorationIntact(row, items, rowFormulas) && !hasUntaggedReply(row, rowText)) {
-          rowStableCheck.set(row, {
-            epoch: state.decorateEpoch,
-            storeVersion: store.version(),
-            digest: row.getAttribute(DIGEST_ATTR) || currentDigest,
-            key: key
-          });
-          continue;
-        }
+      if (streaming) {
+        // A streaming row is still owned by the host's React tree: every chunk
+        // re-renders these text nodes. Replacing, splitting or merging one here
+        // leaves React updating a detached node, which drops or duplicates the
+        // arriving text (a bare `**intro` next to a repaired bold run). The row
+        // therefore waits: no marks, no formula badge, no reply tag, no stamp.
+        // Already-decorated content is left as it is - unwrapping it for a
+        // "zero tags" pass would mutate exactly what must stay untouched - and
+        // the settle pass that follows `data-streaming` re-decorates at once.
+        anyStreaming = true;
+        rowStableCheck.delete(row);
+        continue;
+      }
+      var rowText = row.textContent || '';
+      var currentDigest = textDigest(rowText);
+      if (row.getAttribute(STAMP_ATTR) === rowStamp(row, items, currentDigest, rowFormulas) &&
+          decorationIntact(row, items, rowFormulas) && !hasUntaggedReply(row, rowText)) {
+        rowStableCheck.set(row, {
+          epoch: state.decorateEpoch,
+          storeVersion: store.version(),
+          digest: row.getAttribute(DIGEST_ATTR) || currentDigest,
+          key: key
+        });
+        continue;
       }
       try {
         if (!items.length) {
@@ -973,16 +1016,12 @@ function createApp(ctx) {
       var digest = textDigest(row.textContent);
       row.setAttribute(STAMP_ATTR, rowStamp(row, items, digest, rowFormulas));
       row.setAttribute(DIGEST_ATTR, digest);
-      if (!streaming) {
-        rowStableCheck.set(row, {
-          epoch: state.decorateEpoch,
-          storeVersion: store.version(),
-          digest: digest,
-          key: key
-        });
-      } else {
-        rowStableCheck.delete(row);
-      }
+      rowStableCheck.set(row, {
+        epoch: state.decorateEpoch,
+        storeVersion: store.version(),
+        digest: digest,
+        key: key
+      });
     }
     if (!anyStreaming) {
       state.transcriptDirty = false;
@@ -1258,8 +1297,9 @@ function createApp(ctx) {
       anchor: JSON.parse(JSON.stringify(anchor)),
       previousTags: previousTags || []
     };
-    store.add(item);
-    return item;
+    // A refused write (quota, unavailable storage) reports false: the caller
+    // must not treat a record that a reload would lose as saved.
+    return store.add(item) || null;
   }
 
   function hideReader() {

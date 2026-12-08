@@ -400,9 +400,10 @@ const decorationApi = new Function(
     coreSource + selectionSource + decorationsSource + `
     return {
       extractDisplayFormulas, isFormulaId, formulaChipId, formulaReaderItem,
-      collectDomFormulas, buildFormulaMap, formulaListOf, createStore, isNote, isQuestion,
+      collectDomFormulas, buildFormulaMap, formulaDisplayUnambiguous, formulaListOf, createStore, isNote, isQuestion,
       decorateRowFormulas, decorateTokens, decorateReplyTags, unwrapRow,
       mergeSplitTokens, buildTextMap, resolveInMap, normalizeText,
+      formulaDisplayUnambiguous,
       mergeUnderlineRects, syncUnifiedUnderlines,
       composerDraftScopes, draftDetectText,
       FORMULA_LEAD_LIMIT, truncateMathSafe, readHoverContextLimit, writeHoverContextLimit,
@@ -412,7 +413,8 @@ const decorationApi = new Function(
 
 const {
   extractDisplayFormulas, isFormulaId, formulaChipId, formulaReaderItem,
-  collectDomFormulas, buildFormulaMap, formulaListOf, createStore, isNote, isQuestion,
+  collectDomFormulas, buildFormulaMap, formulaDisplayUnambiguous, formulaListOf,
+  createStore, isNote, isQuestion,
   decorateRowFormulas, decorateTokens, unwrapRow, normalizeText,
   mergeUnderlineRects, syncUnifiedUnderlines,
   composerDraftScopes, draftDetectText,
@@ -655,11 +657,17 @@ test('host prompt: the static section retains annotation rules and adds formula 
   // The static section is exactly two lines: annotations, then formula clips.
   assert.equal(section.text.split('\n').length, 2);
   // Annotation rules: the tag shape, the optional earlier-revision parenthetical,
-  // the sentence/paragraph-start citation, and the no-fabrication guard.
+  // one tag per consecutive run of answering paragraphs, and the no-fabrication
+  // guard. The run rule keeps the model from prefixing every paragraph of one
+  // answer with the same ID.
   assert.match(section.text, /!N-M!/);
   assert.match(section.text, /（历史批注：!N-M!）/);
-  assert.match(section.text, /Start each answering sentence\/paragraph with the matching !N-M! verbatim/);
+  assert.match(section.text,
+      /Tag the first paragraph of a run of consecutive sentences\/paragraphs answering one annotation/);
+  assert.match(section.text, /tag again only when switching annotations/);
   assert.match(section.text, /never invent IDs/);
+  assert.doesNotMatch(section.text, /each answering sentence/,
+      'a per-sentence rule is what duplicated the tag on every paragraph');
   // Formula clip rules: the id shape, display formulas, and direct cross-references.
   assert.match(section.text, /display formulas \(\$\$ \.\.\. \$\$\) get IDs !Fn-m!/);
   assert.match(section.text, /将 !F2-1! 代入 !F1-2!/);
@@ -752,28 +760,208 @@ test('host prompt context: a log fallback covers a cold projection and keeps exp
 
 
 // ==================== 3. two-source formula registry ====================
-test('registry: the projection wins seq/lead, the DOM supplies element/messageKey/TeX', () => {
-  const display = katexDisplay('x^2 + y^2');
+test('registry: matching TeX binds the projection entry to its DOM element', () => {
+  const firstDisplay = katexDisplay('x^2 + y^2');
+  const secondDisplay = katexDisplay('z');
   const row = element('div', {
     'data-chat-turn': '2', 'data-chat-node-key': 'row-2'
-  }, [display]);
+  }, [firstDisplay, secondDisplay]);
   decorationDocument.body.appendChild(row);
   const built = buildFormulaMap(
-      [{id: 'F2-1', turn: 2, index: 1, seq: 11, messageSeq: 12, tex: 'stale', lead: '由勾股定理'},
-        {id: 'F2-2', turn: 2, index: 2, seq: 13, messageSeq: 14, tex: 'z', lead: ''}],
-      [{id: 'F2-1', turn: 2, index: 1, sourceTurn: 2, messageKey: 'row-2',
-        tex: 'x^2 + y^2', element: display}]);
+      [{id: 'F2-1', turn: 2, index: 1, seq: 11, messageSeq: 12, tex: 'x^2 + y^2', lead: '由勾股定理'},
+        {id: 'F2-2', turn: 2, index: 2, seq: 13, messageSeq: 12, tex: 'z', lead: ''}],
+      [{id: 'F2-1', turn: 2, index: 1, sourceTurn: 2, messageKey: 'row-2', messageSeq: 12,
+        messageText: '$$x^2 + y^2$$\n\n$$z$$', tex: 'x^2 + y^2', element: firstDisplay},
+        {id: 'F2-2', turn: 2, index: 2, sourceTurn: 2, messageKey: 'row-2', messageSeq: 12,
+          messageText: '$$x^2 + y^2$$\n\n$$z$$', tex: 'z', element: secondDisplay}]);
   const first = built.map.get('F2-1');
   assert.equal(first.seq, 11, 'projection seq survives');
   assert.equal(first.lead, '由勾股定理', 'projection lead survives');
-  assert.equal(first.tex, 'x^2 + y^2', 'DOM TeX wins');
-  assert.equal(first.element, display);
+  assert.equal(first.tex, 'x^2 + y^2');
+  assert.equal(first.element, firstDisplay, 'the same TeX at the same position binds');
   assert.equal(first.messageKey, 'row-2');
   assert.equal(built.rows.get('row-2')[0], first);
-  const second = built.map.get('F2-2');
-  assert.equal(second.element, null);
-  assert.equal(second.turn, 2);
+  assert.equal(built.map.get('F2-2').element, secondDisplay);
+  // A turn with no DOM row at all keeps its projection entries, unbound.
+  const lonely = buildFormulaMap(
+      [{id: 'F2-1', turn: 2, index: 1, seq: 11, messageSeq: 12, tex: 'x^2 + y^2', lead: ''}],
+      []);
+  assert.equal(lonely.map.get('F2-1').element, null);
+  assert.equal(lonely.map.get('F2-1').turn, 2);
   assert.deepEqual(formulaListOf(built.map).map(entry => entry.id), ['F2-1', 'F2-2']);
+});
+
+test('registry: a stale projection slot is never rebound by number alone', () => {
+  // The turn's two halves disagree (2 projected, 1 rendered), so nothing binds.
+  // The host counted an inline `$$b$$` the renderer renders as inline math, so
+  // the DOM numbers the following display formula one lower than the host. The
+  // ID must keep pointing at its projected formula (the reader still shows the
+  // right TeX), and the DOM element must not be stamped with an ID it is not.
+  const display = katexDisplay('c');
+  const row = element('div', {'data-chat-turn': '1', 'data-chat-node-key': 'row-1'}, [display]);
+  decorationDocument.body.appendChild(row);
+  const built = buildFormulaMap(
+      [{id: 'F1-1', turn: 1, index: 1, seq: 5, tex: 'b', lead: ''},
+        {id: 'F1-2', turn: 1, index: 2, seq: 6, tex: 'c', lead: ''}],
+      [{id: 'F1-1', turn: 1, index: 1, sourceTurn: 1, messageKey: 'row-1',
+        tex: 'c', element: display}]);
+  const first = built.map.get('F1-1');
+  assert.equal(first.tex, 'b', 'the projected formula is not overwritten by the DOM');
+  assert.equal(first.element, null, 'the mismatching element is not bound to this ID');
+  assert.equal(built.rows.size, 0, 'and it is not reachable as a row badge');
+  // The displacement shifts every later ID of the turn, so nothing after the
+  // first disagreement binds either - no fallback number is invented.
+  const second = built.map.get('F1-2');
+  assert.equal(second.element, null, 'a later projected ID stays unbound');
+  assert.equal(second.tex, 'c');
+});
+
+test('registry: repeated identical TeX binds by ordered position, not by value', () => {
+  const first = katexDisplay('x');
+  const second = katexDisplay('x');
+  const row = element('div', {'data-chat-turn': '4', 'data-chat-node-key': 'row-4'}, [first, second]);
+  decorationDocument.body.appendChild(row);
+  const projected = [
+    {id: 'F4-1', turn: 4, index: 1, seq: 1, messageSeq: 9, tex: 'x', lead: ''},
+    {id: 'F4-2', turn: 4, index: 2, seq: 2, messageSeq: 9, tex: 'x', lead: ''}
+  ];
+  const source = '$$x$$\n\n$$x$$';
+  const dom = [
+    {id: 'F4-1', turn: 4, index: 1, sourceTurn: 4, messageKey: 'row-4', messageSeq: 9,
+      messageText: source, tex: 'x', element: first},
+    {id: 'F4-2', turn: 4, index: 2, sourceTurn: 4, messageKey: 'row-4', messageSeq: 9,
+      messageText: source, tex: 'x', element: second}
+  ];
+  const built = buildFormulaMap(projected, dom);
+  assert.equal(built.map.get('F4-1').element, first);
+  assert.equal(built.map.get('F4-2').element, second);
+  // A partially mounted turn cannot be aligned: two projected formulas but one
+  // DOM element leaves the occurrence ambiguous, so nothing binds - a repeated
+  // formula is never matched by value.
+  const partial = buildFormulaMap(projected,
+      [{id: 'F4-1', turn: 4, index: 1, sourceTurn: 4, messageKey: 'row-4', messageSeq: 9,
+        messageText: source, tex: 'x', element: second}]);
+  assert.equal(partial.map.get('F4-1').element, null);
+  assert.equal(partial.map.get('F4-2').element, null);
+  // A shifted/absent occurrence changes the list, so the turn stays unbound.
+  const shifted = buildFormulaMap(projected,
+      [{id: 'F4-1', turn: 4, index: 1, sourceTurn: 4, messageKey: 'row-4', messageSeq: 9,
+        messageText: source, tex: 'y', element: second},
+        {id: 'F4-2', turn: 4, index: 2, sourceTurn: 4, messageKey: 'row-4', messageSeq: 9,
+          messageText: source, tex: 'x', element: first}]);
+  assert.equal(shifted.map.get('F4-1').element, null);
+  assert.equal(shifted.map.get('F4-2').element, null);
+});
+
+test('registry: a message whose display forms are not provable stays unbound', () => {
+  // The reviewer's sample: an inline `$$x$$` in prose plus a quoted math fence
+  // the extractor does not see. Projection and DOM both end up with one `x`,
+  // but not the same one, so no badge may be attached.
+  const inline = katexDisplay('x');
+  const row = element('div', {'data-chat-turn': '1', 'data-chat-node-key': 'row-mixed'}, [inline]);
+  decorationDocument.body.appendChild(row);
+  const source = '说明 $$x$$ 是行内。\n\n> ```math\n> x\n> ```';
+  const projected = [{id: 'F1-1', turn: 1, index: 1, seq: 4, messageSeq: 4, tex: 'x', lead: '说明'}];
+  const dom = [{id: 'F1-1', turn: 1, index: 1, sourceTurn: 1, messageKey: 'row-mixed',
+    messageSeq: 4, messageText: source, tex: 'x', element: inline}];
+  const built = buildFormulaMap(projected, dom);
+  assert.equal(built.map.get('F1-1').element, null,
+      'inline/contained forms cannot be paired by count and TeX alone');
+  assert.equal(built.rows.size, 0);
+  // The same message with clean standalone forms does bind.
+  const cleanSource = '说明如下。\n\n$$x$$';
+  const clean = buildFormulaMap(
+      [{id: 'F1-1', turn: 1, index: 1, seq: 4, messageSeq: 4, tex: 'x', lead: '说明如下。'}],
+      [{id: 'F1-1', turn: 1, index: 1, sourceTurn: 1, messageKey: 'row-mixed',
+        messageSeq: 4, messageText: cleanSource, tex: 'x', element: inline}]);
+  assert.equal(clean.map.get('F1-1').element, inline);
+});
+
+test('registry: one row without a message seq never degrades its siblings', () => {
+  const first = katexDisplay('a');
+  const second = katexDisplay('b');
+  const rowA = element('div', {'data-chat-turn': '1', 'data-chat-node-key': 'row-a'}, [first]);
+  const rowB = element('div', {'data-chat-turn': '1', 'data-chat-node-key': 'row-b'}, [second]);
+  decorationDocument.body.appendChild(rowA);
+  decorationDocument.body.appendChild(rowB);
+  const projected = [
+    {id: 'F1-1', turn: 1, index: 1, seq: 10, messageSeq: 10, tex: 'a', lead: ''},
+    {id: 'F1-2', turn: 1, index: 2, seq: 20, messageSeq: 20, tex: 'b', lead: ''}
+  ];
+  const dom = [
+    // The first row's node has no finalNode: no provenance.
+    {id: 'F1-1', turn: 1, index: 1, sourceTurn: 1, messageKey: 'row-a',
+      tex: 'a', element: first},
+    {id: 'F1-2', turn: 1, index: 2, sourceTurn: 1, messageKey: 'row-b', messageSeq: 20,
+      messageText: '$$b$$', tex: 'b', element: second}
+  ];
+  const built = buildFormulaMap(projected, dom);
+  assert.equal(built.map.get('F1-1').element, null, 'the row without evidence stays unbound');
+  assert.equal(built.map.get('F1-2').element, second,
+      'the row with evidence still binds its own formula');
+  assert.deepEqual([...built.rows.keys()], ['row-b']);
+});
+
+test('registry: the display-form ambiguity detector is a top-level whitelist', () => {
+  const clean = [
+    '文本\n\n$$x$$',
+    '文本\n\n$$\nx\n$$',
+    '文本\n\n$$\nx\n\n y\n$$',
+    '行内 \\(a+b\\) 与行内 $c$ 都不算行间公式',
+    '```js\nconst x = 1\n```\n\n$$x$$'
+  ];
+  clean.forEach(text => assert.equal(formulaDisplayUnambiguous(text), true, text));
+  const ambiguous = [
+    '',
+    '   ',
+    '前面 $$x$$ 中间',
+    '**$$x$$**',
+    '$$x$$ 尾巴',
+    '> $$x$$',
+    '- $$x$$',
+    '## $$x$$',
+    '> ```math\n> x\n> ```',
+    '    $$x$$',
+    '说明 $$x$$ 是行内。\n\n> ```math\n> x\n> ```',
+    // A list continuation fence indented past the code threshold.
+    '100. 条目\n\n     ```math\n     x\n     ```',
+    '- 条目\n\n  ```math\n  x\n  ```',
+    // Raw HTML renders as literal text, so its `$$` is not a block.
+    '<div>\n$$x$$\n</div>',
+    // An unclosed display block or fence cannot be counted reliably either.
+    '$$\nx',
+    '```js',
+    // A backtick fence whose info carries a backtick is text for the renderer
+    // and a fence for the extractor: the two split the message differently.
+    '```js`\n\n$$x$$\n\n```\n\n$$x$$',
+    // A second `$$` run on one line has no proven pairing.
+    '$$x$$ $$x$$',
+    '$$a$$ $$b$$',
+    // The backslash-bracket family and math fences are a different grammar;
+    // mixing them lets two formulas swap source positions.
+    '\\[\nx\n\\]',
+    '前面 \\[x\\] 后面',
+    '```math\nx\n```',
+    // Two blocks separated by a blank-line block of another family.
+    '$$x$$ $$x$$\n\n\\[\nx\n\n\\]\n\n\\[\nx\n\n\\]'
+  ];
+  ambiguous.forEach(text => assert.equal(formulaDisplayUnambiguous(text), false, text));
+});
+
+test('registry: without a projection the DOM keeps its historical numbering', () => {
+  const display = katexDisplay('only');
+  const row = element('div', {'data-chat-turn': '3', 'data-chat-node-key': 'row-3'}, [display]);
+  decorationDocument.body.appendChild(row);
+  const dom = [{id: 'F3-1', turn: 3, index: 1, sourceTurn: 3, messageKey: 'row-3',
+    tex: 'only', element: display}];
+  const absent = buildFormulaMap(null, dom);
+  assert.equal(absent.map.get('F3-1').element, display);
+  assert.equal(absent.rows.get('row-3')[0].id, 'F3-1');
+  // An authoritative empty projection is not "unavailable": the host numbered
+  // nothing, so no element may receive a number of its own.
+  const empty = buildFormulaMap([], dom);
+  assert.equal(empty.map.has('F3-1'), false);
+  assert.equal(empty.rows.size, 0);
 });
 
 test('registry: step-process reply formulas number like the host; reasoning stays out', () => {
@@ -825,7 +1013,11 @@ test('registry: the folded step reply keeps the host projection ids', () => {
       message: {content: [{type: 'text', text: '所以结论成立。'}]}}}
   ];
   const projected = hostModule.__internals.foldFormulaEvents(events).formulas;
-  const built = buildFormulaMap(projected, collectDomFormulas([row]));
+  // The row's own message evidence: the assistant/message event seq plus the
+  // message source text, exactly what the app resolver reads off the node.
+  const built = buildFormulaMap(projected, collectDomFormulas([row], undefined, () => ({
+    seq: 2, text: '推导：\n\n$$\nE = mc^2\n$$'
+  })));
   assert.deepEqual(projected.map(entry => entry.id), ['F1-1'],
       'the host projection numbers the step reply formula');
   assert.deepEqual([...built.map.keys()], ['F1-1'],

@@ -354,6 +354,50 @@ test('question renumber keeps notes, pending(), sentAt and counters coherent', (
   assert.deepEqual(store.renumberTurn(5, 'question'), false);
 });
 
+test('store: a refused write publishes nothing and reports false', () => {
+  const store = freshStore('write-failure');
+  assert.ok(store.add(record('2-1', 'note', 'kept', {note: 'kept'})));
+  const before = store.version();
+  const seen = [];
+  store.subscribe(() => seen.push(store.version()));
+  // Quota exhausted / private mode: setItem throws.
+  const original = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  try {
+    assert.equal(store.add(record('2-2', 'note', 'lost')), false,
+        'add reports the refused write');
+    assert.deepEqual(ids(store), ['2-1'], 'the record is not published in memory');
+    assert.equal(store.version(), before, 'the revision does not move');
+    assert.deepEqual(seen, [], 'subscribers are not told about a lost write');
+    assert.equal(store.updateNote('2-1', 'edited'), false);
+    assert.equal(store.get('2-1').note, 'kept', 'the edit is rolled back');
+    assert.equal(store.remove('2-1'), false);
+    assert.deepEqual(ids(store), ['2-1'], 'the delete is rolled back');
+    assert.equal(store.markSent(['2-1']), false);
+    assert.equal(store.get('2-1').sentAt, null);
+  } finally {
+    globalThis.localStorage.setItem = original;
+  }
+  // The same store still works once storage accepts writes again.
+  assert.ok(store.add(record('2-3', 'note', 'after')));
+  assert.deepEqual(ids(store), ['2-1', '2-3']);
+  assert.equal(store.updateNote('2-1', 'edited'), true);
+  const stored = JSON.parse(globalThis.localStorage.getItem('dsh-annotate/v1/write-failure'));
+  assert.equal(stored.items.find(item => item.id === '2-1').note, 'edited',
+      'a successful write is readable back');
+});
+
+test('store: every mutation surfaces its persistence outcome', () => {
+  const store = freshStore('outcomes');
+  assert.ok(store.add(record('3-1', 'question', 'a')));
+  assert.equal(store.updateNote('3-1', 'x'), true);
+  assert.equal(store.updateNote('missing', 'x'), false, 'unknown id is not a write');
+  assert.deepEqual(store.markSent(['3-1']), true);
+  assert.equal(store.markSent(['3-1']), false, 'nothing left to change');
+  assert.deepEqual(store.remove('3-1'), {});
+  assert.equal(store.renumberTurn(3, 'question'), false);
+});
+
 test('isValidSentTurn only accepts 1-based safe integers', () => {
   assert.equal(api.isValidSentTurn(1), true);
   assert.equal(api.isValidSentTurn(12), true);
