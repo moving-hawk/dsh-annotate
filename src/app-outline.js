@@ -1080,7 +1080,8 @@ function createOutlineRail(host, lifetime, store, actions) {
     if (!officialEl) return;
     officialEl.className = 'dshAnnoOutlineIconBtn dshAnnoOutlineOfficial' + (hideOfficial ? ' is-active' : '');
     officialEl.setAttribute('aria-checked', hideOfficial ? 'true' : 'false');
-    officialEl.title = hideOfficial ? '显示官方轮次导航（当前已隐藏）' : '隐藏官方轮次导航';
+    officialEl.setAttribute('aria-label', t(hideOfficial ? 'outline.officialShow' : 'outline.officialHide'));
+    officialEl.title = t(hideOfficial ? 'outline.officialShow' : 'outline.officialHide');
     clearElement(officialEl);
     officialEl.appendChild(makeSvgIcon(hideOfficial ? EYE_OFF_ICON : EYE_ON_ICON));
   }
@@ -1154,8 +1155,9 @@ function createOutlineRail(host, lifetime, store, actions) {
     var starred = displayedTurn != null && starredTurns.has(Number(displayedTurn));
     starEl.className = 'dshAnnoOutlineIconBtn dshAnnoOutlineStar' + (starred ? ' is-starred' : '');
     starEl.setAttribute('aria-pressed', starred ? 'true' : 'false');
-    starEl.setAttribute('aria-label', starred ? '取消收藏该轮次' : '收藏该轮次');
-    starEl.setAttribute('title', starred ? '取消收藏' : '收藏该轮次');
+    starEl.setAttribute('aria-label',
+        t(starred ? 'outline.unstarTurnAria' : 'outline.starTurn'));
+    starEl.setAttribute('title', t(starred ? 'outline.unstarTurn' : 'outline.starTurn'));
     clearElement(starEl);
     starEl.appendChild(makeSvgIcon(starred ? STAR_FILLED_ICON : STAR_ICON));
   }
@@ -1232,10 +1234,10 @@ function createOutlineRail(host, lifetime, store, actions) {
       'data-dsh-annotate': '', 'data-dsh-anno-outline': '', 'data-window-drag-exclude': ''
     });
     railEl.setAttribute('role', 'complementary');
-    railEl.setAttribute('aria-label', '批注大纲');
+    railEl.setAttribute('aria-label', t('outline.railLabel'));
     railEl.style.display = 'none';
     ticksEl = makeElement('nav', 'dshAnnoOutlineTicks', {
-      'data-dsh-anno-outline-ticks': '', 'aria-label': '批注轮次'
+      'data-dsh-anno-outline-ticks': '', 'aria-label': t('outline.ticksLabel')
     });
     railEl.appendChild(ticksEl);
 
@@ -1258,7 +1260,8 @@ function createOutlineRail(host, lifetime, store, actions) {
     var controls = makeElement('div', 'dshAnnoOutlineControls');
     filterOnlyEl = makeElement('button', 'dshAnnoOutlineIconBtn dshAnnoOutlineFilter', {
       type: 'button', 'data-dsh-anno-outline-filter': 'annotated',
-      'aria-pressed': 'false', 'aria-label': '仅看含批注', title: '仅看含批注'
+      'aria-pressed': 'false', 'aria-label': t('outline.filterOnly'),
+      title: t('outline.filterOnly')
     });
     filterOnlyEl.appendChild(makeSvgIcon(FILTER_ICON));
     filterOnlyEl.addEventListener('click', function() {
@@ -1275,7 +1278,8 @@ function createOutlineRail(host, lifetime, store, actions) {
 
     starEl = makeElement('button', 'dshAnnoOutlineIconBtn dshAnnoOutlineStar', {
       type: 'button', 'data-dsh-anno-outline-star': '',
-      'aria-pressed': 'false', 'aria-label': '收藏该轮次', title: '收藏该轮次'
+      'aria-pressed': 'false', 'aria-label': t('outline.starTurn'),
+      title: t('outline.starTurn')
     });
     starEl.appendChild(makeSvgIcon(STAR_ICON));
     starEl.addEventListener('click', function() {
@@ -1289,7 +1293,7 @@ function createOutlineRail(host, lifetime, store, actions) {
 
     pinEl = makeElement('button', 'dshAnnoOutlineIconBtn dshAnnoOutlinePin', {
       type: 'button', 'data-dsh-anno-outline-pin': '',
-      'aria-pressed': 'false', 'aria-label': '固定本轮大纲', title: '固定'
+      'aria-pressed': 'false', 'aria-label': t('outline.pinAria'), title: t('outline.pin')
     });
     pinEl.appendChild(makeSvgIcon(PIN_ICON));
     pinEl.addEventListener('click', function() {
@@ -1302,7 +1306,7 @@ function createOutlineRail(host, lifetime, store, actions) {
 
     officialEl = makeElement('button', 'dshAnnoOutlineIconBtn dshAnnoOutlineOfficial', {
       type: 'button', 'data-dsh-anno-outline-official': '', role: 'switch',
-      'aria-checked': 'true', 'aria-label': '隐藏官方轮次导航'
+      'aria-checked': 'true', 'aria-label': t('outline.officialHide')
     });
     officialEl.addEventListener('click', function() { setHideOfficial(!hideOfficial); });
     controls.appendChild(officialEl);
@@ -1348,15 +1352,35 @@ function createOutlineRail(host, lifetime, store, actions) {
     if (!pinEl) return;
     pinEl.className = 'dshAnnoOutlineIconBtn dshAnnoOutlinePin' + (pinned ? ' is-pinned' : '');
     pinEl.setAttribute('aria-pressed', pinned ? 'true' : 'false');
-    pinEl.setAttribute('aria-label', pinned ? '取消固定' : '固定本轮大纲');
-    pinEl.title = pinned ? '取消固定' : '固定';
+    pinEl.setAttribute('aria-label', t(pinned ? 'outline.unpin' : 'outline.pinAria'));
+    pinEl.title = t(pinned ? 'outline.unpin' : 'outline.pin');
   }
 
   function updateFilterState() {
     if (!filterOnlyEl) return;
     filterOnlyEl.className = 'dshAnnoOutlineIconBtn dshAnnoOutlineFilter' + (onlyAnnotated ? ' is-active' : '');
     filterOnlyEl.setAttribute('aria-pressed', onlyAnnotated ? 'true' : 'false');
-    filterOnlyEl.title = onlyAnnotated ? '显示全部（当前仅看含批注）' : '仅看含批注';
+    filterOnlyEl.setAttribute('aria-label', t(onlyAnnotated ? 'outline.filterOnlyActive' : 'outline.filterOnly'));
+    filterOnlyEl.title = t(onlyAnnotated ? 'outline.filterOnlyActive' : 'outline.filterOnly');
+  }
+
+  // Repaint every locale-dependent label after a language switch. The rail chrome
+  // is built once, so the state updaters are the only writers of those
+  // attributes — including the `aria-label` of the filter button and of the
+  // official Navigator switch, which assistive tech reads instead of `title`;
+  // invalidating the render signatures makes the cards and ticks rebuild their
+  // text instead of being skipped as unchanged.
+  function syncLocaleLabels() {
+    if (railEl) railEl.setAttribute('aria-label', t('outline.railLabel'));
+    if (ticksEl) ticksEl.setAttribute('aria-label', t('outline.ticksLabel'));
+    updateStarState();
+    updatePinState();
+    updateFilterState();
+    updateOfficialState();
+    lastRefreshState = null;
+    treeSignature = null;
+    ladderSignature = null;
+    refresh({force: true});
   }
 
   function elementMatchesPseudo(element, selector) {
@@ -1914,7 +1938,7 @@ function createOutlineRail(host, lifetime, store, actions) {
       items.forEach(function(item) { outlineAddCount(counts, item); });
       var toggle = makeElement('button', 'dshAnnoOutlineDisclosure', {
         type: 'button', 'data-dsh-anno-outline-disclosure': key,
-        'aria-label': items.length + ' 条批注，展开或收起'
+        'aria-label': t('outline.disclosureAria', {count: items.length})
       });
       ['pending', 'sent', 'note'].forEach(function(kind) {
         if (!counts[kind]) return;
@@ -2080,7 +2104,8 @@ function createOutlineRail(host, lifetime, store, actions) {
       hidePreview();
       return;
     }
-    var promptText = current.promptPreview || ('第 ' + current.turn + ' 轮');
+    var promptText = current.promptPreview ||
+        t('outline.turnFallback', {turn: current.turn});
     var view = onlyAnnotated ? Object.assign({}, current, {
       headings: current.headings.filter(function(node) { return node.items.length; }),
       humanInputs: []
@@ -2114,14 +2139,14 @@ function createOutlineRail(host, lifetime, store, actions) {
       var turnNode = renderTurnNode(view, showResponse);
       if (showHint) {
         var hint = makeElement('div', 'dshAnnoOutlineLoadHint', {'data-dsh-anno-outline-load-hint': ''});
-        hint.textContent = '未加载 · 点击加载并跳转';
+        hint.textContent = t('outline.loadHint');
         turnNode.appendChild(hint);
       }
       treeEl.appendChild(turnNode);
     } else if (onlyAnnotated) {
       treeEl.style.display = '';
       var empty = makeElement('div', 'dshAnnoOutlineEmpty');
-      empty.textContent = '本轮没有批注';
+      empty.textContent = t('outline.empty');
       treeEl.appendChild(empty);
     } else {
       treeEl.style.display = 'none';
@@ -2161,8 +2186,9 @@ function createOutlineRail(host, lifetime, store, actions) {
     var button = makeElement('button', 'dshAnnoOutlineTick', {
       type: 'button', 'data-dsh-anno-outline-tick': String(turn.turn),
       'data-loaded': loaded ? 'true' : 'false',
-      'aria-label': '第 ' + turn.turn + ' 轮' + (turn.promptPreview ? ' · ' + turn.promptPreview : '') +
-          (loaded ? '' : '（未加载，点击加载）')
+      'aria-label': t('outline.tickAria', {turn: turn.turn}) +
+          (turn.promptPreview ? ' · ' + turn.promptPreview : '') +
+          (loaded ? '' : t('outline.tickUnloaded'))
     });
     button.className = tickClassName(turn.turn, loaded, false);
     if (turn.turn === busyTurn) button.setAttribute('aria-busy', 'true');
@@ -3163,5 +3189,6 @@ function createOutlineRail(host, lifetime, store, actions) {
   }
 
   return {start: start, refresh: refresh, sync: sync, bindSession: bindSession,
-    scheduleCloseHover: scheduleCloseHover, resetSession: resetSession, dispose: dispose};
+    scheduleCloseHover: scheduleCloseHover, resetSession: resetSession, dispose: dispose,
+    syncLocaleLabels: syncLocaleLabels};
 }

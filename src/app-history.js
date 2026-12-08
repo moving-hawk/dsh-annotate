@@ -7,9 +7,7 @@ function historyTagText(item) {
 
 function historyCopyMessage(item) {
   var tag = historyTagText(item);
-  return isNote(item) ?
-      '已复制 ' + tag + '，粘贴到输入框将转为待发送追问' :
-      '已复制 ' + tag + '，粘贴到输入框即可引用';
+  return t(isNote(item) ? 'history.copyNote' : 'history.copyQuestion', {tag: tag});
 }
 
 // Local-only filter for the three history tabs. A query matches the id (with
@@ -145,10 +143,12 @@ function historyPendingOrder(a, b) {
 
 // Annotation history sidebar and shortcut registration.
 function registerAnnotationHistory(host, store, actions) {
+  // Tab labels are translation keys read at render time, so the sidebar follows
+  // a locale switch without rebuilding the component.
   var HISTORY_TABS = [
-    {id: 'current', label: '待发送'},
-    {id: 'questions', label: '全部追问历史'},
-    {id: 'notes', label: '全部笔记'}
+    {id: 'current', labelKey: 'history.tab.current'},
+    {id: 'questions', labelKey: 'history.tab.questions'},
+    {id: 'notes', labelKey: 'history.tab.notes'}
   ];
 
   // The history sidebar has three tabs. Every tab groups by turn and every
@@ -181,6 +181,13 @@ function registerAnnotationHistory(host, store, actions) {
       return subscribePluginSettings(function(next) {
         if (next && typeof next.hoverContextLimit === 'number')
           setHoverLimit(next.hoverContextLimit);
+      });
+    }, []);
+    // A locale switch re-renders the whole sidebar: headings, tabs, buttons and
+    // empty states are all read through `t()` while rendering.
+    React.useEffect(function() {
+      return subscribeLocale(function() {
+        force(function(n) { return n + 1; });
       });
     }, []);
     React.useEffect(function() {
@@ -244,7 +251,8 @@ function registerAnnotationHistory(host, store, actions) {
           },
           h('span', {className: 'dshAnnoSbGroupChevron'}, isCollapsed ? '▸' : '▾'),
           h('span', null, label),
-          h('span', {className: 'dshAnnoSbGroupCount'}, count + ' 条'));
+          h('span', {className: 'dshAnnoSbGroupCount'},
+              t('history.groupCount', {count: count})));
     }
 
     function renderGrouped(keyPrefix, items, labelOf) {
@@ -258,8 +266,10 @@ function registerAnnotationHistory(host, store, actions) {
         return a - b;
       });
       var out = [];
-      for (var t = 0; t < turns.length; t++) {
-        var turn = turns[t];
+      // Never name a local `t`: the shared bundle scope already owns the
+      // translation function.
+      for (var gi = 0; gi < turns.length; gi++) {
+        var turn = turns[gi];
         var group = byTurn[turn].slice().sort(historyByC);
         var groupKey = keyPrefix + turn;
         out.push(groupHead(groupKey, labelOf(turn), group.length));
@@ -292,8 +302,8 @@ function registerAnnotationHistory(host, store, actions) {
             type: 'button',
             className: 'dshAnnoSbIcon dshAnnoSbRead',
             'data-dsh-anno-read-source': item.id,
-            'aria-label': '阅读原文',
-            title: '并排阅读原文（也可右键条目）',
+            'aria-label': t('history.readSourceAria'),
+            title: t('history.readSourceTitle'),
             onClick: function(event) {
               event.stopPropagation();
               var current = store.get(item.id) || item;
@@ -311,15 +321,15 @@ function registerAnnotationHistory(host, store, actions) {
             type: 'button',
             className: 'dshAnnoSbIcon dshAnnoSbCopy',
             'data-dsh-anno-copy-tag': item.id,
-            'aria-label': '复制引用编号',
-            title: '复制引用编号 !' + item.id + '!',
+            'aria-label': t('history.copyTagAria'),
+            title: t('history.copyTagTitle', {id: item.id}),
             onClick: function(event) {
               event.stopPropagation();
               var current = store.get(item.id) || item;
               var anchor = event.currentTarget;
               writeClipboardText(historyTagText(current), function(ok) {
                 actions.toast(
-                    ok ? historyCopyMessage(current) : '复制失败，请手动复制', anchor);
+                    ok ? historyCopyMessage(current) : t('history.copyFailed'), anchor);
               });
             }
           },
@@ -331,7 +341,7 @@ function registerAnnotationHistory(host, store, actions) {
               type: 'button',
               className: 'dshAnnoSbIcon',
               'data-dsh-anno-sb-edit': item.id,
-              title: '编辑笔记',
+              title: t('history.editNote'),
               onClick: function() {
                 startEdit(item);
               }
@@ -345,7 +355,7 @@ function registerAnnotationHistory(host, store, actions) {
               type: 'button',
               className: 'dshAnnoSbIcon',
               'data-dsh-anno-sb-del': item.id,
-              title: note ? '删除笔记并重排该轮编号' : '删除追问并重排该轮编号',
+              title: t(note ? 'history.deleteNote' : 'history.deleteQuestion'),
               onClick: function() {
                 removeItem(item.id);
               }
@@ -369,7 +379,7 @@ function registerAnnotationHistory(host, store, actions) {
                 type: 'button',
                 className: 'dshAnnoSbItemTag',
                 'data-dsh-anno-sb-tag': item.id,
-                title: '跳到原文',
+                title: t('history.jumpToSource'),
                 onClick: function(event) {
                   event.stopPropagation();
                   actions.jumpTo(item.id);
@@ -378,10 +388,13 @@ function registerAnnotationHistory(host, store, actions) {
               item.id),
           h(
               'span', {key: 'kind', className: 'dshAnnoSbItemKind'},
-              (note ? '笔记' : '追问') + ' · 原文第' +
-                  ((item.anchor && item.anchor.sourceTurn) || '?') + '轮'),
+              t('history.itemOrigin', {
+                kind: t(note ? 'history.kindNote' : 'history.kindQuestion'),
+                turn: (item.anchor && item.anchor.sourceTurn) || '?'
+              })),
           (!note && !sent) ?
-              h('span', {key: 'state', className: 'dshAnnoSbPending'}, '待发送') :
+              h('span', {key: 'state', className: 'dshAnnoSbPending'},
+                  t('history.pendingBadge')) :
               null,
           h('span', {key: 'time', className: 'dshAnnoSbTime'}, formatStamp(item.createdAt))));
       if (isEditing) {
@@ -414,14 +427,14 @@ function registerAnnotationHistory(host, store, actions) {
                 'data-dsh-anno-sb-save': '',
                 onClick: saveEdit
               },
-                '保存'),
+                t('history.save')),
               h('button', {
                 type: 'button',
                 className: 'dshAnnoSbBtn is-ghost',
                 'data-dsh-anno-sb-cancel': '',
                 onClick: cancelEdit
               },
-                '取消')));
+                t('history.cancel'))));
       } else {
         children.push(quoteRich ?
             h('div', {key: 'quote', className: 'dshAnnoSbItemQuote dshAnnoSbRich is-rich'},
@@ -439,7 +452,8 @@ function registerAnnotationHistory(host, store, actions) {
       if (overlaps.length) {
         children.push(
             h('div', {key: 'overlap', className: 'dshAnnoSbOverlap'},
-              h('span', {key: 'label', className: 'dshAnnoSbOverlapLabel'}, '重叠'),
+              h('span', {key: 'label', className: 'dshAnnoSbOverlapLabel'},
+                  t('history.overlap')),
               overlaps.map(function(other) {
                 return h(
                     'button', {
@@ -447,7 +461,7 @@ function registerAnnotationHistory(host, store, actions) {
                       type: 'button',
                       className: 'dshAnnoSbOverlapTag',
                       'data-dsh-anno-sb-overlap': other.id,
-                      title: '跳到这条重叠批注',
+                      title: t('history.jumpToOverlap'),
                       onClick: function(event) {
                         event.stopPropagation();
                         actions.jumpTo(other.id);
@@ -517,17 +531,19 @@ function registerAnnotationHistory(host, store, actions) {
     var children = [
       h(
           'div', {className: 'dshAnnoSbHead', key: 'head'},
-          h('div', {className: 'dshAnnoSbTitle', key: 'title'}, '批注历史'),
+          h('div', {className: 'dshAnnoSbTitle', key: 'title'}, t('history.title')),
           h('span', {className: 'dshAnnoSbVersion', key: 'version'}, 'v' + PLUGIN_VERSION),
           h(
               'div', {className: 'dshAnnoSbSub', key: 'sub'},
-              all.length + ' 条' +
-                  (pending.length ? ' · ' + pending.length + ' 条待发送' : ''))),
+              t('history.totalCount', {total: all.length}) +
+                  (pending.length ?
+                      t('history.pendingCount', {pending: pending.length}) : ''))),
       h(
           'div', {className: 'dshAnnoSbPref', key: 'pref'},
-          h('span', {className: 'dshAnnoSbPrefLabel'}, '悬停上下文'),
+          h('span', {className: 'dshAnnoSbPrefLabel'}, t('history.prefLabel')),
           h(
-              'div', {className: 'dshAnnoSbPrefGroup', role: 'group', 'aria-label': '悬停上下文长度'},
+              'div', {className: 'dshAnnoSbPrefGroup', role: 'group',
+                'aria-label': t('history.prefGroupAria')},
               (typeof HOVER_CONTEXT_PRESETS !== 'undefined' ? HOVER_CONTEXT_PRESETS : [80, 180, 360])
                   .map(function(preset) {
                     var active = hoverLimit === preset;
@@ -559,7 +575,7 @@ function registerAnnotationHistory(host, store, actions) {
                     setTab(spec.id);
                   }
                 },
-                spec.label,
+                t(spec.labelKey),
                 h('span', {className: 'dshAnnoSbTabCount'}, String(counts[spec.id])));
           })),
       h(
@@ -568,8 +584,8 @@ function registerAnnotationHistory(host, store, actions) {
             type: 'text',
             className: 'dshAnnoSbSearchInput',
             'data-dsh-anno-search': '',
-            'aria-label': '搜索批注',
-            placeholder: '搜索编号 / 轮次 / 原文 / 笔记',
+            'aria-label': t('history.searchAria'),
+            placeholder: t('history.searchPlaceholder'),
             value: query,
             onChange: function(event) {
               setQuery(event.target.value);
@@ -588,8 +604,8 @@ function registerAnnotationHistory(host, store, actions) {
                 type: 'button',
                 className: 'dshAnnoSbSearchClear',
                 'data-dsh-anno-search-clear': '',
-                'aria-label': '清除搜索',
-                title: '清除搜索',
+                'aria-label': t('history.clearSearch'),
+                title: t('history.clearSearch'),
                 onClick: function() {
                   setQuery('');
                 }
@@ -601,28 +617,28 @@ function registerAnnotationHistory(host, store, actions) {
     if (searching) {
       children.push(h(
           'div', {className: 'dshAnnoSbSearchMeta', key: 'searchMeta'},
-          '匹配 ' + visibleCount + ' / ' + counts[tab]));
+          t('history.matchCount', {visible: visibleCount, total: counts[tab]})));
     }
 
     if (tab === 'current') {
       if (!visiblePending.length && !visibleCurrentNotes.length) {
         children.push(
             h('div', {className: 'dshAnnoSbEmpty', key: 'empty'},
-              searching ? '未找到匹配的批注' :
-                  '还没有待发送追问或当前回复笔记。选中正文即可添加。'));
+              searching ? t('history.noMatch') : t('history.emptyCurrent')));
       } else {
         // Ascending by turn: this reply's notes come before the next question.
         if (visibleCurrentNotes.length) {
           var noteKey = 'current:n:' + currentTurn;
           children.push(groupHead(
-              noteKey, '本轮笔记 · 第 ' + currentTurn + ' 轮', visibleCurrentNotes.length));
+              noteKey, t('history.currentNotesGroup', {turn: currentTurn}),
+              visibleCurrentNotes.length));
           if (!groupCollapsed(noteKey)) {
             for (var c = 0; c < visibleCurrentNotes.length; c++)
               children.push(renderItem(visibleCurrentNotes[c]));
           }
         }
         if (visiblePending.length) {
-          children.push(groupHead('current:q', '待发送追问', visiblePending.length));
+          children.push(groupHead('current:q', t('history.pendingGroup'), visiblePending.length));
           if (!groupCollapsed('current:q')) {
             for (var p = 0; p < visiblePending.length; p++)
               children.push(renderItem(visiblePending[p]));
@@ -633,22 +649,20 @@ function registerAnnotationHistory(host, store, actions) {
       if (!visibleSent.length) {
         children.push(
             h('div', {className: 'dshAnnoSbEmpty', key: 'empty'},
-              searching ? '未找到匹配的批注' :
-                  '还没有已发送的追问。在输入框引用追问后发送，这里会出现记录与你的 comment。'));
+              searching ? t('history.noMatch') : t('history.emptyQuestions')));
       } else {
         children = children.concat(renderGrouped('questions:', visibleSent, function(turn) {
-          return '第 ' + turn + ' 轮回复';
+          return t('history.turnReply', {turn: turn});
         }));
       }
     } else {
       if (!visibleNotes.length) {
         children.push(
             h('div', {className: 'dshAnnoSbEmpty', key: 'empty'},
-              searching ? '未找到匹配的批注' :
-                  '还没有私人笔记。选中正文后点「笔记」写下私人笔记。'));
+              searching ? t('history.noMatch') : t('history.emptyNotes')));
       } else {
         children = children.concat(renderGrouped('notes:', visibleNotes, function(turn) {
-          return '第 ' + turn + ' 轮回复';
+          return t('history.turnReply', {turn: turn});
         }));
       }
     }
@@ -658,25 +672,24 @@ function registerAnnotationHistory(host, store, actions) {
           'div', {className: 'dshAnnoSbHint', key: 'hint'},
           h(
               'span', {className: 'dshAnnoSbHintText'},
-              '输入 !2-1! 引用 · 批量 !all! / !2-*! / !2-[1-3]! · 笔记转追问 !N1-1!'),
+              t('history.hint')),
           pending.length ? h(
               'button', {
                 key: 'copyAll',
                 type: 'button',
                 className: 'dshAnnoSbHintCopy',
                 'data-dsh-anno-copy-all': '',
-                title: '复制 !all!',
+                title: t('history.copyAllTitle'),
                 onClick: function(event) {
                   var anchor = event.currentTarget;
                   writeClipboardText('!all!', function(ok) {
                     actions.toast(
-                        ok ? '已复制 !all!，粘贴到输入框即可引用全部待发送追问' :
-                            '复制失败，请手动复制',
+                        ok ? t('history.copyAllDone') : t('history.copyFailed'),
                         anchor);
                   });
                 }
               },
-              '复制 !all!') :
+              t('history.copyAllLabel')) :
               null));
     }
 
@@ -689,9 +702,9 @@ function registerAnnotationHistory(host, store, actions) {
     id: HISTORY_ID,
     kind: HISTORY_KIND,
     priority: 'extension',
-    title: function() { return '批注'; },
-    guide: [{id: 'history', order: 60, title: function() { return '批注历史'; },
-      description: function() { return '查看本会话的追问历史与私人笔记'; }}]
+    title: function() { return t('history.tabTitle'); },
+    guide: [{id: 'history', order: 60, title: function() { return t('history.guideTitle'); },
+      description: function() { return t('history.guideDesc'); }}]
   }, HistoryBody);
 
   // Optional host keybinding toggles the annotation tab. The shortcut service is
@@ -703,7 +716,7 @@ function registerAnnotationHistory(host, store, actions) {
   // one shot (no second registration). Desktop and Web on macOS/Windows accept
   // three modifiers; Web Linux accepts only Ctrl+/, Ctrl+Shift+, and
   // Ctrl+Shift+. — and Ctrl+/ is already the host's shortcuts.open — so the
-  // period chord is used there. The user can rebind it in 设置 → 快捷键.
+  // period chord is used there. The user can rebind it in Settings → Shortcuts.
   function historyShortcutDefaults() {
     return {
       'desktop:macos': {code: 'KeyA', modifiers: ['primary', 'alt', 'shift']},
@@ -746,7 +759,7 @@ function registerAnnotationHistory(host, store, actions) {
     return {
       id: 'dsh-annotate.history',
       label: function() {
-        return '开关批注历史';
+        return t('history.shortcutLabel');
       },
       aliases: ['annotations', 'toggle annotations', '批注'],
       defaults: historyShortcutDefaults(),
@@ -756,14 +769,14 @@ function registerAnnotationHistory(host, store, actions) {
         var panel = host.sidebar();
         if (!panel || typeof panel.commandTarget !== 'function' ||
             typeof panel.openTabFromTarget !== 'function')
-          return {status: 'blocked', reason: '当前会话不可用'};
+          return {status: 'blocked', reason: t('history.unavailable')};
         var target;
         try {
           target = panel.commandTarget(context && context.target);
         } catch (_) {
           target = null;
         }
-        if (!target) return {status: 'blocked', reason: '当前会话不可用'};
+        if (!target) return {status: 'blocked', reason: t('history.unavailable')};
         return {
           status: 'handled',
           run: function() {
@@ -791,7 +804,7 @@ function registerAnnotationHistory(host, store, actions) {
             try {
               panel.openTabFromTarget(HISTORY_KIND, target);
             } catch (_) {
-              actions.toast('无法打开批注侧栏');
+              actions.toast(t('history.sidebarOpenFailed'));
             }
           }
         };

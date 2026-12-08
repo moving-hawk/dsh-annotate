@@ -16,6 +16,12 @@ declare var React: any;
 /** `React.createElement` shortcut injected by the bundle factory. */
 declare var h: any;
 
+/** One shipped UI language. `src/i18n.js` falls back from `zh` to `en` per key. */
+type I18nLocale = 'zh' | 'en';
+
+/** Variables substituted into a `t()` template (`{name}` slots). */
+type I18nVars = Record<string, string | number>;
+
 /** One persisted annotation record (the store's unit of history). */
 interface AnnotationAnchor {
   /** Verbatim text of the selected passage. */

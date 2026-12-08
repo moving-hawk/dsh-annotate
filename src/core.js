@@ -90,16 +90,18 @@ var HOVER_CONTEXT_MIN = 40;
 var HOVER_CONTEXT_MAX = 600;
 
 var PLUGIN_SETTINGS_KEY = 'dsh-annotate/v1/settings';
+// `unit` holds an i18n key (see src/i18n.js), not display text: the settings page
+// renders it through `t()` so a locale switch relabels the control in place.
 var PLUGIN_SETTINGS_SPEC = {
-  hoverDelayMs: {type: 'int', defaultValue: 350, min: 0, max: 1500, step: 50, unit: 'ms'},
-  hoverContextLimit: {type: 'int', defaultValue: 180, min: 40, max: 600, step: 20, unit: '字'},
+  hoverDelayMs: {type: 'int', defaultValue: 350, min: 0, max: 1500, step: 50, unit: 'unit.ms'},
+  hoverContextLimit: {type: 'int', defaultValue: 180, min: 40, max: 600, step: 20, unit: 'unit.chars'},
   enableFormulaHover: {type: 'bool', defaultValue: true},
-  outlineCollapseThreshold: {type: 'int', defaultValue: 12, min: 1, max: 50, step: 1, unit: '条'},
+  outlineCollapseThreshold: {type: 'int', defaultValue: 12, min: 1, max: 50, step: 1, unit: 'unit.items'},
   enableOutlineHover: {type: 'bool', defaultValue: true},
-  outlineResponseLimit: {type: 'int', defaultValue: 120, min: 40, max: 400, step: 20, unit: '字'},
-  pickerFormulaLimit: {type: 'int', defaultValue: 20, min: 5, max: 60, step: 5, unit: '条'},
-  readerMaxWidth: {type: 'int', defaultValue: 640, min: 360, max: 1000, step: 20, unit: 'px'},
-  readerMaxHeightVh: {type: 'int', defaultValue: 30, min: 15, max: 70, step: 5, unit: 'vh'}
+  outlineResponseLimit: {type: 'int', defaultValue: 120, min: 40, max: 400, step: 20, unit: 'unit.chars'},
+  pickerFormulaLimit: {type: 'int', defaultValue: 20, min: 5, max: 60, step: 5, unit: 'unit.items'},
+  readerMaxWidth: {type: 'int', defaultValue: 640, min: 360, max: 1000, step: 20, unit: 'unit.px'},
+  readerMaxHeightVh: {type: 'int', defaultValue: 30, min: 15, max: 70, step: 5, unit: 'unit.vh'}
 };
 var PLUGIN_SETTINGS_DEFAULTS = {
   hoverDelayMs: 350,
@@ -694,13 +696,13 @@ function allocateTag(items, turn, type, counters) {
 function locationText(anchor) {
   var a = anchor || {};
   var parts = [];
-  if (a.sourceTurn) parts.push('第' + a.sourceTurn + '轮');
+  if (a.sourceTurn) parts.push(t('core.turnLocation', {turn: a.sourceTurn}));
   if (a.role === 'user')
-    parts.push('你');
+    parts.push(t('core.roleUser'));
   else
-    parts.push('助手');
-  if (a.heading) parts.push('「' + truncate(a.heading, 24) + '」');
-  if (a.blockIndex) parts.push('第' + a.blockIndex + '个正文块');
+    parts.push(t('core.roleAssistant'));
+  if (a.heading) parts.push(t('core.heading', {heading: truncate(a.heading, 24)}));
+  if (a.blockIndex) parts.push(t('core.bodyBlock', {index: a.blockIndex}));
   return parts.join(' · ');
 }
 

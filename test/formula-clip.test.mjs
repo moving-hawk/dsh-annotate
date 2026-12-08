@@ -9,7 +9,11 @@ import {readFileSync} from 'node:fs';
 //
 // Like the other suites, every browser fragment is loaded from source into a
 // small synthetic scope; no host profile, server or browser is involved.
-const source = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
+// Harness helper: every evaluated module body gets the i18n declarations in
+// scope, exactly like the build's single `i18n` -> `core` concatenation.
+const readSource = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
+const i18nSource = readSource('i18n');
+const source = name => (name === 'i18n' ? i18nSource : i18nSource + '\n' + readSource(name));
 const coreSource = source('core');
 const selectionSource = source('selection');
 const decorationsSource = source('decorations');

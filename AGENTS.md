@@ -9,11 +9,13 @@ index.mjs            宿主侧插件入口（静态提示词、annotateFormulas 
 cordis.patch.yml     DSH bundle 补丁声明
 src/                 浏览器端源码片段（classic script，共享同一闭包作用域）
   types.d.ts         checkJs 共享类型声明
-  core.js … client.js 按固定顺序拼接的 20 个模块（顺序见 scripts/build.mjs）
+  i18n.js … client.js 按固定顺序拼接的 21 个模块（顺序见 scripts/build.mjs）
 lib/client.js        构建产物（由 scripts/build.mjs 生成，禁止手改）
 scripts/             零依赖 Node 脚本（build / install / uninstall / select-bundle）
 test/                Node 单元测试（*.test.mjs）、性能基准（perf-bench.mjs）与 Firefox GUI 脚本（*.py）
-README.md            用户特性、安装卸载与快速开始
+README.md            用户特性、安装卸载与快速开始（主文档，中文）
+README.en.md         英文版用户文档（与 README.md 逐节对应）
+locale/              插件列表元数据本地化（en.json / zh.json 的 meta.title / meta.description）
 DESIGN.md            权威架构设计、模块职责、交互契约与配置参考
 SUMMARY.md           当前自动化验证基线、性能实测与历史审计归档
 ```

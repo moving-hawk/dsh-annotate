@@ -11,6 +11,8 @@ function loadSrc(name) {
   return readFileSync(join(rootDir, 'src', `${name}.js`), 'utf8');
 }
 
+// Same scope as the build: the i18n fragment precedes every other module.
+const i18nSource = loadSrc('i18n');
 const coreSource = loadSrc('core');
 const selectionSource = loadSrc('selection');
 const decorationsSource = loadSrc('decorations');
@@ -495,7 +497,7 @@ function makePerfEnv() {
 test('decoratableTextNodes prunes .katex, math, svg, pre and .dshAnnoOwn subtrees with 0 inner text visits', () => {
   const env = makePerfEnv();
   const api = new Function('document', 'NodeFilter', 'localStorage',
-      coreSource + selectionSource + decorationsSource + `
+      i18nSource + coreSource + selectionSource + decorationsSource + `
       return { decoratableTextNodes, mergeSplitTokens, decorateTokens, decorateUserRichTags,
         createStore, TOKEN_SHORTCUT_RE, DECORATE_SKIP_SELECTOR };`)(
       env.document, SPEC_NODE_FILTER, env.localStorage);
@@ -562,7 +564,7 @@ test('decoratableTextNodes prunes .katex, math, svg, pre and .dshAnnoOwn subtree
 test('93 factorial bangs without canonical !N-M! / !Fn-m! tokens short-circuit with 0 TreeWalker calls', () => {
   const env = makePerfEnv();
   const api = new Function('document', 'NodeFilter', 'localStorage',
-      coreSource + selectionSource + decorationsSource + `
+      i18nSource + coreSource + selectionSource + decorationsSource + `
       return { mergeSplitTokens, decorateTokens, decorateUserRichTags,
         createStore, TOKEN_SHORTCUT_RE };`)(
       env.document, SPEC_NODE_FILTER, env.localStorage);
@@ -679,6 +681,7 @@ test('steady-state guards skip decorateAll(safety), maintainAssistantRows and ou
   // Load real core + decorations + lifetime + outline + session + app with stubbed sibling factories.
   const harness = new Function(
       'window', 'document', 'NodeFilter', 'localStorage', 'MutationObserver', 'React', 'h', 'require', 'hostStub',
+      i18nSource + '\n' +
       coreSource + '\n' +
       selectionSource + '\n' +
       decorationsSource + '\n' +

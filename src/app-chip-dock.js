@@ -137,7 +137,7 @@ function createChipDock(host, lifetime, removeOccurrence) {
     chipDockOccurrences.set(button, occurrence);
     if (button.getAttribute('data-dsh-anno-chip-del') !== id)
       button.setAttribute('data-dsh-anno-chip-del', id);
-    var label = isFormulaId(id) ? '移除这条公式引用' : '删除这条追问引用';
+    var label = t(isFormulaId(id) ? 'chip.removeFormula' : 'chip.removeQuestion');
     if (button.getAttribute('aria-label') !== label)
       button.setAttribute('aria-label', label);
     if (button.textContent !== '×') button.textContent = '×';

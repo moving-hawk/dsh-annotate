@@ -7,6 +7,7 @@ import {readFileSync} from 'node:fs';
 // the core/selection contract testable while app.js/client.js are edited in
 // parallel; bundle freshness and syntax are covered by `npm run build --check`
 // and `node --check lib/client.js`.
+const i18nSource = readFileSync(new URL('../src/i18n.js', import.meta.url), 'utf8');
 const coreSource = readFileSync(new URL('../src/core.js', import.meta.url), 'utf8');
 const selectionSource = readFileSync(new URL('../src/selection.js', import.meta.url), 'utf8');
 const decorationsSource = readFileSync(new URL('../src/decorations.js', import.meta.url), 'utf8');
@@ -14,6 +15,7 @@ const richSource = readFileSync(new URL('../src/rich.js', import.meta.url), 'utf
 const userrichSource = readFileSync(new URL('../src/userrich.js', import.meta.url), 'utf8');
 
 const api = new Function([
+  i18nSource,
   coreSource,
   selectionSource,
   decorationsSource,

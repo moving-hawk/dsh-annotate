@@ -6,7 +6,11 @@ import {readFileSync} from 'node:fs';
 // Phase 1 refactor + Phase 2 interaction tests. Every module is loaded from
 // source with small synthetic doubles, exactly like pure.test.mjs /
 // reader.test.mjs: no host profile, server, Session I/O, or browser.
-const source = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
+// Harness helper: every evaluated module body gets the i18n declarations in
+// scope, exactly like the build's single `i18n` -> `core` concatenation.
+const readSource = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
+const i18nSource = readSource('i18n');
+const source = name => (name === 'i18n' ? i18nSource : i18nSource + '\n' + readSource(name));
 const coreSource = source('core');
 const lifetimeSource = source('app-lifetime');
 const composerSource = source('app-composer');
@@ -2043,11 +2047,12 @@ test('history copy buttons only toast success when the clipboard write succeeds'
   assert.match(historySource,
       /writeClipboardText\(historyTagText\(current\), function\(ok\) \{/,
       'the tag copy button routes the outcome through onDone');
-  assert.match(historySource, /ok \? historyCopyMessage\(current\) : '复制失败，请手动复制'/);
+  assert.match(historySource,
+      /ok \? historyCopyMessage\(current\) : t\('history\.copyFailed'\)/);
   assert.match(historySource, /writeClipboardText\('!all!', function\(ok\) \{/,
       'the copy-all button routes the outcome through onDone');
   assert.match(historySource,
-      /ok \? '已复制 !all!，粘贴到输入框即可引用全部待发送追问' :\s*'复制失败，请手动复制'/);
+      /ok \? t\('history\.copyAllDone'\) : t\('history\.copyFailed'\)/);
 });
 
 // ---------------------------------------------------------------------------
@@ -2613,6 +2618,56 @@ test('built client.js: apply() mounts the stylesheet and its effect cleanup disp
     assert.doesNotThrow(() => cleanups[index]());
   // Disposal is idempotent.
   assert.doesNotThrow(() => clientHook());
+});
+
+test('built client.js: a live locale switch repaints the mounted UI without throwing', () => {
+  const {dom, plugin} = loadBuiltClient();
+  const {ctx, effects} = mockPluginContext();
+  assert.doesNotThrow(() => plugin.apply(ctx));
+
+  const {setLocale, getLocale, t} = plugin.__internals;
+  assert.equal(getLocale(), 'zh', 'a build without a locale service keeps Chinese');
+  assert.equal(t('selection.copy'), '复制');
+
+  // The switch runs relocalizeUI(): outline labels, staging bar, picker rows and
+  // the cached popups all rebuild in the new language.
+  assert.doesNotThrow(() => setLocale('en'));
+  assert.equal(getLocale(), 'en');
+  assert.equal(t('selection.copy'), 'Copy');
+  assert.doesNotThrow(() => setLocale('zh'));
+  assert.equal(t('selection.copy'), '复制');
+
+  for (const register of effects) {
+    const cleanup = register();
+    if (typeof cleanup === 'function') assert.doesNotThrow(() => cleanup());
+  }
+  assert.equal(dom.document.getElementById('dsh-annotate-style'), null);
+});
+
+test('built client.js: the host locale service outranks <html lang> at startup', () => {
+  const {dom, plugin} = loadBuiltClient();
+  const {ctx, effects} = mockPluginContext();
+  dom.document.documentElement.setAttribute('lang', 'zh-CN');
+  ctx.on = (event, handler) => {
+    assert.equal(event, 'locale/change');
+    ctx.localeHandler = handler;
+    return () => { ctx.localeHandler = null; };
+  };
+  ctx.locale = {getSnapshot: () => ({active: 'en', locales: [], revision: 1})};
+
+  assert.doesNotThrow(() => plugin.apply(ctx));
+  assert.equal(plugin.__internals.getLocale(), 'en');
+  assert.equal(plugin.__internals.t('selection.copy'), 'Copy');
+
+  // A host switch repaints without a reload.
+  ctx.locale = {getSnapshot: () => ({active: 'zh', locales: [], revision: 2})};
+  assert.doesNotThrow(() => ctx.localeHandler({active: 'zh'}));
+  assert.equal(plugin.__internals.t('selection.copy'), '复制');
+
+  for (const register of effects) {
+    const cleanup = register();
+    if (typeof cleanup === 'function') assert.doesNotThrow(() => cleanup());
+  }
 });
 
 test('styles source: the CSS template literal closes exactly once, at the end of the sheet', () => {

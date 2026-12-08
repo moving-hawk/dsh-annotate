@@ -166,16 +166,16 @@ function createFormulaJump(host, lifetime, actions) {
         lifetime.later(function() { attempt(id, round + 1, epoch); }, 300, 'formulaJump');
         return false;
       }
-      actions.toast('目标公式所在步骤未能展开，请检查折叠状态');
+      actions.toast(t('jump.formulaUnfoldFailed'));
       return false;
     }
     var entry = actions.getFormula(id);
     if (!entry) {
-      if (round === 0) actions.toast('未找到公式 !' + id + '!，可能已随会话切换失效');
+      if (round === 0) actions.toast(t('jump.formulaMissing', {id: id}));
       return false;
     }
     if (round >= 8) {
-      actions.toast('目标公式尚未加载，请先向上滚动到第' + (entry.turn || 1) + '轮');
+      actions.toast(t('jump.formulaNotLoaded', {turn: entry.turn || 1}));
       return false;
     }
     /** @type {any} */
@@ -398,10 +398,10 @@ function createAnnotationJump(host, lifetime, store, actions) {
         return true;
       }
       if (status === 'collapsed') {
-        actions.toast('目标批注所在步骤未能展开，请检查折叠状态');
+        actions.toast(t('jump.annoUnfoldFailed'));
         return false;
       }
-      actions.toast('目标消息尚未加载，请先向上滚动到' + locationText(item.anchor));
+      actions.toast(t('jump.annoNotLoaded', {location: locationText(item.anchor)}));
       return false;
     }
     /** @type {any} */
@@ -674,6 +674,24 @@ function createApp(ctx) {
     state.decorateEpoch += 1;
   }
 
+  // One pass over the surfaces that render copy outside React: the Navigator
+  // rail, the staging capsule bar, the `!` completion rows, an open source
+  // reader and the transient popups built from cached strings. The history
+  // sidebar and settings page are React components that subscribe on their own.
+  function relocalizeUI() {
+    if (typeof outline.syncLocaleLabels === 'function') outline.syncLocaleLabels();
+    if (typeof staging.refresh === 'function') staging.refresh();
+    if (typeof picker.refreshLocale === 'function') picker.refreshLocale();
+    if (typeof reader.refreshLocale === 'function') reader.refreshLocale();
+    overlays.hideTip();
+    overlays.hideChooser();
+    overlays.hideToast();
+    hideBar();
+    state.transcriptDirty = true;
+    decorateAll();
+    if (typeof syncUnifiedObserver === 'function') syncUnifiedObserver();
+  }
+
   // A question never touches the composer: it only creates the record and the
   // source marker. The user types `!n-m!` in the input to reference it, and
   // the next user comment becomes the question's comment on send.
@@ -687,22 +705,22 @@ function createApp(ctx) {
     else {
       var notice = function() {
         if (mathUnsupported)
-          overlays.toast('该公式选区无法精确转换为源码，已复制完整公式');
+          overlays.toast(t('selection.formulaCopied'));
       };
       var clipboard = window.navigator && window.navigator.clipboard;
       if (clipboard)
         clipboard.writeText(anchor.quote).then(notice, function() {
-          overlays.toast('复制失败，请使用 Ctrl/Cmd+C');
+          overlays.toast(t('selection.copyFailed'));
         });
       else
-        overlays.toast('请使用 Ctrl/Cmd+C 复制当前选区');
+        overlays.toast(t('selection.copyHint'));
     }
   }
   // The host's built-in Quote consumer owns the selection gesture (the
   // interaction registry dispatches to the first consumer that opens, and
   // Quote is mounted before plugins). Our official surface therefore attaches
   // to the unclaimed context-menu gesture: drag-select keeps Quote, while a
-  // right click inside a valid assistant selection opens 追问/笔记/复制.
+  // right click inside a valid assistant selection opens the ask/note/copy bar.
   function registerSelectionInteraction() {
     var id = 'dsh-annotate/selection';
     function Toolbar(props) {
@@ -710,10 +728,10 @@ function createApp(ctx) {
       if (!payload) return null;
       return h(
           'div', {className: 'dshAnnoBar is-native', 'data-dsh-annotate': ''},
-          ['追问', '笔记', '复制'].map(function(label, index) {
+          ['selection.ask', 'selection.note', 'selection.copy'].map(function(labelKey, index) {
             return h(
                 'button', {
-                  key: label,
+                  key: labelKey,
                   type: 'button',
                   'data-dsh-anno-action': ['question', 'note', 'copy'][index],
                   onMouseDown: function(event) {
@@ -725,7 +743,7 @@ function createApp(ctx) {
                     props.dismiss();
                   }
                 },
-                label);
+                t(labelKey));
           }));
     }
     interactionRegistered = host.registerSelection(id, Toolbar, function(request) {
@@ -1188,10 +1206,10 @@ function createApp(ctx) {
     var anchor = anchorFromRange(payload.selection.row, payload.selection.range, meta);
     if (!anchor) return;
     var bar = bodyOverlay('dshAnnoBar');
-    ['追问', '笔记', '复制'].forEach(function(label, index) {
+    ['selection.ask', 'selection.note', 'selection.copy'].forEach(function(labelKey, index) {
       var button = document.createElement('button');
       button.type = 'button';
-      button.textContent = label;
+      button.textContent = t(labelKey);
       button.setAttribute('data-dsh-anno-action', ['question', 'note', 'copy'][index]);
       button.addEventListener('mousedown', function(event) {
         event.preventDefault();
@@ -1438,6 +1456,11 @@ function createApp(ctx) {
   function start() {
     injectStyles();
 
+    // Host locale first (ctx.locale + <html lang>), then the subscription that
+    // repaints every imperative surface when the language switches.
+    lifetime.add(bindHostLocale(ctx, lifetime));
+    lifetime.add(subscribeLocale(function() { relocalizeUI(); }));
+
     document.documentElement.setAttribute('data-dsh-annotate-version', PLUGIN_VERSION);
     registerAnnotationHistory(host, store, {decorateAll: decorateAll, deleteAnno: deleteAnno,
       jumpTo: jumpTo, toggleReader: toggleReader, toast: overlays.toast});
@@ -1552,11 +1575,11 @@ function createApp(ctx) {
         if (clusterKey && clusterMembers.get(clusterKey))
           overlays.showChooser(clusterKey, mark, preferred);
         else
-          overlays.toast('该处有多个批注，请在侧栏删除', mark);
+          overlays.toast(t('delete.multiple'), mark);
         return;
       }
       if (decision.action === 'toast') {
-        overlays.toast('已发送追问不能双击删除', mark);
+        overlays.toast(t('delete.sentQuestion'), mark);
         return;
       }
       if (decision.action !== 'delete') return;
@@ -1653,7 +1676,7 @@ function createApp(ctx) {
       // the partial copy succeeded.
       event.clipboardData.setData('text/plain', anchor.quote);
       if (meta.mathUnsupported)
-        overlays.toast('该公式选区无法精确转换为源码，已复制完整公式');
+        overlays.toast(t('selection.formulaCopied'));
       event.preventDefault();
       event.stopImmediatePropagation();
     };

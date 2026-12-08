@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
 const names = [
-  'core', 'styles', 'selection', 'decorations', 'reader', 'rich', 'userrich',
+  'i18n', 'core', 'styles', 'selection', 'decorations', 'reader', 'rich', 'userrich',
   'app-lifetime', 'app-host', 'app-composer', 'app-session', 'app-chip-dock', 'app-overlays',
   'app-history', 'app-staging', 'app-picker', 'app-outline', 'app-settings', 'app', 'client',
 ];

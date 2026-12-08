@@ -6,6 +6,7 @@ import vm from 'node:vm';
 // No host profile, server, credentials or Session I/O. These DOM/React doubles
 // verify ownership and raw props, NOT KaTeX/highlighting correctness (GUI fixture
 // verification uses the actual official shell modules separately).
+const i18nSource = readFileSync(new URL('../src/i18n.js', import.meta.url), 'utf8');
 const readerSource = readFileSync(new URL('../src/reader.js', import.meta.url), 'utf8');
 const selectionSource = readFileSync(new URL('../src/selection.js', import.meta.url), 'utf8');
 class Events {
@@ -161,7 +162,8 @@ function harness({markdown, rendererAvailable = true} = {}) {
     normalizeText: text => String(text ?? '').replace(/\s+/g, ' ').trim(),
     findAll(text, quote) { const hits = []; let at = 0; while ((at = text.indexOf(quote, at)) >= 0) { hits.push(at); at += quote.length; } return hits; }
   });
-  const api = vm.runInContext(selectionSource + '\n' + readerSource + '\n({createAnnotationReader,annotationReaderContent})', context);
+  const api = vm.runInContext(i18nSource + '\n' + selectionSource + '\n' + readerSource +
+      '\n({createAnnotationReader,annotationReaderContent,setLocale,getLocale,t})', context);
   const sourceText = '开始 $x^2$\n\n```js\nconst a = 1;\n```';
   const nodes = new Map([
     ['source-1', {kind: 'assistant-step', data: {status: 'settled', blocks: [{kind: 'text', text: sourceText}, {kind: 'reasoning', text: 'PRIVATE REASONING'}, {kind: 'text', text: '第二正文块'}]}}],
@@ -199,6 +201,43 @@ test('official renderer receives exact raw Markdown blocks, never reasoning/tool
   assert.ok(h.calls.every(p => p.labels.code.copyLabel === '复制'));
   assert.equal(h.card().querySelectorAll('[data-dsh-anno-reader-source]').length, 2);
   assert.equal(h.sessions[0], 'synthetic-A');
+  h.reader.dispose();
+});
+
+test('an open reader retranslates its own chrome without moving card or body scroll', () => {
+  const h = harness();
+  h.show();
+  const card = h.card();
+  const close = card.querySelector('[data-dsh-anno-reader-close]');
+  const body = card.querySelector('.dshAnnoReaderBody');
+  assert.equal(close.getAttribute('aria-label'), '关闭原文预览');
+  assert.equal(close.getAttribute('title'), '关闭（Esc 或右键浮窗）');
+  const left = card.style.left, top = card.style.top;
+  body.scrollTop = 42;
+
+  h.api.setLocale('en');
+  h.reader.refreshLocale();
+
+  assert.equal(h.card(), card, 'the same card node stays mounted');
+  assert.equal(close.getAttribute('aria-label'), 'Close the source preview');
+  assert.equal(close.getAttribute('title'), 'Close (Esc or right-click the card)');
+  assert.equal(card.style.left, left);
+  assert.equal(card.style.top, top);
+  assert.equal(body.scrollTop, 42, 'the reading position is untouched');
+  h.reader.dispose();
+});
+
+test('an open unavailable reader repaints its message in place', () => {
+  const h = harness({rendererAvailable: false});
+  h.show();
+  assert.match(h.card().textContent, /官方正文渲染器不可用/);
+  h.api.setLocale('en');
+  h.reader.refreshLocale();
+  assert.match(h.card().textContent,
+      /The official Markdown renderer is unavailable, so preview is not possible\./);
+  // A closed reader has nothing to repaint and must not throw.
+  h.reader.hide();
+  assert.doesNotThrow(() => h.reader.refreshLocale());
   h.reader.dispose();
 });
 

@@ -339,7 +339,7 @@ function createAnnotationHost(ctx, state, lifetime) {
         if (!scoped || !scoped.shortcuts || typeof scoped.shortcuts.register !== 'function') return;
         try { return lifetime.add(scoped.shortcuts.register(command)); } catch (error) {
           if (window.console && window.console.warn)
-            window.console.warn('dsh-annotate: history shortcut unavailable; rebind it in 设置 → 快捷键', error);
+            window.console.warn(t('host.shortcutUnavailable'), error);
         }
       }));
     } catch (_) {}

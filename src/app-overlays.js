@@ -131,14 +131,15 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     var title = document.createElement('div');
     title.className = 'dshAnnoEditorTitle';
     var titleText = document.createElement('span');
-    titleText.textContent = noteItem ? '编辑笔记 ' + noteItem.id : '新建笔记';
+    titleText.textContent = noteItem ?
+        t('editor.editTitle', {id: noteItem.id}) : t('editor.newTitle');
     var titleMeta = document.createElement('span');
     titleMeta.style.cssText =
         'font-weight:400;font-size:11px;color:var(--dsw-alias-label-tertiary,#7a7a80);';
     if (noteItem) {
       titleMeta.textContent = locationText(noteItem.anchor);
     } else if (payload.anchor) {
-      titleMeta.textContent = '原文第' + payload.anchor.sourceTurn + '轮 · 私人笔记';
+      titleMeta.textContent = t('editor.newMeta', {turn: payload.anchor.sourceTurn});
     }
     title.appendChild(titleText);
     title.appendChild(titleMeta);
@@ -151,7 +152,7 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
         '”';
 
     var textarea = document.createElement('textarea');
-    textarea.placeholder = '写下私人笔记（不会发送）';
+    textarea.placeholder = t('editor.placeholder');
     var draftKey = noteDraftKey(payload);
     var initialNote = noteItem ? String(noteItem.note || '') : '';
     var cachedDraft = draftKey ? noteDrafts.get(draftKey) : '';
@@ -172,20 +173,20 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
     foot.className = 'dshAnnoEditorFoot';
     var hint = document.createElement('span');
     hint.className = 'dshAnnoEditorHint';
-    hint.textContent = 'Ctrl+Enter 保存 · Esc 取消';
+    hint.textContent = t('editor.hint');
     var actionRow = document.createElement('span');
     actionRow.style.cssText = 'display:inline-flex;gap:6px;';
     var cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'dshAnnoBtn dshAnnoBtnSecond';
-    cancel.textContent = '取消';
+    cancel.textContent = t('editor.cancel');
     cancel.addEventListener('click', function() {
       closeEditor();
     });
     var save = document.createElement('button');
     save.type = 'button';
     save.className = 'dshAnnoBtn';
-    save.textContent = '保存';
+    save.textContent = t('editor.save');
     save.addEventListener('click', function() {
       saveEditor(textarea.value);
     });
@@ -738,7 +739,10 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
       if (noteText && looksLikeMarkdown(noteText)) {
         // The header stays a plain text prefix (existing innerText contracts
         // keep matching); only the note body is rendered as Markdown.
-        var head = (isNote(item) ? '笔记 ' : '追问 ') + id + ' · ';
+        var head = t('tip.head', {
+          kind: t(isNote(item) ? 'history.kindNote' : 'history.kindQuestion'),
+          id: id
+        });
         var rich = document.createElement('div');
         rich.className = 'dshAnnoTipRich dshAnnoRich';
         rich.setAttribute('data-dsh-anno-tip-rich', '');
@@ -750,11 +754,13 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
           note.textContent = head + noteText;
         }
       } else if (isNote(item))
-        note.textContent = '笔记 ' + id + ' · ' + (noteText || '（无专属注释）');
+        note.textContent = t('tip.note', {kind: t('history.kindNote'), id: id,
+          text: noteText || t('tip.noNote')});
       else if (!item.sentAt)
-        note.textContent = '追问 ' + id + ' · 待发送';
+        note.textContent = t('tip.pending', {kind: t('history.kindQuestion'), id: id});
       else
-        note.textContent = '追问 ' + id + ' · ' + (noteText || '（无 comment）');
+        note.textContent = t('tip.note', {kind: t('history.kindQuestion'), id: id,
+          text: noteText || t('tip.noComment')});
       tip.appendChild(note);
     });
     if (!tip.firstChild) {
@@ -818,7 +824,8 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
 
     var head = document.createElement('div');
     head.className = 'dshAnnoChooserHead';
-    head.textContent = members.length > 1 ? '这处有 ' + members.length + ' 条批注' : '这处批注';
+    head.textContent = members.length > 1 ?
+        t('chooser.headMany', {count: members.length}) : t('chooser.head');
     card.appendChild(head);
 
     for (var i = 0; i < members.length; i++) {
@@ -835,18 +842,18 @@ function createAnnotationOverlays(host, lifetime, store, actions) {
       if (isNote(item) || !item.sentAt) {
         var badge = document.createElement('span');
         badge.className = 'dshAnnoChooserBadge';
-        badge.textContent = '本轮';
+        badge.textContent = t('chooser.thisTurn');
         row.appendChild(badge);
       }
       var note = document.createElement('span');
       note.className = 'dshAnnoChooserNote';
-      note.textContent = String(item.note || '').trim() || '（无注释）';
+      note.textContent = String(item.note || '').trim() || t('chooser.noNote');
       row.appendChild(note);
       if (isNote(item) || !item.sentAt) {
         var del = document.createElement('button');
         del.type = 'button';
         del.className = 'dshAnnoChooserDel';
-        del.title = '删除这条批注';
+        del.title = t('chooser.delete');
         del.setAttribute('data-dsh-anno-choice-delete', id);
         del.textContent = '✕';
         del.addEventListener('click', function(event) {

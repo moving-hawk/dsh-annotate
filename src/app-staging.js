@@ -70,14 +70,17 @@ function createStagingDock(host, lifetime, store, composer, actions) {
           actions.openReader(item, event.currentTarget);
         }},
       h('button', {type: 'button', className: 'dshAnnoStagingInsert',
-        disabled: !view.canInsert, 'aria-label': '插入 ' + id + (used ? '（已在草稿中）' : ''),
+        disabled: !view.canInsert,
+        'aria-label': t('staging.insertAria', {id: id}) +
+            (used ? t('staging.insertedSuffix') : ''),
         onMouseDown: preserveCaret,
         onClick: function() {
           var live = readDock(sid);
           if (live && currentItem() && live.pending.indexOf(item) >= 0) insert(live, [id]);
         }}, id),
       h('button', {type: 'button', className: 'dshAnnoStagingDelete',
-        'aria-label': '删除引用 ' + id, disabled: !view.canInsert, onMouseDown: preserveCaret,
+        'aria-label': t('staging.deleteAria', {id: id}), disabled: !view.canInsert,
+        onMouseDown: preserveCaret,
         onClick: function(event) {
           var live = readDock(sid);
           if (live && live.canInsert && currentItem() && live.pending.indexOf(item) >= 0)

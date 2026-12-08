@@ -50,7 +50,7 @@ function filterPickerCandidates(items, query, opts) {
     var candidate = {kind: kind, id: item.id, item: item, token: '!' + item.id + '!',
       label: normalizeText(item.anchor && (item.anchor.quote || item.anchor.exact) || item.quote || item.exact || item.note),
       inDraft: used.has(item.id)};
-    if (kind === 'note') candidate.hint = '私人笔记 · 选中转为追问';
+    if (kind === 'note') candidate.hint = t('picker.noteHint');
     return candidate;
   }
   var pending = [], notes = [];
@@ -93,7 +93,7 @@ function filterPickerCandidates(items, query, opts) {
         token: '!' + entry.id + '!',
         label: normalizeText(entry.lead ? entry.lead + ' · ' + entry.tex : entry.tex),
         inDraft: used.has(entry.id),
-        hint: '行间公式'
+        hint: t('picker.formulaHint')
       });
     }
     var formulaLimit = typeof getPluginSetting === 'function' ? getPluginSetting('pickerFormulaLimit') : 20;
@@ -135,7 +135,7 @@ function filterPickerCandidates(items, query, opts) {
     return numeric.concat(formulaCandidates(true));
   }
   var result = candidates(pending, 'pending');
-  var batchLabel = '全部待发送追问';
+  var batchLabel = t('picker.batchLabel');
   if (pending.length >= 2 && ('all'.indexOf(needle) >= 0 || fuzzy(batchLabel)))
     result.push({kind: 'batch', token: '!all!', label: batchLabel});
   return result.concat(candidates(notes, 'note'), formulaCandidates(false));
@@ -359,9 +359,12 @@ function createBangPicker(host, lifetime, store, composer, _actions) {
     if (formula) {
       var lead = formula.lead == null ? '' : String(formula.lead);
       hintText = candidate.inDraft ?
-        '✓ 已在草稿中' + (lead ? ' · ' + lead : '') : (lead || '行间公式');
-    } else if (candidate.hint || candidate.inDraft) {
-      hintText = candidate.hint || '✓ 已在草稿中';
+        t('picker.inDraft') + (lead ? ' · ' + lead : '') : (lead || t('picker.formulaHint'));
+    } else if (candidate.kind === 'note' || candidate.inDraft) {
+      // Derived from the locale at paint time, never from `candidate.hint`: a row
+      // repainted after a language switch must not reuse copy captured when the
+      // candidate list was filtered.
+      hintText = candidate.kind === 'note' ? t('picker.noteHint') : t('picker.inDraft');
     }
     if (hintText !== null) {
       var hint = document.createElement('span');
@@ -396,7 +399,7 @@ function createBangPicker(host, lifetime, store, composer, _actions) {
       popup.className = 'dshAnnoBangPicker';
       popup.setAttribute('data-dsh-annotate', '');
       popup.setAttribute('role', 'listbox');
-      popup.setAttribute('aria-label', '批注引用补全');
+      popup.setAttribute('aria-label', t('picker.popupAria'));
       popup.style.position = 'fixed';
       // Keep the composer focused for row clicks, but never swallow a drag on
       // an actual horizontal scrollbar on a wide formula (below clientHeight).
@@ -421,6 +424,7 @@ function createBangPicker(host, lifetime, store, composer, _actions) {
       });
       document.body.appendChild(popup);
     }
+    popup.setAttribute('aria-label', t('picker.popupAria'));
     // The wider popup gives formula rows room to breathe; the scroll container
     // inside each row keeps long equations from stretching the whole popup.
     popup.classList.toggle('has-formula', context.candidates.some(function(candidate) {
@@ -431,7 +435,11 @@ function createBangPicker(host, lifetime, store, composer, _actions) {
     var rows = context.candidates.map(function(candidate, index) {
       var formula = candidate.kind === 'formula' && candidate.item &&
           candidate.item.tex ? candidate.item : null;
+      // The locale is part of the key: hints are copy captured when the row is
+      // built, so a language switch must build new rows instead of reusing the
+      // ones painted in the previous language.
       var key = candidate.kind + ':' + candidate.token + ':' + (candidate.inDraft ? '1' : '0') + ':' +
+          getLocale() + ':' +
           (formula ? formula.tex + '\0' + (formula.lead || '') : candidate.label);
       liveKeys.add(key);
       var entry = rowCache.get(key);
@@ -473,6 +481,20 @@ function createBangPicker(host, lifetime, store, composer, _actions) {
   }
 
   function scheduleUpdate() { if (!disposed) lifetime.frame(refreshJob, update); }
+
+  // A language switch must rebuild the cached rows, because candidate identity
+  // (trigger + candidate list) is unchanged and `update()` would skip them,
+  // leaving hints in the previous language. The listbox label is repainted from
+  // the mounted node even when the trigger context cannot be read any more, and
+  // the already rendered context is a safe fallback: `show()` keeps the row
+  // scroll offset, so a switch never scrolls the popup back to the top.
+  function refreshLocale() {
+    if (disposed || !popup) return;
+    popup.setAttribute('aria-label', t('picker.popupAria'));
+    var context = readContext() || displayed;
+    if (!context) return;
+    show(context);
+  }
 
   function onKeydown(event) {
     var editor = editorOf(event.target);
@@ -566,5 +588,6 @@ function createBangPicker(host, lifetime, store, composer, _actions) {
     releases.splice(0).forEach(function(release) { release(); });
   }
 
-  return {attach: attach, refresh: scheduleUpdate, close: close, isOpen: function() { return !!popup; }, dispose: dispose};
+  return {attach: attach, refresh: scheduleUpdate, refreshLocale: refreshLocale,
+    close: close, isOpen: function() { return !!popup; }, dispose: dispose};
 }

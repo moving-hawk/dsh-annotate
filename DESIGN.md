@@ -4,10 +4,11 @@
 
 ## 1. 边界与模块
 
-零外部构建依赖。[构建脚本](<scripts/build.mjs>) 按固定顺序直接拼接 `src/*.js` 源码（`core` → `styles` → `selection` → `decorations` → `reader` → `rich` → `userrich` → `app-lifetime` → `app-host` → `app-composer` → `app-session` → `app-chip-dock` → `app-overlays` → `app-history` → `app-staging` → `app-picker` → `app-outline` → `app-settings` → `app` → `client`，共享类型声明见 [types.d.ts](<src/types.d.ts>)），输出与宿主模块加载器兼容的 [浏览器 bundle](<lib/client.js>)。`--check` 比较生成结果，防止源码与产物漂移。
+零外部构建依赖。[构建脚本](<scripts/build.mjs>) 按固定顺序直接拼接 `src/*.js` 源码（`i18n` → `core` → `styles` → `selection` → `decorations` → `reader` → `rich` → `userrich` → `app-lifetime` → `app-host` → `app-composer` → `app-session` → `app-chip-dock` → `app-overlays` → `app-history` → `app-staging` → `app-picker` → `app-outline` → `app-settings` → `app` → `client`，共享类型声明见 [types.d.ts](<src/types.d.ts>)），输出与宿主模块加载器兼容的 [浏览器 bundle](<lib/client.js>)。`--check` 比较生成结果，防止源码与产物漂移。
 
 | 模块 | 职责 |
 |---|---|
+| [i18n](<src/i18n.js>) | 零依赖中英文案字典（`zh`/`en` 同键集）、`t(key, vars)` 插值与 `en` 回退、语言检测（`ctx.locale` → `<html lang>` → `navigator.languages`）、`subscribeLocale` 实时热切换与 `bindHostLocale` 生命周期托管 |
 | [core](<src/core.js>) | 类型与编号、store 与重排、引用块格式、草稿作用域解析、snapshot 用户消息关联、行间公式提取/DOM 注册表与插件偏好设置存储 |
 | [styles](<src/styles.js>) | 插件自己的细边框/标记/统一虚线层/浮层/侧栏/chip ×/胶囊暂存条/补全/Navigator/设置页样式 |
 | [selection](<src/selection.js>) | canonical 文本投影、DOM→纯文本、TeX 原子与行间公式局部选区、锚点 |
@@ -91,6 +92,16 @@
 | `pickerFormulaLimit` | 补全与阅读器 | `int` | `20` | `5–60 条`（步进 `5`） | 输入 `!` 或 `!F` 时最多展示的行间公式候选数量 |
 | `readerMaxWidth` | 补全与阅读器 | `int` | `640` | `360–1000 px`（步进 `20`） | 并排 Markdown 原文阅读浮窗的最大宽度 |
 | `readerMaxHeightVh` | 补全与阅读器 | `int` | `30` | `15–70 vh`（步进 `5`） | 并排原文阅读浮窗占视口高度的最大百分比 |
+
+表中「字 / 条」等单位由 `PLUGIN_SETTINGS_SPEC[*].unit` 持有的 i18n 键（`unit.chars`、`unit.items`、`unit.ms`、`unit.px`、`unit.vh`）经 `t()` 渲染，切换语言后单位与范围提示同步更新。
+
+### 2.2 多语言、插件元数据与实时切换（`i18n.js`）
+
+- **官方元数据本地化**：`locale/en.json` 与 `locale/zh.json` 以 `{ "meta": { "title": "...", "description": "..." } }` 向 DSH 插件列表提供双语名称与简介，简介按实际数据边界表述：笔记与本地批注历史存放在当前浏览器且永不上传，只有用户主动引用并发送的追问随消息提交；`package.json` 的 `exports` 暴露 `./locale/*.json`（宿主经 ESM 解析读取），`files` 收录 `locale/*.json` 与 `README.en.md`，`dsh.client.inject` 声明 `@deepseek-ai/dsh-client-locale` 以先于本插件加载语言服务。
+- **检测优先级**：`getLocale()` 依次取 `ctx.locale.getSnapshot().active`（仅当 `ctx.locale.getSnapshot` 可调用）、`document.documentElement.lang`、`navigator.languages[0]` / `navigator.language`；`/^zh\b/i` 归一为 `zh`，其他语言归一为 `en`，既无 DOM 也无浏览器上下文的纯 Node 环境保持 `zh`（既有断言与默认文案不变）。仅当 `window.document === document` 成立才算浏览器环境，避免测试桩或无头进程把宿主机语言带入 UI。
+- **渲染契约**：`t(key, vars)` 按 `{name}` 插值，当前语言缺键回退 `en`，再缺回退键名本身；`subscribeLocale(fn)` 返回释放函数，`setLocale(locale)` 供显式选择与测试切换，`bindHostLocale(ctx, lifetime)` 订阅 `locale/change` 并用 `MutationObserver` 监听 `<html lang>` 兜底，全部句柄经 `lifetime` 释放；该函数返回的清理函数带 `released` 守卫，重复调用不会二次退订宿主事件，也不依赖宿主退订函数的幂等性。
+- **实时热切换**：React 侧栏与原生设置页在 `useEffect` 中订阅 `subscribeLocale` 触发重渲染；命令式界面由 `src/app.js` 的 `relocalizeUI()` 统一刷新 Navigator 标签与无障碍标签（`outline.syncLocaleLabels()` 重写筛选按钮与官方 Navigator 开关的 `aria-label`/`title`）、暂存条、`!` 补全行（`picker.refreshLocale()` 重写 listbox `aria-label` 并按含 locale 的行缓存键重建全部提示）、已打开的原文阅读器（`reader.refreshLocale()` 原位更新关闭按钮与「不可用」提示，不动位置与滚动条），并关闭缓存中的悬停/集群/toast 浮层。
+- **协议红线**：`!N-M!`、`!Fn-m!`、`!all!`、`!NN-M!` 与 `（历史批注：!N-M!）` 属于双端编解码协议，始终以字面量生成与解析，不进入字典；发送行格式、草稿作用域与历史数据在两种语言下完全一致。
 
 ## 3. store 契约
 
@@ -217,7 +228,7 @@
   - `serializeAnnotation` 与 `codec.clipboardText` 对未知或尚未加载的公式 ID 均无条件保留 `!Fn-m!` 原文，防止草稿恢复或冷启动期间吞掉引用。
 - **输入框 `!` 触发式内联补全**（`src/app-picker.js`）：
   - 纯函数 `detectBangTrigger(text, caretOffset)` 仅在折叠光标前存在独立未闭合 `!query` 时触发：`!` 位于文本起点或紧跟在 `\n`/`\r` 行首时直接生效；非行首必须在其前面有真正的空白（空格/Tab 等 `\s`），紧贴普通文字、标点或原子芯片 `\uFFFC` 的 `!` 一律不触发（`\uFFFC!` 无效、`\uFFFC !` 有效）；query 不含空白、`!` 或 `\uFFFC`，光标紧邻字符不为 `!`。手打闭合 `!id!` 时自动关闭且零干扰。
-  - 纯函数 `filterPickerCandidates(items, query, opts)` 的编号类查询一律按 ID 前缀严格过滤，不做正文/TeX 模糊匹配：`f`/`f3`/`f3-`/`f3-2` 只返回公式（`f3` 先把精确第 3 轮的 `F3-*` 排在 `F30-*` 等更长轮次前缀之前），`n`/`n3`/`n3-1` 只返回 ID 前缀匹配的笔记，`2`/`2-`/`2-1` 只按追问、笔记与公式的编号前缀匹配；只有真正的关键词查询才继续对原文 `quote`/`exact`、笔记正文、公式 `lead`/TeX 做子串/子序列模糊匹配。`formulaCandidates()` 先完成过滤排序，再按 `pickerFormulaLimit`（默认 `20`，范围 `5–60`）截断上限。结果按「待发送追问 →（≥2 条待发送追问时）`!all!` 批量项 → 私人笔记（标注 `私人笔记 · 选中转为追问`）→ 公式」排序，并对已在草稿中的条目附加 `✓ 已在草稿中` 提示。
+  - 纯函数 `filterPickerCandidates(items, query, opts)` 的编号类查询一律按 ID 前缀严格过滤，不做正文/TeX 模糊匹配：`f`/`f3`/`f3-`/`f3-2` 只返回公式（`f3` 先把精确第 3 轮的 `F3-*` 排在 `F30-*` 等更长轮次前缀之前），`n`/`n3`/`n3-1` 只返回 ID 前缀匹配的笔记，`2`/`2-`/`2-1` 只按追问、笔记与公式的编号前缀匹配；只有真正的关键词查询才继续对原文 `quote`/`exact`、笔记正文、公式 `lead`/TeX 做子串/子序列模糊匹配。`formulaCandidates()` 先完成过滤排序，再按 `pickerFormulaLimit`（默认 `20`，范围 `5–60`）截断上限。结果按「待发送追问 →（≥2 条待发送追问时）`!all!` 批量项 → 笔记（标注 `笔记 · 选中转为追问`）→ 公式」排序，并对已在草稿中的条目附加 `✓ 已在草稿中` 提示。
   - **行内数学渲染与卸载**：候选标题与提示行支持 `$...$` 与 `\(...\)` 行内公式（`markdownMount(..., {variant: 'compact'})`），行离开缓存或浮层关闭/注销时调用 `markdownUnmount` 统一释放。
   - 浮层以 body portal（`.dshAnnoBangPicker`，`position: fixed`）渲染并按光标/编辑器位置自适应向上或向下避让；支持 `ArrowUp`/`ArrowDown`、`Enter`/`Tab`、`Esc` 与鼠标点击。
   - **防抖、候选校验与锚定**：`update()` 与 `onKeydown()` 同时校验 `sameTrigger && sameCandidates`，同一触发周期且候选列表未变时直接返回，避免无谓重建或错位；行按稳定 key 缓存在 `rowCache` 中复用，只有真正离开候选列表的行才卸载公式根；浮窗位置锁定在打开该浮层的 `!` 处，后续输入只增长 query，防止 `left` 随光标右跳，仅在滚动/缩放或新 `!` 时重新测量。
@@ -353,6 +364,8 @@
 - **公式局部复制的映射边界**：宿主使用 KaTeX 0.18 系（跳过 `.katex-tag` 与 `.tag` 编号元素）。只支持能由有限字形表核对的命令与结构（常见希腊字母、运算符、上下标、分式、根式、`aligned`/`cases`/矩阵等）；`array`/`alignedat`/`alignat`（列格式未保留）、未知命令、或 DOM 字形与 TeX 叶节点不匹配时，不猜测局部源码：复制完整公式并由复制入口弹出「已复制完整公式」提示。`\tag{}` 编号不属于数学子式，局部复制不包含它；完整公式复制仍保留 `\tag{}` 源码。该能力不是完整 LaTeX 引擎，不承诺任意 KaTeX 公式都可局部映射。
 - **原生交互控件优先导致的渲染降级**：包含原生按钮、`[role="button"]`、气泡内 extraBlocks 交互按钮或 `@` 会话引用卡片（`[data-ref-chip]`）的用户消息，为优先保障宿主原生控件，不进行 Markdown 与引用块富文本接管；此类消息保持宿主原生纯文本气泡展示。附件列表（attachments，位于 bubble 外部）与气泡内 extraBlocks 在真实环境下的共存排版尚未经过全面端到端验证。
 - **畸形围栏处理范围**：`normalizeLegacyFences` 仅针对列表标记与代码围栏同行的畸形进行规范化，引用块同行的畸形语法不在规范化范围内。
+- **语言支持范围**：UI 仅提供 `zh` / `en` 两种语言；`locale/*.json` 只本地化插件列表中的 `meta.title` 与 `meta.description`，文档本身不参与运行时切换。宿主语言服务缺失时退化为 `<html lang>` 与 `navigator.languages` 检测，非中英文语言一律按英文渲染；既无 DOM 也无浏览器上下文的环境（如 Node 单测）保持中文，以免宿主机器语言改变既有文案断言。
+- **热切换可见范围**：插件自有的 Navigator、暂存条、补全浮层、侧栏、设置页与已打开的原文阅读器外壳在 `locale/change` 后立即重绘，且不重置阅读器位置与滚动条；已打开的笔记编辑器保留打开时的文案（避免切换语言打断输入），重新打开后随新语言渲染；阅读器内由宿主 `MarkdownText` 渲染的代码块「复制」等标签在挂载时取一次 `richLabels()`，因此在下次打开阅读器时随新语言生效；侧栏 Tab 标题与快捷键说明等由宿主渲染的文本在下一次宿主重渲染时更新，插件不强制宿主刷新。
 - **未识别编号呈现**：手打的未识别 token 或尚未从持久层读取完毕的编号，按字面纯文本呈现，不会生成引用块；待数据加载或更新触发签名变更后，通过自愈周期平滑升级为引用块。
 - **渲染器依赖宿主环境**：公式（KaTeX）与代码块高亮（Shiki）依赖宿主 `@deepseek-ai/dsh-client-ui-primitives` 模块。在缺少该模块的环境中，插件自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
 - **自愈延迟**：宿主完全重渲染或重挂 bubble 后的自愈依赖 900ms 的周期 `tick`，最长自愈延迟在 ≤1 个 tick 周期内。

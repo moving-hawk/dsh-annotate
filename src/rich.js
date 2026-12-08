@@ -12,7 +12,6 @@
 // fragment loadable in the test harness, which evaluates the sources without a
 // CommonJS `require` binding.
 var hostRequire = typeof require === 'function' ? require : null;
-var RICH_LABELS = {code: {copyLabel: '复制', copiedLabel: '已复制'}, footnotes: '脚注'};
 // container -> {root}; a container gets exactly one React root for its lifetime.
 var markdownRoots = new Map();
 var markdownWarned = false;
@@ -95,7 +94,7 @@ function richElement(text, variant, renderer) {
   var content = h(modules.MarkdownText, {
     text: value,
     streaming: false,
-    labels: RICH_LABELS,
+    labels: richLabels(),
     variant: variant === 'compact' ? 'compact' : 'body',
     omitHtml: true
   });

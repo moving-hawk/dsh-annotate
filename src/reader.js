@@ -463,8 +463,8 @@ function createAnnotationReader(options) {
     close.type = "button";
     close.className = "dshAnnoReaderClose";
     close.setAttribute("data-dsh-anno-reader-close", "");
-    close.setAttribute("aria-label", "关闭原文预览");
-    close.setAttribute("title", "关闭（Esc 或右键浮窗）");
+    close.setAttribute("aria-label", t("reader.closeAria"));
+    close.setAttribute("title", t("reader.closeTitle"));
     close.textContent = "×";
     // The grip owns dragging; stop the close button's presses before they can
     // reach the drag handle or the document so a click always means "close".
@@ -486,7 +486,8 @@ function createAnnotationReader(options) {
     body.className = "dshAnnoReaderBody";
     card.appendChild(head);
     card.appendChild(body);
-    var current = {card: card, body: body, anchor: anchor, identity: identity, root: null, drag: null};
+    var current = {card: card, body: body, anchor: anchor, identity: identity, root: null, drag: null,
+      close: close, unavailableKey: null};
     active = current;
     doc.body.appendChild(card);
     var trigger = anchorEl.getBoundingClientRect();
@@ -520,21 +521,24 @@ function createAnnotationReader(options) {
     bindGripDrag(card, grip, current);
 
     var content = annotationReaderContent(ctx, sessionId, anchor);
-    function unavailable(message) {
+    // The key, not the rendered string, is what the card remembers: an open
+    // reader must be able to repaint this body in another language.
+    function unavailable(key) {
       body.setAttribute("data-dsh-anno-reader-unavailable", "");
-      body.textContent = message;
+      body.textContent = t(key);
+      current.unavailableKey = key;
       if (remembered) fit(current, saved.left, saved.top);
       else autoPlace(current, card.getBoundingClientRect().height);
     }
     if (!content.length) {
-      unavailable("正文尚未加载，暂时无法预览。");
+      unavailable("reader.notLoaded");
       return;
     }
     try {
       var createRoot = options.require("react-dom/client").createRoot;
       var MarkdownText = options.require("@deepseek-ai/dsh-client-ui-primitives").MarkdownText;
       if (!React || !createRoot || !MarkdownText) throw new Error("Missing official Markdown renderer");
-      var labels = { code: { copyLabel: "复制", copiedLabel: "已复制" }, footnotes: "脚注" };
+      var labels = richLabels();
       function ReaderContent() {
         React.useLayoutEffect(function () {
           if (active !== current) return;
@@ -556,8 +560,25 @@ function createAnnotationReader(options) {
       current.root.render(React.createElement(ReaderContent));
     } catch (_) {
       if (current.root) { current.root.unmount(); current.root = null; }
-      unavailable("官方正文渲染器不可用，暂时无法预览。");
+      unavailable("reader.rendererUnavailable");
     }
+  }
+
+  // Repaint the open card's own chrome after a language switch. Only the
+  // attributes this module owns are rewritten in place: the card position, the
+  // body scroll offset and the mounted Markdown tree stay exactly as the user
+  // left them, so a switch never jumps away from the passage being read. The
+  // official renderer's own code-block labels arrive through `richLabels()` at
+  // mount time and therefore follow on the next open.
+  function refreshLocale() {
+    var current = active;
+    if (!current) return;
+    var close = current.close;
+    if (close && typeof close.setAttribute === "function") {
+      close.setAttribute("aria-label", t("reader.closeAria"));
+      close.setAttribute("title", t("reader.closeTitle"));
+    }
+    if (current.unavailableKey) current.body.textContent = t(current.unavailableKey);
   }
 
   function toggle(source, anchorEl, opts) {
@@ -575,5 +596,5 @@ function createAnnotationReader(options) {
     if (style) { style.remove(); style = null; }
   }
 
-  return { show: show, toggle: toggle, hide: hide, dispose: dispose };
+  return { show: show, toggle: toggle, hide: hide, refreshLocale: refreshLocale, dispose: dispose };
 }

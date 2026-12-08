@@ -2,10 +2,11 @@
 
 ## v0.18.2 自动化验证基线（当前）
 
-- 日期：**2026-12-07**；版本：**0.18.2**；分支：`dev/polish`。
-- 全量校验命令：`npm run verify`（依次执行 `node scripts/build.mjs`、`tsc --noEmit`、`eslint .`、`node scripts/build.mjs --check`、`node --check lib/client.js`、`node --check index.mjs`、`node --test test/*.test.mjs`）；全量门禁与 9 个测试文件均已全绿通过（退出码 `0`）。
-- 单元测试结果：**396/396 通过**（0 失败，0 跳过，0 取消；全量运行耗时约 `2.2 s`）。覆盖范围包括文本边界与 Markdown 预处理（`markdownKeepBreaks`、`escapeHtmlAngles`、`normalizeLegacyFences`）、公式投影/局部提取与 Formula Clip CSS Grid 左栏纯文字角标/引用样式契约（无边框无底色、悬停预览正文主色）（`extractDisplayFormulas`、`partialFormulaText`、`--dshAnnoFormula` `@supports (color: light-dark(...))` 降级与暗色兜底、3b 网格右栏 `> .katex` 统一虚线测量与 `decorateRowFormulas` 触发重算）、追问轮次统一至来源回复轮（`addAnnotation`、`requoteToSourceTurn`、`noteCopyCandidate`、无跨轮自动改号、跨轮暂存条与侧栏「待发送」Tab 分组/排序、Fork `1..cut` 继承与 `counters` 重算、`sentTurn` 收据与 `sentTurn <= cut` 继承排除、`atSeq` 切点解析与子会话轮次向下收敛、无轮次 durable 行的回填任务保留、旧记录发送轮次按 `receiptOffset` 定位）、草稿改写与原子回滚（`deleteAnno` 在 `draftProjection() === null` 时的 fail-closed 保护、`rewriteDraftTags`、`editDraft`、同轮已发送/未发送共存重排保护）、tip 观察器替换与悬停预览、排序健壮性（`byCreation` / `historyByC` / `historyPendingOrder` / `historyOverlapsFor`）、大纲几何签名/滚动跟随/指针与忙态守卫、Reader 定位与剪贴板降级、安装脚本与 9 项插件设置，共 9 个测试文件：
+- 日期：**2026-12-08**；版本：**0.18.2**；分支：`dev/polish`。
+- 全量校验命令：`npm run verify`（依次执行 `node scripts/build.mjs`、`tsc --noEmit`、`eslint .`、`node scripts/build.mjs --check`、`node --check lib/client.js`、`node --check index.mjs`、`node --test test/*.test.mjs`）；全量门禁与 10 个测试文件均已全绿通过（退出码 `0`），`git diff --check` 无输出。
+- 单元测试结果：**419/419 通过**（0 失败，0 跳过，0 取消；全量运行耗时约 `2.3 s`）。覆盖范围包括文本边界与 Markdown 预处理（`markdownKeepBreaks`、`escapeHtmlAngles`、`normalizeLegacyFences`）、公式投影/局部提取与 Formula Clip CSS Grid 左栏纯文字角标/引用样式契约（无边框无底色、悬停预览正文主色）（`extractDisplayFormulas`、`partialFormulaText`、`--dshAnnoFormula` `@supports (color: light-dark(...))` 降级与暗色兜底、3b 网格右栏 `> .katex` 统一虚线测量与 `decorateRowFormulas` 触发重算）、追问轮次统一至来源回复轮（`addAnnotation`、`requoteToSourceTurn`、`noteCopyCandidate`、无跨轮自动改号、跨轮暂存条与侧栏「待发送」Tab 分组/排序、Fork `1..cut` 继承与 `counters` 重算、`sentTurn` 收据与 `sentTurn <= cut` 继承排除、`atSeq` 切点解析与子会话轮次向下收敛、无轮次 durable 行的回填任务保留、旧记录发送轮次按 `receiptOffset` 定位）、草稿改写与原子回滚（`deleteAnno` 在 `draftProjection() === null` 时的 fail-closed 保护、`rewriteDraftTags`、`editDraft`、同轮已发送/未发送共存重排保护）、tip 观察器替换与悬停预览、排序健壮性（`byCreation` / `historyByC` / `historyPendingOrder` / `historyOverlapsFor`）、大纲几何签名/滚动跟随/指针与忙态守卫、Reader 定位与剪贴板降级、插件设置页与 9 项设置、中英双语文案（`zh`/`en` 同键集与占位符一一对应、语言检测优先级 `ctx.locale` → `<html lang>` → `navigator.languages`、`t(key, vars)` 插值与 `en` 回退、设置页与 `locationText` / `historyCopyMessage` 的英文输出、`src/*.js` 中无游离中文 UI 文案、所有引用键均存在于字典）、语言热切换（`setLocale` 重绘已挂载 UI 且不抛错、宿主 `ctx.locale` 在 `apply()` 启动时优先级高于 `<html lang>` 并在 `locale/change` 后即时生效、已挂载 `!` 补全浮层的 listbox `aria-label` 与行内提示在 `zh`→`en` 后确实变为英文且聚焦丢失时仍按已挂载节点重绘、Navigator 筛选按钮与官方 Navigator 开关的 `aria-label`/`title` 同步重写、已打开 Reader 的关闭按钮与「不可用」提示原位重译且不移动卡片与滚动条、`bindHostLocale` 释放函数重复调用只执行一次）、安装脚本与 9 项插件设置，共 10 个测试文件：
   - [composer-ux.test.mjs](<test/composer-ux.test.mjs>)
+  - [i18n.test.mjs](<test/i18n.test.mjs>)
   - [formula-clip.test.mjs](<test/formula-clip.test.mjs>)
   - [install.test.mjs](<test/install.test.mjs>)
   - [outline.test.mjs](<test/outline.test.mjs>)
@@ -23,7 +24,7 @@
 | `outline.refresh()`（84 headings 稳态） | `395.64 ms` | `301 ms` | **1.3x** | `headingRect` 84 → 0；`scrollerRect` 85 → 1 |
 | 稳态周期巡检（`maintainAssistantRows + decorateAll({safety: true})`） | `891.53 ms` | `54.08 ms` | **16.5x** | `createTreeWalker` 13 → 0；`acceptNode` 45,746 → 0；`closest` 45,746 → 0；`headingRect` 84 → 0；`scrollerRect` 85 → 0 |
 
-*(注：上表性能基准与单元测试耗时均为**当前运行环境实测值**，同机重复运行存在约 ±10% 正常波动；上述 396 项 Node 单测（9 个 `test/*.test.mjs` 文件）与 `perf-bench.mjs` 运行于合成 DOM / 桩环境，不触碰真实 `~/.dsh/sessions`；本轮未运行隔离 Firefox GUI 套件，上述结果亦不代表真实宿主生产环境（`:3080`）端到端验收。操作说明见 [README](<README.md>)，架构与配置契约见 [DESIGN](<DESIGN.md>)。)*
+*(注：上表性能基准与单元测试耗时均为**当前运行环境实测值**，同机重复运行存在约 ±10% 正常波动；上述 419 项 Node 单测（10 个 `test/*.test.mjs` 文件）与 `perf-bench.mjs` 运行于合成 DOM / 桩环境，不触碰真实 `~/.dsh/sessions`；本轮未运行隔离 Firefox GUI 套件，上述结果亦不代表真实宿主生产环境（`:3080`）端到端验收。插件元数据双语解析已用 DSH 的 `readPluginMeta` 在本地实测：`locale/en.json` 与 `locale/zh.json` 分别解析出英文与中文 `title` / `description`。操作说明见 [README](<README.md>) 与 [English README](<README.en.md>)，架构与配置契约见 [DESIGN](<DESIGN.md>)。)*
 
 ---
 

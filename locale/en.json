@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Annotations & Formula Clips",
+    "description": "Mark passages in replies with notes or questions, keep a per-session annotation history, navigate turns from a left rail, and cite display formulas as !Fn-m! clips. Notes and local annotation history stay in this browser (notes are never uploaded); only a question you reference and send yourself is submitted with the message."
+  }
+}

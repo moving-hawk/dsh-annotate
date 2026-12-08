@@ -3,7 +3,11 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
 const source = name => readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8');
-const sources = ['"use strict";', ...['core', 'app-composer', 'app-picker', 'app-staging', 'app-session'].map(source)];
+// The build concatenates i18n.js ahead of the fragments; these harnesses get the
+// same declarations in scope by listing it explicitly.
+const sources = ['"use strict";', ...[
+  'i18n', 'core', 'app-composer', 'app-picker', 'app-staging', 'app-session'
+].map(source)];
 const loadApi = new Function('React', 'h', 'window', 'document', 'localStorage', sources.concat(`return {
   commentAfter, parseDraftScopes, composerDraftScopes, draftDetectText,
   detectBangTrigger, filterPickerCandidates, createStagingDock, createBangPicker, createSessionFlow

@@ -360,7 +360,8 @@ const dom = createBenchDOM();
 console.log('Synthetic workload:', JSON.stringify(dom.summary));
 
 // --- BEFORE algorithms (exact pre-fix implementations) ---
-const coreApi = new Function('localStorage', loadSrc('core') + '\nreturn { textDigest, OWN_CLASS };')({
+const coreApi = new Function('localStorage',
+    loadSrc('i18n') + '\n' + loadSrc('core') + '\nreturn { textDigest, OWN_CLASS };')({
   getItem: () => null, setItem() {}, removeItem() {}
 });
 
@@ -489,6 +490,7 @@ const hostStub = {
 
 const afterBundle = new Function(
     'window', 'document', 'NodeFilter', 'localStorage', 'MutationObserver', 'React', 'h', 'require', 'hostStub',
+    loadSrc('i18n') + '\n' +
     loadSrc('core') + '\n' +
     loadSrc('selection') + '\n' +
     loadSrc('decorations') + '\n' +

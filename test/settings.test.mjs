@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 
+const i18nSource = readFileSync(new URL('../src/i18n.js', import.meta.url), 'utf8');
 const coreSource = readFileSync(new URL('../src/core.js', import.meta.url), 'utf8');
 const hostSource = readFileSync(new URL('../src/app-host.js', import.meta.url), 'utf8');
 const lifetimeSource = readFileSync(new URL('../src/app-lifetime.js', import.meta.url), 'utf8');
@@ -262,7 +263,7 @@ test('plugin settings: normalize, clamp, corrupt JSON fallback, legacy sync, and
   const storage = memoryStorage();
   const api = new Function(
       'localStorage',
-      coreSource +
+      i18nSource + '\n' + coreSource +
       '\nreturn {PLUGIN_SETTINGS_KEY, PLUGIN_SETTINGS_SPEC, PLUGIN_SETTINGS_DEFAULTS, HOVER_CONTEXT_LIMIT_KEY,' +
       ' normalizePluginSettings, readPluginSettings, getPluginSetting, updatePluginSettings,' +
       ' resetPluginSettings, subscribePluginSettings, readHoverContextLimit, writeHoverContextLimit};')(storage);
@@ -359,7 +360,8 @@ test('overlays: enableFormulaHover, enableOutlineHover, and hoverDelayMs take ef
   };
   const api = new Function(
       'document', 'window', 'localStorage', 'markdownMount', 'markdownUnmount',
-      coreSource + overlaysSource + '\nreturn {createAnnotationOverlays, updatePluginSettings};')(
+      i18nSource + '\n' + coreSource + overlaysSource +
+      '\nreturn {createAnnotationOverlays, updatePluginSettings};')(
       doc, win, storage, () => false, () => {});
 
   const overlays = api.createAnnotationOverlays(
@@ -409,7 +411,8 @@ test('picker: pickerFormulaLimit dynamically caps formula candidates', () => {
   const storage = memoryStorage();
   const api = new Function(
       'localStorage',
-      coreSource + pickerSource + '\nreturn {filterPickerCandidates, updatePluginSettings};')(storage);
+      i18nSource + '\n' + coreSource + pickerSource +
+      '\nreturn {filterPickerCandidates, updatePluginSettings};')(storage);
 
   const formulas = Array.from({length: 12}, (_, i) => ({
     id: `F1-${i + 1}`,
@@ -468,7 +471,7 @@ test('reader: readerMaxWidth and readerMaxHeightVh dynamically size the card', (
   };
   const api = new Function(
       'document', 'window', 'localStorage', 'React', 'require',
-      coreSource + selectionSource + readerSource +
+      i18nSource + '\n' + coreSource + selectionSource + readerSource +
       '\nreturn {createAnnotationReader, updatePluginSettings};')(
       doc, win, storage, React, fakeRequire);
 
@@ -505,7 +508,7 @@ test('outline: outlineResponseLimit and outlineCollapseThreshold respond to live
   const win = {innerWidth: 1200, innerHeight: 800, addEventListener() {}, removeEventListener() {}};
   const api = new Function(
       'document', 'window', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame',
-      coreSource + lifetimeSource + outlineSource +
+      i18nSource + '\n' + coreSource + lifetimeSource + outlineSource +
       '\nreturn {outlineResponseText, createOutlineRail, createLifetime, updatePluginSettings};')(
       doc, win, storage, fn => { fn(); return 1; }, () => {});
 
@@ -580,7 +583,7 @@ test('plugin settings page: slot registration, graceful fallback, and interactiv
 
   const api = new Function(
       'localStorage', 'React', 'h', 'window', 'document',
-      coreSource + lifetimeSource + hostSource + settingsSource +
+      i18nSource + '\n' + coreSource + lifetimeSource + hostSource + settingsSource +
       '\nreturn {createAnnotationHost, createLifetime, registerAnnotationSettings,' +
       ' readPluginSettings, writeHoverContextLimit, PLUGIN_SETTINGS_DEFAULTS, HOVER_CONTEXT_LIMIT_KEY};')(
       storage, React, h, {}, createFakeDocument());

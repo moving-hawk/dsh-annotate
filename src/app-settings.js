@@ -1,66 +1,68 @@
 // Native plugin settings page mounted into the host `plugins.bundle.config` slot.
+// Copy lives in src/i18n.js: each field carries translation keys, and the
+// component re-renders when the locale changes so the page never mixes languages.
 var SETTINGS_GROUPS = [
   {
     id: 'hover',
-    title: '悬停预览',
+    titleKey: 'settings.group.hover',
     fields: [
       {
         key: 'enableFormulaHover',
-        label: '启用公式引用悬停预览',
-        desc: '悬停 !Fn-m! 引用胶囊时弹出公式与上下文预览'
+        labelKey: 'settings.field.enableFormulaHover.label',
+        descKey: 'settings.field.enableFormulaHover.desc'
       },
       {
         key: 'enableOutlineHover',
-        label: '启用 Navigator 批注悬停预览',
-        desc: '悬停左侧大纲批注标签时弹出原文与笔记摘要'
+        labelKey: 'settings.field.enableOutlineHover.label',
+        descKey: 'settings.field.enableOutlineHover.desc'
       },
       {
         key: 'hoverDelayMs',
-        label: '悬停预览延迟',
-        desc: '鼠标停留多久后弹出预览，设为 0 可即时弹出'
+        labelKey: 'settings.field.hoverDelayMs.label',
+        descKey: 'settings.field.hoverDelayMs.desc'
       },
       {
         key: 'hoverContextLimit',
-        label: '悬停上下文长度',
-        desc: '悬停预览中上下文与摘录的最大字符数（与侧栏偏好条同步）',
+        labelKey: 'settings.field.hoverContextLimit.label',
+        descKey: 'settings.field.hoverContextLimit.desc',
         presets: HOVER_CONTEXT_PRESETS
       }
     ]
   },
   {
     id: 'outline',
-    title: 'Navigator 导览',
+    titleKey: 'settings.group.outline',
     fields: [
       {
         key: 'outlineCollapseThreshold',
-        label: '单组批注折叠阈值',
-        desc: '同一轮次或标题下批注达到该数量时自动折叠为计数胶囊'
+        labelKey: 'settings.field.outlineCollapseThreshold.label',
+        descKey: 'settings.field.outlineCollapseThreshold.desc'
       },
       {
         key: 'outlineResponseLimit',
-        label: '卡片回复摘要长度',
-        desc: '大纲卡片中轮次回复与输入摘要的最大字符数'
+        labelKey: 'settings.field.outlineResponseLimit.label',
+        descKey: 'settings.field.outlineResponseLimit.desc'
       }
     ]
   },
   {
     id: 'picker-reader',
-    title: '补全与阅读器',
+    titleKey: 'settings.group.pickerReader',
     fields: [
       {
         key: 'pickerFormulaLimit',
-        label: '! 补全公式候选上限',
-        desc: '输入 ! 或 !F 时最多展示的行间公式候选数量'
+        labelKey: 'settings.field.pickerFormulaLimit.label',
+        descKey: 'settings.field.pickerFormulaLimit.desc'
       },
       {
         key: 'readerMaxWidth',
-        label: '原文阅读器最大宽度',
-        desc: '并排 Markdown 原文阅读浮窗的最大宽度'
+        labelKey: 'settings.field.readerMaxWidth.label',
+        descKey: 'settings.field.readerMaxWidth.desc'
       },
       {
         key: 'readerMaxHeightVh',
-        label: '原文阅读器最大高度',
-        desc: '并排原文阅读浮窗占视口高度的最大百分比'
+        labelKey: 'settings.field.readerMaxHeightVh.label',
+        descKey: 'settings.field.readerMaxHeightVh.desc'
       }
     ]
   }
@@ -85,11 +87,21 @@ function createAnnotationSettingsComponent() {
     var draftState = React.useState(function() { return buildSettingDrafts(settings); });
     var drafts = draftState[0];
     var setDrafts = draftState[1];
+    var localeState = React.useState(0);
+    var setLocaleBump = localeState[1];
 
     React.useEffect(function() {
       return subscribePluginSettings(function(next) {
         setSettings(next);
         setDrafts(buildSettingDrafts(next));
+      });
+    }, []);
+
+    // One re-render per locale switch: every label below is read through `t()`
+    // during render, so the page language follows the host without a reload.
+    React.useEffect(function() {
+      return subscribeLocale(function() {
+        setLocaleBump(function(n) { return n + 1; });
       });
     }, []);
 
@@ -125,6 +137,8 @@ function createAnnotationSettingsComponent() {
     function renderField(field) {
       var spec = PLUGIN_SETTINGS_SPEC[field.key];
       if (!spec) return null;
+      var label = t(field.labelKey);
+      var desc = t(field.descKey);
       var control;
       if (spec.type === 'bool') {
         var checked = !!settings[field.key];
@@ -133,7 +147,7 @@ function createAnnotationSettingsComponent() {
               type: 'button',
               role: 'switch',
               'aria-checked': checked ? 'true' : 'false',
-              'aria-label': field.label,
+              'aria-label': label,
               'data-dsh-anno-setting': field.key,
               className: 'dshAnnoSettingsSwitch' + (checked ? ' is-on' : ''),
               onClick: function() { toggleBool(field.key); }
@@ -144,7 +158,7 @@ function createAnnotationSettingsComponent() {
             h('div', {
               className: 'dshAnnoSettingsPresets',
               role: 'group',
-              'aria-label': field.label + ' 预设'
+              'aria-label': t('settings.presetsAria', {label: label})
             }, field.presets.map(function(preset) {
               var active = settings[field.key] === preset;
               return h(
@@ -177,7 +191,7 @@ function createAnnotationSettingsComponent() {
               max: spec.max,
               step: spec.step || 1,
               value: inputValue,
-              'aria-label': field.label,
+              'aria-label': label,
               'data-dsh-anno-setting': field.key,
               onChange: function(event) {
                 setDraftValue(field.key, event && event.target ? event.target.value : '');
@@ -194,17 +208,22 @@ function createAnnotationSettingsComponent() {
                 }
               }
             }),
-            spec.unit ? h('span', {className: 'dshAnnoSettingsUnit'}, spec.unit) : null);
+            spec.unit ? h('span', {className: 'dshAnnoSettingsUnit'}, t(spec.unit)) : null);
       }
 
       var rangeHint = spec.type === 'int' ?
-          '（范围 ' + spec.min + '–' + spec.max + (spec.unit || '') + '）' : '';
+          t('settings.range', {
+            min: spec.min,
+            max: spec.max,
+            unit: spec.unit ? t(spec.unit) : ''
+          }) :
+          '';
 
       return h(
           'div', {key: field.key, className: 'dshAnnoSettingsRow'},
           h('div', {className: 'dshAnnoSettingsMeta'},
-            h('div', {className: 'dshAnnoSettingsLabel'}, field.label),
-            h('div', {className: 'dshAnnoSettingsDesc'}, field.desc + rangeHint)),
+            h('div', {className: 'dshAnnoSettingsLabel'}, label),
+            h('div', {className: 'dshAnnoSettingsDesc'}, desc + rangeHint)),
           h('div', {className: 'dshAnnoSettingsCtrl'}, control));
     }
 
@@ -217,9 +236,9 @@ function createAnnotationSettingsComponent() {
         h('div', {className: 'dshAnnoSettingsHead'},
           h('div', {className: 'dshAnnoSettingsHeadInfo'},
             h('div', {className: 'dshAnnoSettingsTitleRow'},
-              h('span', {className: 'dshAnnoSettingsTitle'}, '批注插件设置'),
+              h('span', {className: 'dshAnnoSettingsTitle'}, t('settings.title')),
               h('span', {className: 'dshAnnoSettingsVersion'}, 'v' + PLUGIN_VERSION)),
-            h('div', {className: 'dshAnnoSettingsSub'}, '更改即时生效并保存在当前浏览器中')),
+            h('div', {className: 'dshAnnoSettingsSub'}, t('settings.sub'))),
           h('button', {
             type: 'button',
             className: 'dshAnnoSettingsReset',
@@ -229,11 +248,11 @@ function createAnnotationSettingsComponent() {
               setSettings(next);
               setDrafts(buildSettingDrafts(next));
             }
-          }, '恢复默认')),
+          }, t('settings.reset'))),
         SETTINGS_GROUPS.map(function(group) {
           return h(
               'section', {key: group.id, className: 'dshAnnoSettingsGroup'},
-              h('h3', {className: 'dshAnnoSettingsGroupTitle'}, group.title),
+              h('h3', {className: 'dshAnnoSettingsGroupTitle'}, t(group.titleKey)),
               h('div', {className: 'dshAnnoSettingsList'}, group.fields.map(renderField)));
         }));
   };

@@ -29,6 +29,12 @@ exports.inject = [
 ];
 exports.apply = apply;
 exports.__internals = {
+  // UI language surface (see src/i18n.js): exposed for diagnostics and the
+  // browser-side smoke test that switches languages on a mounted app.
+  t: t,
+  getLocale: getLocale,
+  setLocale: setLocale,
+  subscribeLocale: subscribeLocale,
   createStore: createStore,
   createApp: createApp,
   isNote: isNote,

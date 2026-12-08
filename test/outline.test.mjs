@@ -6,7 +6,11 @@ import {readFileSync} from 'node:fs';
 // loaded from source and exercised with small synthetic doubles: no host
 // profile, server, Session I/O or browser. The factory needs a real DOM shape,
 // so this file ships its own minimal element/document/window implementation.
-const source = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
+// Harness helper: every evaluated module body gets the i18n declarations in
+// scope, exactly like the build's single `i18n` -> `core` concatenation.
+const readSource = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
+const i18nSource = readSource('i18n');
+const source = name => (name === 'i18n' ? i18nSource : i18nSource + '\n' + readSource(name));
 const coreSource = source('core');
 const lifetimeSource = source('app-lifetime');
 const outlineSource = source('app-outline');
@@ -307,7 +311,8 @@ function loadApi(env = {}) {
       OUTLINE_TICK_PITCH, OUTLINE_RAIL_INSET, OUTLINE_FADE_PX,
       createStore, createLifetime, outlineKindOf, outlineClampRatio, outlineResponseText,
       outlineHideKey: OUTLINE_HIDE_KEY, outlineHiddenAttr: OUTLINE_HIDDEN_ATTR,
-      outlineStarPrefix: OUTLINE_STAR_PREFIX
+      outlineStarPrefix: OUTLINE_STAR_PREFIX,
+      setLocale, getLocale, t
     };`
   ].join('\n');
   return new Function('window', 'document', 'localStorage', 'MutationObserver', body)(
@@ -785,6 +790,49 @@ test('outline rail replays a persisted switch and resets unknown values to hidde
   badRail.start();
   assert.equal(badDom.slot.getAttribute('data-dsh-anno-hidden-rail'), '1');
   badRail.dispose();
+});
+
+// ============================ factory: locale repaint ============================
+test('outline locale switch repaints the rail chrome, including button aria-labels', () => {
+  const env = makeEnv();
+  const api = loadApi(env);
+  assert.equal(api.setLocale('zh'), 'zh');
+  const dom = buildDom(env.document);
+  const store = seedStore(api);
+  const rail = api.createOutlineRail(makeHost(dom), api.createLifetime(), store, {});
+  rail.start();
+  const railEl = env.document.body.querySelector('[data-dsh-anno-outline]');
+  const ticks = railEl.querySelector('[data-dsh-anno-outline-ticks]');
+  const filter = railEl.querySelector('[data-dsh-anno-outline-filter]');
+  const official = railEl.querySelector('[data-dsh-anno-outline-official]');
+
+  assert.equal(railEl.getAttribute('aria-label'), '批注大纲');
+  assert.equal(ticks.getAttribute('aria-label'), '批注轮次');
+  assert.equal(filter.getAttribute('aria-label'), '仅看含批注');
+  assert.equal(filter.title, '仅看含批注');
+  // Hiding the official Navigator is the default, so the switch offers to show it.
+  assert.equal(official.getAttribute('aria-checked'), 'true');
+  assert.equal(official.getAttribute('aria-label'), '显示官方轮次导航（当前已隐藏）');
+  assert.equal(official.title, '显示官方轮次导航（当前已隐藏）');
+
+  // A live switch repaints copy on the nodes already mounted in the rail.
+  assert.equal(api.setLocale('en'), 'en');
+  rail.syncLocaleLabels();
+
+  assert.equal(railEl.getAttribute('aria-label'), 'Annotation outline');
+  assert.equal(ticks.getAttribute('aria-label'), 'Annotated turns');
+  assert.equal(filter.getAttribute('aria-label'), 'Annotated only');
+  assert.equal(filter.title, 'Annotated only');
+  assert.equal(official.getAttribute('aria-label'), 'Show the official turn navigator (currently hidden)');
+  assert.equal(official.title, 'Show the official turn navigator (currently hidden)');
+
+  // The pressed state carries its own copy, in the new language as well.
+  filter.dispatch('click');
+  assert.equal(filter.getAttribute('aria-pressed'), 'true');
+  assert.equal(filter.getAttribute('aria-label'), 'Show all (currently annotated only)');
+  assert.equal(filter.title, 'Show all (currently annotated only)');
+
+  rail.dispose();
 });
 
 // ============================ factory: interaction ============================
