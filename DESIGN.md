@@ -321,10 +321,10 @@
 
 - `collectDomFormulas` 只扫描已 settle 的助手行（`[data-chat-flow-kind="assistant"|"assistant-step"]`，带 `data-chat-node-key`/`data-chat-turn`），按轮次内文档顺序编号。
 - 排除集 `FORMULA_EXCLUDE_SELECTOR` 覆盖 `[data-variant="think"]`、`[data-chat-group-part="reasoning"]`、`[data-chat-flow-kind="tool"]` 与插件自己的 `.dshAnnoQuoteBlock`/`.dshAnnoTip`/`.dshAnnoReader`。**不排除 `[data-step-process]` 容器本身**：折叠布局中若中间步骤正文落在其中，它仍是 Host 统计的助手正文；思考链与工具输出由上述精确选择器单独排除。无论宿主将助手回复渲染为 `groupPart="response"` 的独立行，还是置于折叠中间步骤内，该规则均保证两端编号口径一致。
-- `buildFormulaMap` 合并 Host 投影与 DOM：投影拥有 ID、TeX 与引用元数据（`seq`/`lead`/`messageSeq`，未加载轮次也能解析），DOM 只提供 `element`、`messageKey` 与该行对应消息的事件 `seq`，并且**只在两侧描述同一组公式、顺序也相同**时才绑定。核对分两层：
+- `buildFormulaMap` 合并 Host 投影与 DOM：投影拥有 ID、TeX 与引用元数据（`seq`/`lead`/`messageSeq`，未加载轮次也能解析），DOM 只提供 `element`、`messageKey` 与该行对应消息的事件 `seq`，并且**只在两侧描述同一组公式、顺序也相同**时才绑定。核对分三层：
   1. **来源**：`collectDomFormulas` 通过 `formulaRowEvidenceResolver()` 从 ChatSnapshot 节点取该行的 `assistant/message` 事件 `seq`（只认 `data.finalNode.seq`，且要求 `finalNode.messageId` 为非空字符串；`node.seq`、`location.atSeq` 等视图坐标不作证据），与投影条目的 `messageSeq` 对应。两侧都有证据的消息才比较；某条缺证据只让**该条**不绑定，绝不降级整轮、也绝不按轮次兜底配对。
   2. **序列**：同一消息内要求投影与 DOM 的**整串有序 TeX 序列**长度相同且逐位相等，才整体绑定。理由：DOM 编号来自逐 `.katex-display` 遍历，只要宿主多算一条（行内 `$$b$$`、缩进代码）或少算一条（不可解析 TeX），或该消息的行尚未挂载完整，两侧序列就会不等；同一消息内出现重复公式时同样只按序列位置判断，不做按值匹配。
-  3. **可证性白名单**：`formulaDisplayUnambiguous(messageText)` 只接受唯一一种格式——`$$` 定界、顶层、未缩进、无容器前缀，且**每行至多一个精确的 `$$…$$`**（单独成行或整行就是该公式；成对独占行的 `$$` 块体内部不得再出现 `$$`）。其余一律判为不可证：正文行内 `$$`、一行多个 `$$` 运行、加粗/强调包裹、行尾带正文、`\[…\]` 家族（含跨空白行的写法）、`math` 围栏、缩进代码、引用/列表内（含 continuation 缩进）的围栏、info 里含反引号的 backtick 围栏、原始 HTML 片段、空源文本、未闭合围栏/块。不可证 → 该消息整组不挂角标，保留旧 ID 与投影 TeX；非 math 的顶层闭合代码围栏只作不透明区跳过。
+  3. **可证性白名单**：`formulaDisplayUnambiguous(messageText)` 只接受顶层、无缩进、无容器前缀的 `$$` 公式：单行必须是完整的 `$$…$$`，多行的两个 `$$` 定界符必须各自独占一行，块体不能再含 `$$`。普通标题、列表、引用和缩进内容可以与公式共存；若公式定界符出现在这些行上，或出现可能嵌套的围栏（含列表续行缩进），整条消息视为不可证。HTML 检查只豁免单行 `[标签](</绝对路径>)` 的尖括号目标，标签与原文的定界符检查不变。正文行内 `$$`、一行多个公式、强调包裹、行尾带正文、`\[…\]` 家族、`math` 围栏、info 含反引号的 backtick 围栏、原始 HTML 片段、空源文本、未闭合围栏或公式块仍不可证；仅非 math、无缩进闭合的顶层代码围栏按不透明区跳过。不可证时，整条消息不挂角标，保留旧 ID 与投影 TeX。
   - 不一致即**不绑定**：引用仍按投影 TeX 打开 Reader（内容正确），相关元素不出现角标，也绝不从 DOM 另派一个默认编号。
   - `null`/`undefined` 表示宿主投影服务缺失，此时保留纯 DOM 编号的历史回退；**空数组 `[]` 是「权威但零条」**，不得给 DOM 元素自行派号。
   - 同一条消息的 `messageText` 取快照节点的文本块（`assistantNodeTextOf`）；拿不到文本即视为不可证。

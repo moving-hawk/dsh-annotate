@@ -877,6 +877,33 @@ test('registry: a message whose display forms are not provable stays unbound', (
   assert.equal(clean.map.get('F1-1').element, inline);
 });
 
+test('registry: standalone formulas keep their badges alongside prose and file links', () => {
+  const source = [
+    '## Result', '',
+    '- See [source](</workspace/example notes.tex#L4-L7>).',
+    '  Continuation with $a$ inline.', '',
+    '> Background only.', '',
+    '    Ordinary indented code', '',
+    '$$', 'x', '$$', '', '### More', '', '$$y$$'
+  ].join('\n');
+  const [first, second] = ['x', 'y'].map(tex => katexDisplay(tex));
+  const row = element('div', {'data-chat-turn': '1', 'data-chat-node-key': 'row-prose'}, [first, second]);
+  decorationDocument.body.appendChild(row);
+  const projected = hostModule.__internals.foldFormulaEvents([
+    {type: 'turn/start', seq: 1, data: {turn: 1}},
+    {type: 'assistant/message', seq: 2, data: {turn: 1, step: 1,
+      message: {content: [{type: 'text', text: source}]}}}
+  ]).formulas;
+  assert.deepEqual(projected.map(entry => [entry.id, entry.tex]), [['F1-1', 'x'], ['F1-2', 'y']]);
+  const built = buildFormulaMap(projected, collectDomFormulas([row], undefined, () => ({seq: 2, text: source})));
+  const entries = built.rows.get('row-prose');
+  assert.ok(built.map.get('F1-1').element === first, 'F1-1 binds to the first formula');
+  assert.ok(built.map.get('F1-2').element === second, 'F1-2 binds to the second formula');
+  decorateRowFormulas(row, entries);
+  assert.equal(first.getAttribute('data-dsh-anno-formula-id'), 'F1-1');
+  assert.equal(second.getAttribute('data-dsh-anno-formula-id'), 'F1-2');
+});
+
 test('registry: one row without a message seq never degrades its siblings', () => {
   const first = katexDisplay('a');
   const second = katexDisplay('b');
@@ -908,6 +935,11 @@ test('registry: the display-form ambiguity detector is a top-level whitelist', (
     '文本\n\n$$\nx\n$$',
     '文本\n\n$$\nx\n\n y\n$$',
     '行内 \\(a+b\\) 与行内 $c$ 都不算行间公式',
+    '## heading\n\n$$x$$',
+    '- list item\n  continuation\n\n$$x$$',
+    '> quote\n\n$$x$$',
+    '    indented code without math\n\n$$x$$',
+    '[source](</workspace/example.tex#L1>)\n\n$$x$$',
     '```js\nconst x = 1\n```\n\n$$x$$'
   ];
   clean.forEach(text => assert.equal(formulaDisplayUnambiguous(text), true, text));
@@ -926,8 +958,14 @@ test('registry: the display-form ambiguity detector is a top-level whitelist', (
     // A list continuation fence indented past the code threshold.
     '100. 条目\n\n     ```math\n     x\n     ```',
     '- 条目\n\n  ```math\n  x\n  ```',
+    '- > 1. ~~~js\n  >    x\n  >    ~~~\n\n$$x$$',
+    '```js\nx\n ```\n\n$$x$$\n\n```\n\n$$x$$',
+    '$$\nx\n  $$',
     // Raw HTML renders as literal text, so its `$$` is not a block.
     '<div>\n$$x$$\n</div>',
+    '[<span>source](</workspace/example.tex#L1>)\n\n$$x$$',
+    '<div>\n[source](</workspace/example.tex#L1>)\n$$x$$\n</div>',
+    '[source](</workspace/$$x$$.tex#L1>)\n\n$$x$$',
     // An unclosed display block or fence cannot be counted reliably either.
     '$$\nx',
     '```js',

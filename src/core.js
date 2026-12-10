@@ -938,8 +938,11 @@ function formulaDisplayUnambiguous(markdownText) {
   var source = String(markdownText == null ? '' : markdownText).replace(/\r\n?/g, '\n');
   // Nothing to prove is not a proof: without source text no badge is justified.
   if (!source.trim()) return false;
-  // Raw HTML renders as literal text, so a `$$` inside it is not a block.
-  if (/<[A-Za-z/!]/.test(source)) return false;
+  // Raw HTML can hide formulas from the renderer. DSH absolute file links use
+  // `[label](</path>)`; exempt only that destination from the HTML check, not
+  // the label or the original source used for delimiter and fence checks.
+  var htmlSource = source.replace(/(\[[^[\]\\\n]+\])\(<\/[^<>\\\n]+>\)/g, '$1');
+  if (/<[A-Za-z/!?]/.test(htmlSource)) return false;
   // One delimiter family only. `\[…\]` has its own opener/closer rules in the
   // renderer, and a math fence is a third; mixing them lets two formulas swap
   // source positions while both counts still agree.
@@ -951,11 +954,17 @@ function formulaDisplayUnambiguous(markdownText) {
     var raw = lines[i];
     var trimmed = raw.trim();
     if (fenceClose) {
-      if (fenceClose.test(raw)) fenceClose = null;
+      if (fenceClose.test(raw)) {
+        // The extractor can close on an indented line. Never skip past a
+        // possible earlier closer while looking for a column-zero closer.
+        if (/^[ \t]|[^\S \t]/.test(raw)) return false;
+        fenceClose = null;
+      }
       continue;
     }
     if (blockOpen) {
       if (trimmed === '$$') {
+        if (raw.trimStart() !== raw) return false;
         blockOpen = false;
         continue;
       }
@@ -964,12 +973,13 @@ function formulaDisplayUnambiguous(markdownText) {
       continue;
     }
     if (!trimmed) continue;
-    // Whitelist: only top-level, unindented, uncontainerized lines can prove
-    // anything. A container (quote, list) or an indentation is where the host
-    // extractor and the renderer diverge, so the message simply gets no badge.
-    if (blockBodyPrefix(raw) !== raw || /^[ \t]/.test(raw)) return false;
-    var fence = FORMULA_FENCE_OPEN.exec(raw);
+    // Only fence candidates need container inspection. Strip repeated quote,
+    // list or heading markers to detect nested fences without treating them as
+    // opaque: the extractor may not recognize their real open/close boundaries.
+    var fenceLine = raw.replace(/^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)]|#{1,6})(?=[ \t])))+/, '').trimStart();
+    var fence = FORMULA_FENCE_OPEN.exec(fenceLine);
     if (fence) {
+      if (fenceLine !== raw) return false;
       var info = fence[2].trim().toLowerCase();
       var marker = fence[1].charAt(0);
       // A backtick fence whose info carries a backtick is text for the renderer
@@ -977,9 +987,11 @@ function formulaDisplayUnambiguous(markdownText) {
       // one side only in the forms the extractor tolerates.
       if (marker === '`' && info.indexOf('`') >= 0) return false;
       if (info === 'math' || /^math\s/.test(info)) return false;
-      fenceClose = new RegExp('^' + marker + '{' + fence[1].length + ',}\\s*$');
+      fenceClose = new RegExp('^ {0,3}' + marker + '{' + fence[1].length + ',}\\s*$');
       continue;
     }
+    if (raw.indexOf('$$') < 0) continue;
+    if (raw.trimStart() !== raw) return false;
     if (trimmed === '$$') {
       blockOpen = true;
       continue;
@@ -991,20 +1003,10 @@ function formulaDisplayUnambiguous(markdownText) {
       if (single[1].indexOf('$$') >= 0) return false;
       continue;
     }
-    if (raw.indexOf('$$') >= 0) return false;
-    if (/^\$\$/.test(raw) || /\$\$$/.test(raw)) return false;
+    return false;
   }
   // An unclosed fence or display block is not reliably counted either.
   return !blockOpen && fenceClose === null;
-}
-
-// The line content after its block-quote/list/heading markers, so "starts the
-// line" means the same thing inside a container as at the top level.
-function blockBodyPrefix(line) {
-  return String(line == null ? '' : line)
-    .replace(/^(?:\s{0,3}>\s?)+/, '')
-    .replace(/^\s{0,3}(?:[-*+]|\d+[.)])\s+/, '')
-    .replace(/^\s{0,3}#{1,6}\s+/, '');
 }
 
 // TeX compared across the two halves: whitespace is layout, not content, so a
