@@ -926,11 +926,35 @@ function collectDomFormulas(rows, isStreaming, messageSeqOf) {
   return out;
 }
 
+// Leading spaces of a line; tabs are handled separately and never count.
+function leadingSpaces(line) {
+  var match = /^ */.exec(String(line == null ? '' : line));
+  return match ? match[0].length : 0;
+}
+// A thematic break (`- - -`, `***`) looks like a list marker to a naive scan.
+function isThematicBreak(line) {
+  return /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(String(line == null ? '' : line));
+}
+// A list marker at any column: used to detect nested lists, which end the
+// provable column-0 item context rather than extending it.
+function anyColumnListMarker(line) {
+  return /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+\S/.test(String(line == null ? '' : line));
+}
+// A column-0 list marker followed by exactly one ASCII space and content. The
+// item's content column is where that content starts: 2 for `- x`, 3 for `1. x`.
+function columnZeroListMarker(line) {
+  var match = /^(?:([-*+])|(\d{1,9})([.)])) (?=\S)/.exec(String(line == null ? '' : line));
+  if (!match) return null;
+  return {column: match[1] ? 2 : match[2].length + 2, ordered: !match[1],
+    number: match[2] ? Number(match[2]) : 0};
+}
+
 // Whether every display formula in one message is written in a form whose
 // block/inline classification both halves agree on. The host extractor counts
 // `$$…$$` / `\[…\]` pairs and column-0 math fences; the renderer only makes a
-// block out of a pair that starts a line and ends one (or a fence). Any form in
-// between - prose-inline `$$b$$`, emphasis-wrapped `**$$x$$**`, a quoted or list
+// block out of a pair that starts a line and ends one (or a fence), including
+// one indented to align a column-0 list item's content. Any form in between -
+// prose-inline `$$b$$`, emphasis-wrapped `**$$x$$**`, a quoted or nested-list
 // math fence, `$$` inside indented code - can make the two counts agree while
 // describing different formulas, so a message containing one is not provable
 // from Tex alone and gets no badge.
@@ -949,7 +973,10 @@ function formulaDisplayUnambiguous(markdownText) {
   if (source.indexOf('\\[') >= 0) return false;
   var lines = source.split('\n');
   var fenceClose = null;
-  var blockOpen = false;
+  var block = null;          // {indent} of the open display block; 0 = top level
+  var listColumn = null;     // content column of a provable column-0 list item
+  var inParagraph = false;   // a plain content line not interrupted by a blank
+  var blankBefore = false;
   for (var i = 0; i < lines.length; i++) {
     var raw = lines[i];
     var trimmed = raw.trim();
@@ -962,17 +989,61 @@ function formulaDisplayUnambiguous(markdownText) {
       }
       continue;
     }
-    if (blockOpen) {
+    if (block) {
+      if (block.indent > 0) {
+        // A list-item display block: opener, body and closer must all align to
+        // the item's content column. A deeper indent is code, a shallower one
+        // belongs to another block, and a nested construct can make the two
+        // halves count different formulas.
+        if (/\t/.test(raw) || leadingSpaces(raw) !== block.indent) return false;
+        if (trimmed === '$$') {
+          block = null;
+          continue;
+        }
+        // Same-indent lines inside the block are TeX, including lines that
+        // start like a list marker. Sibling items have a different indent and
+        // are already rejected by the alignment check above.
+        if (raw.indexOf('$$') >= 0 || FORMULA_FENCE_OPEN.test(raw) ||
+            isThematicBreak(raw)) return false;
+        continue;
+      }
+      // Top-level block: the body is TeX and may be arbitrarily re-indented.
       if (trimmed === '$$') {
         if (raw.trimStart() !== raw) return false;
-        blockOpen = false;
+        block = null;
         continue;
       }
       // The body of a display block is TeX: no delimiter may appear inside it.
       if (raw.indexOf('$$') >= 0) return false;
       continue;
     }
-    if (!trimmed) continue;
+    if (!trimmed) {
+      blankBefore = true;
+      inParagraph = false;
+      continue;
+    }
+    // A nested list ends the column-0 item context: a formula aligned to the
+    // outer item is a lazy continuation of the inner one, not its own block.
+    if (leadingSpaces(raw) > 0 && anyColumnListMarker(raw) && !isThematicBreak(raw))
+      listColumn = null;
+    var marker = isThematicBreak(raw) ? null : columnZeroListMarker(raw);
+    if (marker) {
+      // A `$$` on the marker line is an inline formula, not a display block.
+      if (raw.slice(marker.column).indexOf('$$') >= 0) return false;
+      // A non-1 ordered marker inside a paragraph does not interrupt it.
+      // Inside a list item it starts the next item, as `2. Next item` does.
+      if (marker.ordered && marker.number !== 1 && inParagraph && listColumn === null) {
+        inParagraph = true;
+        blankBefore = false;
+        continue;
+      }
+      listColumn = marker.column;
+      inParagraph = false;
+      blankBefore = false;
+      continue;
+    }
+    // A top-level content line closes any preceding list item.
+    if (leadingSpaces(raw) === 0) listColumn = null;
     // Only fence candidates need container inspection. Strip repeated quote,
     // list or heading markers to detect nested fences without treating them as
     // opaque: the extractor may not recognize their real open/close boundaries.
@@ -981,32 +1052,58 @@ function formulaDisplayUnambiguous(markdownText) {
     if (fence) {
       if (fenceLine !== raw) return false;
       var info = fence[2].trim().toLowerCase();
-      var marker = fence[1].charAt(0);
+      var fenceChar = fence[1].charAt(0);
       // A backtick fence whose info carries a backtick is text for the renderer
       // and a fence for the extractor, and a math fence is a display formula to
       // one side only in the forms the extractor tolerates.
-      if (marker === '`' && info.indexOf('`') >= 0) return false;
+      if (fenceChar === '`' && info.indexOf('`') >= 0) return false;
       if (info === 'math' || /^math\s/.test(info)) return false;
-      fenceClose = new RegExp('^ {0,3}' + marker + '{' + fence[1].length + ',}\\s*$');
+      fenceClose = new RegExp('^ {0,3}' + fenceChar + '{' + fence[1].length + ',}\\s*$');
       continue;
     }
-    if (raw.indexOf('$$') < 0) continue;
-    if (raw.trimStart() !== raw) return false;
     if (trimmed === '$$') {
-      blockOpen = true;
+      var indent = leadingSpaces(raw);
+      if (indent === 0) {
+        if (raw.trimStart() !== raw) return false;
+        block = {indent: 0};
+      } else {
+        // Only a provable column-0 list item with an immediately preceding
+        // content line may carry an indented display block.
+        if (/\t/.test(raw) || listColumn === null || indent !== listColumn || blankBefore)
+          return false;
+        block = {indent: indent};
+      }
+      inParagraph = true;
+      blankBefore = false;
       continue;
     }
+    if (raw.indexOf('$$') < 0) {
+      inParagraph = true;
+      blankBefore = false;
+      continue;
+    }
+    // A one-line `$$…$$` may also sit at a provable column-0 list item's
+    // content column, under the same guard as a multi-line display block;
+    // a top-level one must still start at column 0.
+    var singleIndent = leadingSpaces(raw);
+    if (singleIndent > 0 &&
+        (/\t/.test(raw) || listColumn === null || singleIndent !== listColumn || blankBefore))
+      return false;
+    // A tab (or other non-space whitespace) is never a display-form indent.
+    if (singleIndent === 0 && raw.trimStart() !== raw) return false;
     // One formula per line, and only in its exact `$$…$$` form: a second `$$`
     // run inside the line (`$$a$$ $$b$$`) has no proven pairing.
     var single = /^\$\$([\s\S]*)\$\$$/.exec(trimmed);
     if (single) {
       if (single[1].indexOf('$$') >= 0) return false;
+      inParagraph = true;
+      blankBefore = false;
       continue;
     }
     return false;
   }
   // An unclosed fence or display block is not reliably counted either.
-  return !blockOpen && fenceClose === null;
+  return !block && fenceClose === null;
 }
 
 // TeX compared across the two halves: whitespace is layout, not content, so a

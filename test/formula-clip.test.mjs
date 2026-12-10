@@ -898,6 +898,31 @@ test('registry: standalone formulas keep their badges alongside prose and file l
   assert.equal(second.getAttribute('data-dsh-anno-formula-id'), 'F1-2');
 });
 
+test('registry: top-level and aligned list formulas bind in Host order', () => {
+  const source = [
+    '$$', 'a', '$$', '',
+    '- Unordered item', '  $$', '  b', '  $$', '  After the formula.', '',
+    '1. **Ordered item**', '   First paragraph.', '', '   Second paragraph.',
+    '   $$', '   c', '   $$', '   $$', '   d', '   $$',
+    '2. Next item', '   $$', '   e', '   $$', '',
+    '$$f$$'
+  ].join('\n');
+  const expected = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const displays = expected.map(tex => katexDisplay(tex));
+  const row = element('div', {'data-chat-turn': '1', 'data-chat-node-key': 'row-list'}, displays);
+  decorationDocument.body.appendChild(row);
+  const projected = hostModule.__internals.foldFormulaEvents([
+    {type: 'turn/start', seq: 3, data: {turn: 1}},
+    {type: 'assistant/message', seq: 4, data: {turn: 1, step: 1,
+      message: {content: [{type: 'text', text: source}]}}}
+  ]).formulas;
+  const ids = expected.map((_, i) => 'F1-' + (i + 1));
+  assert.deepEqual(projected.map(entry => [entry.id, entry.tex]), ids.map((id, i) => [id, expected[i]]));
+  const registry = buildFormulaMap(projected, collectDomFormulas([row], undefined, () => ({seq: 4, text: source})));
+  decorateRowFormulas(row, registry.rows.get('row-list'));
+  assert.deepEqual(displays.map(display => display.getAttribute('data-dsh-anno-formula-id')), ids);
+});
+
 test('registry: one row without a message seq never degrades its siblings', () => {
   const first = katexDisplay('a');
   const second = katexDisplay('b');
@@ -923,7 +948,7 @@ test('registry: one row without a message seq never degrades its siblings', () =
   assert.deepEqual([...built.rows.keys()], ['row-b']);
 });
 
-test('registry: the display-form ambiguity detector is a top-level whitelist', () => {
+test('registry: the display-form ambiguity detector is a conservative whitelist', () => {
   const clean = [
     '文本\n\n$$x$$',
     '文本\n\n$$\nx\n$$',
@@ -934,7 +959,13 @@ test('registry: the display-form ambiguity detector is a top-level whitelist', (
     '> quote\n\n$$x$$',
     '    indented code without math\n\n$$x$$',
     '[source](</workspace/example.tex#L1>)\n\n$$x$$',
-    '```js\nconst x = 1\n```\n\n$$x$$'
+    '```js\nconst x = 1\n```\n\n$$x$$',
+    // A list formula whose aligned TeX body starts like a list marker.
+    '- Item\n  $$\n  \\begin{aligned}\n  a &= b \\\\\n  - 1 &= c\n  \\end{aligned}\n  $$',
+    // A one-line `$$…$$` aligned to a column-0 list item's content column.
+    '- Item\n  $$x$$',
+    '1. Ordered item\n   $$x$$',
+    '* Unordered item\n  $$y$$'
   ];
   clean.forEach(text => assert.equal(formulaDisplayUnambiguous(text), true, text));
   const ambiguous = [
@@ -945,6 +976,19 @@ test('registry: the display-form ambiguity detector is a top-level whitelist', (
     '$$x$$ 尾巴',
     '> $$x$$',
     '- $$x$$',
+    '- Item\n  $$\n  x\n $$',
+    '- Item\n  $$\n   x\n  $$',
+    '- Item\n  $$\n  x\n   $$',
+    '- Item\n      $$\n      x\n      $$',
+    '- Item\n\t$$\n\tx\n\t$$',
+    '- Item\n  $$\n  ```math\n  $$',
+    '- Item\n  $$\n  x\n- Another item\n  $$',
+    '- Item\n\n  $$\n  x\n  $$',
+    '- Item\n\nOutside paragraph\n  $$\n  x\n  $$',
+    '- Item\n  - Nested item\n  $$\n  x\n  $$',
+    'Paragraph\n2. Non-interrupting marker\n   $$\n   x\n   $$',
+    '- - -\n  $$\n  x\n  $$',
+    '    $$\n    x\n    $$',
     '## $$x$$',
     '> ```math\n> x\n> ```',
     '    $$x$$',
@@ -955,6 +999,17 @@ test('registry: the display-form ambiguity detector is a top-level whitelist', (
     '- > 1. ~~~js\n  >    x\n  >    ~~~\n\n$$x$$',
     '```js\nx\n ```\n\n$$x$$\n\n```\n\n$$x$$',
     '$$\nx\n  $$',
+    // A tab-only opener is indented code, not a top-level display block.
+    '\t$$\nx\n$$',
+    // A one-line list formula obeys the same guard as a block: no blank line
+    // before it, exact content-column alignment, no tab, real list context.
+    '1. Ordered item\n\n   $$x$$',
+    '- Item\n   $$x$$',
+    '- Item\n  \t$$x$$',
+    '\t$$x$$',
+    '- Item\n\t$$x$$',
+    'Paragraph\n  $$x$$',
+    'foo $$x$$',
     // Raw HTML renders as literal text, so its `$$` is not a block.
     '<div>\n$$x$$\n</div>',
     '[<span>source](</workspace/example.tex#L1>)\n\n$$x$$',
