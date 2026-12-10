@@ -654,24 +654,18 @@ test('host prompt: the static section retains annotation rules and adds formula 
   assert.equal(section.name, 'dsh-annotate:annotation-reference');
   assert.equal(section.order, 9000);
   assert.equal(section.interpolate, false);
-  // The static section is exactly two lines: annotations, then formula clips.
-  assert.equal(section.text.split('\n').length, 2);
-  // Annotation rules: the tag shape, the optional earlier-revision parenthetical,
-  // one tag per consecutive run of answering paragraphs, and the no-fabrication
-  // guard. The run rule keeps the model from prefixing every paragraph of one
-  // answer with the same ID.
-  assert.match(section.text, /!N-M!/);
-  assert.match(section.text, /（历史批注：!N-M!）/);
-  assert.match(section.text,
-      /Tag the first paragraph of a run of consecutive sentences\/paragraphs answering one annotation/);
-  assert.match(section.text, /tag again only when switching annotations/);
-  assert.match(section.text, /never invent IDs/);
-  assert.doesNotMatch(section.text, /each answering sentence/,
-      'a per-sentence rule is what duplicated the tag on every paragraph');
-  // Formula clip rules: the id shape, display formulas, and direct cross-references.
-  assert.match(section.text, /display formulas \(\$\$ \.\.\. \$\$\) get IDs !Fn-m!/);
-  assert.match(section.text, /将 !F2-1! 代入 !F1-2!/);
-  assert.match(section.text, /only cite existing IDs/);
+  const lines = section.text.split('\n');
+  assert.equal(lines.length, 2);
+  assert.doesNotMatch(section.text, /\p{Script=Han}/u);
+  const [annotations, formulas] = lines;
+  assert.match(annotations, /^Annotations:.*!3-1!.*Answer the comment/);
+  assert.match(annotations, /Start each contiguous answer with the current ID, not a history ID/);
+  assert.match(annotations, /Do not repeat it in later paragraphs/);
+  assert.match(annotations, /without brackets, backticks, or links\. Never invent IDs/);
+  assert.match(formulas, /^Formula clips: The plugin numbers display equations; do not assign IDs yourself/);
+  assert.match(formulas, /unindented block, with each \$\$ on its own line/);
+  assert.match(formulas, /exact plain-text IDs.*Substitute !F2-1! into !F1-2!/);
+  assert.match(formulas, /If no ID is known, describe the equation instead of guessing/);
   const context = registered.contexts[0];
   assert.equal(context.name, 'dsh-annotate:formula-clips');
   assert.equal(context.order, 9050);

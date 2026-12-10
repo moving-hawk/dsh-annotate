@@ -31,8 +31,8 @@ export const name = 'dsh-annotate'
 export const inject = ['systemPrompt']
 
 const SECTION = [
-  'Annotations: user messages cite earlier replies with !N-M! (optional （历史批注：!N-M!）). Tag the first paragraph of a run of consecutive sentences/paragraphs answering one annotation, then tag again only when switching annotations; write the ID verbatim (no brackets, code formatting, or links; never invent IDs).',
-  'Formula clips: display formulas ($$ ... $$) get IDs !Fn-m!. Put key derivation equations in $$ ... $$, and reference earlier formulas directly as !Fn-m! (e.g. 将 !F2-1! 代入 !F1-2!) instead of “由上式”; only cite existing IDs, plain text without wrapping.',
+  'Annotations: A user annotation has a current ID (e.g. !3-1!), a quote, and a comment. Answer the comment. Start each contiguous answer with the current ID, not a history ID. Do not repeat it in later paragraphs of that answer. Copy the ID verbatim, without brackets, backticks, or links. Never invent IDs.',
+  'Formula clips: The plugin numbers display equations; do not assign IDs yourself. Put each key derivation equation in an unindented block, with each $$ on its own line. Cite earlier equations by their exact plain-text IDs (e.g. “Substitute !F2-1! into !F1-2!”), not “the equation above.” If no ID is known, describe the equation instead of guessing.',
 ].join('\n')
 
 const FORMULA_PROJECTION_KEY = 'annotateFormulas'
