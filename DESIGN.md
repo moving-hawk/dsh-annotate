@@ -32,7 +32,11 @@
 
 宿主半侧 [入口](<index.mjs>) 注册静态引用提示词与公式 Clip 规则，并用 `annotateFormulas` 会话投影折叠全部 `assistant/message` 文本块的 `$$…$$` 公式；只有会话里出现过公式时才向当步提示词注入按需动态上下文，私人笔记从不上传。
 
+`annotateFormulas` 使用 `sessionProjections.register` 同时提供宿主折叠状态和客户端视图。宿主通过 `handle.stateOf` 读取，投影不可用时回退到会话日志；客户端收到发布通知后重读快照，不假设每条事件对应一次通知。仅注册 `sessionData` 不会提供所需的客户端视图。
+
 ### 运行时生命周期与状态守卫
+
+- **主会话定位**：优先选择 `data-conversation-variant="main"` 的会话根，旧版未标记 variant 时按文档顺序选择首根。会话 ID 与根节点同源；主根缺席时通过 `uiSession.adapter.current.getSnapshot().key` 获取主会话标识。公开快照为空时不读取旧缓存，仅在无法取得该接口时读取 `dsh.sessions.current`。会话查询同时检查根节点身份与已绑定的会话 ID，排除同 ID 的嵌入视图和切换期间尚未完成重绑的新根。用户气泡富渲染、Navigator、滚动定位和输入栏定位均不以嵌入会话为主根。会话切换和同一会话的 DOM 重挂由属性变化监听与周期检查共同处理。
 
 - **epoch 级生命周期与计时器清理**：`createLifetime()` 将异步资源分为挂载级与会话级；切换会话或同 id 重绑（DOM root 变更）时调用 `resetSession()` 取消全部待执行 timer/rAF 并释放会话级监听，同时递增 `state.decorateEpoch` 屏蔽过期重绘；`dispose()` 按逆序释放全部挂载级资源。
 - **批量表达式容错与进度门控**：`app-composer` 的 `scanChips` 单轮受 `CHIP_BUDGET = 32` 限制；无效或未命中的批量表达式不会阻塞后续普通 `!n-m!` / `!Nn-m!` 扫描；以 `[draftRev, phase, draft, store.version()]` 为进度键，同一快照连续无进展超过 `CHIP_RETRIES = 3` 后停止重试，冻结阶段（`adjudicating`/`submitting`/`sending`）跳过改写。

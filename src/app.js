@@ -1068,7 +1068,10 @@ function createApp(ctx) {
         // `!id!` row as a quote block only while the record exists; a missing
         // record (or a hand-typed literal token) stays plain text.
         return store.get(id);
-      });
+      },
+      // Scope the sweep to the main occurrence; a host stub without the adapter
+      // keeps the diagnostic whole-document pass.
+      typeof host.currentSessionRoot === 'function' ? host.currentSessionRoot() : undefined);
     } catch (error) {
       if (window.console && window.console.warn) {
         window.console.warn('dsh-annotate: sync user rich rows failed', error);

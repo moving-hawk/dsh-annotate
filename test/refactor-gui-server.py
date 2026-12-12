@@ -9,19 +9,22 @@ import mimetypes
 import json
 import re
 
-THEME_SOURCE = Path('/usr/lib/deepseek-harness/node_modules/@deepseek-ai/dsh-client-ui-theme/lib/client.js')
-THEME_CSS = '\n'.join(json.loads(match) for match in re.findall(r'var \w+_css_default = ("(?:\\.|[^"\\])*");', THEME_SOURCE.read_text())).encode()
-
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / 'fixtures'
 OFFICIAL = Path('/usr/lib/deepseek-harness/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
 # The installed packages whose module bundles the fixtures load (React and the
-# Markdown renderer). Their chunk names are part of the package build, not
-# content-hashed, so the routes stay stable across DSH upgrades.
+# Markdown renderer) or register without materializing (the theme, whose module
+# metadata carries the document stylesheets). Their chunk names are part of the
+# package build, not content-hashed, so the routes stay stable across DSH
+# upgrades.
 PKG = Path('/usr/lib/deepseek-harness/node_modules/@deepseek-ai')
+def _pkg_lib(name):
+    return PKG / name / 'lib'
+
 MODULE_ROOTS = {
-    '/official/pkg/react/': PKG / 'dsh-client-ui-react' / 'lib',
-    '/official/pkg/primitives/': PKG / 'dsh-client-ui-primitives' / 'lib',
+    '/official/pkg/react/': _pkg_lib('dsh-client-ui-react'),
+    '/official/pkg/primitives/': _pkg_lib('dsh-client-ui-primitives'),
+    '/official/pkg/theme/': _pkg_lib('dsh-client-ui-theme'),
 }
 ROUTES = {}
 for prefix, root in MODULE_ROOTS.items():
@@ -30,6 +33,30 @@ for prefix, root in MODULE_ROOTS.items():
     for entry in sorted(root.glob('client*.js')):
         if entry.is_file() and not entry.is_symlink() and '.map' not in entry.name:
             ROUTES[prefix + entry.name] = entry
+
+# The fixtures install the stylesheets of these two packages from their module
+# metadata (`meta().stylesheets`), so the only assets that may be served are the
+# files those very stylesheets name through `context.asset(...)`. The whitelist
+# is derived from the bundles; a directory walk would expose every sibling.
+STYLED_PACKAGES = {
+    '@deepseek-ai/dsh-client-ui-theme': '/official/pkg/theme/',
+    '@deepseek-ai/dsh-client-ui-primitives': '/official/pkg/primitives/',
+}
+STYLE_ASSET_REF = re.compile(r'context\.asset\(`([^`]+)`\)')
+for package, prefix in STYLED_PACKAGES.items():
+    lib = _pkg_lib(package.split('/', 1)[1])
+    for reference in sorted(set(STYLE_ASSET_REF.findall((lib / 'client.js').read_text()))):
+        parts = reference.split('/')
+        if (len(parts) < 5 or parts[0] != 'plugins' or parts[3] != 'assets'
+                or parts[1] + '/' + parts[2] != package
+                or any(part in ('', '.', '..') for part in parts)):
+            raise SystemExit(f'fixture server: unservable asset reference {reference!r} in {lib}/client.js')
+        relative = '/'.join(parts[3:])
+        target = lib / relative
+        if not target.is_file() or target.is_symlink():
+            raise SystemExit(f'fixture server: {reference!r} has no regular file at {target}')
+        ROUTES[prefix + relative] = target
+
 def add_tree(root, prefix):
     root = root.resolve(strict=True)
     for entry in root.rglob('*'):
@@ -66,14 +93,6 @@ class Handler(BaseHTTPRequestHandler):
         self.serve(True)
     def serve(self, head):
         path = unquote(urlsplit(self.path).path)
-        if path == '/official/theme.css':
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/css')
-            self.send_header('Content-Length', str(len(THEME_CSS)))
-            self.end_headers()
-            if not head:
-                self.wfile.write(THEME_CSS)
-            return
         target = ROUTES.get(path) or ASSET_ALIASES.get(path)
         if target is None or '..' in path.split('/') or not target.is_file() or target.is_symlink():
             self.send_error(404)

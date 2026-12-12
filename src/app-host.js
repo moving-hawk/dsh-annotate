@@ -18,12 +18,10 @@ function createAnnotationHost(ctx, state, lifetime) {
   // local echoes (`pendingSubmissions[].text`) before the durable chat node
   // exists. It is the earliest authoritative send receipt the plugin can read.
   function sessionSnapshot() {
-    if (!state.sessionId) return null;
+    var binding = sessionBinding();
+    if (!binding) return null;
     try {
-      var binding = ctx.sessions && typeof ctx.sessions.binding === 'function' ?
-          ctx.sessions.binding(state.sessionId) :
-          null;
-      var face = binding && binding.session;
+      var face = binding.session;
       return face && typeof face.getSnapshot === 'function' ? face.getSnapshot() : null;
     } catch (_) {
       return null;
@@ -150,22 +148,49 @@ function createAnnotationHost(ctx, state, lifetime) {
     }
   }
 
-  function currentSessionRoot() { return document.querySelector('[data-conversation-session]'); }
+  // Conversation roots eligible as "the transcript this plugin decorates": the
+  // center-column occurrence (`data-conversation-variant="main"`), and the
+  // pre-variant shells that rendered exactly one root without the attribute.
+  // Embedded occurrences — right-sidebar subagent chat, side chat, review — use
+  // the same session attribute for a child Session, so document order alone can
+  // point the plugin at a transcript it must never annotate.
+  function conversationRoots() {
+    return Array.from(document.querySelectorAll('[data-conversation-session]'))
+        .filter(function(root) {
+          var variant = root.getAttribute('data-conversation-variant');
+          return variant === 'main' || variant === null;
+        });
+  }
+
+  function currentSessionRoot() {
+    var roots = conversationRoots();
+    for (var i = 0; i < roots.length; i++)
+      if (roots[i].getAttribute('data-conversation-variant') === 'main') return roots[i];
+    return roots[0] || null;
+  }
 
   function currentSessionId() {
+    // The id always comes from the element currentSessionRoot() returns, so the
+    // transcript root and the bound session cannot come from two occurrences.
     var holder = currentSessionRoot();
     var fromDom = holder ? holder.getAttribute('data-conversation-session') : '';
     if (fromDom) return fromDom;
-    try {
-      var face = ctx.get && ctx.get('uiSession');
-      var adapter = face && face.adapter;
-      var source = adapter && adapter.current;
-      if (source && typeof source.getSnapshot === 'function') {
+    // Without a mounted root, the main view's own Session key stays the same
+    // identity the root carries: it survives a global panel replacing the main
+    // column and it never names an embedded occurrence's child Session.
+    var source = mainViewSource();
+    if (source) {
+      // A public main-view source is authoritative once it is reachable: an
+      // absent or empty key means "no main Session", not "ask an older hint".
+      try {
         var binding = source.getSnapshot();
-        if (binding && typeof binding.key === 'string') return binding.key;
+        return binding && typeof binding.key === 'string' ? binding.key : '';
+      } catch (_) {
+        return '';
       }
-    } catch (_) {
     }
+    // Only a shell without the uiSession adapter falls back to the navigator's
+    // persisted selection.
     try {
       var raw = localStorage.getItem('dsh.sessions.current');
       if (raw) {
@@ -175,6 +200,20 @@ function createAnnotationHost(ctx, state, lifetime) {
     } catch (_) {
     }
     return '';
+  }
+
+  // The main-view Session binding published by the uiSession adapter. Null when
+  // the shell predates the service or the service is not reachable right now;
+  // an existing but keyless/empty source still counts as public truth.
+  function mainViewSource() {
+    try {
+      var face = ctx.get && ctx.get('uiSession');
+      var adapter = face && face.adapter;
+      var source = adapter && adapter.current;
+      return source && typeof source.getSnapshot === 'function' ? source : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   function shellOf(sessionId) {
@@ -235,13 +274,33 @@ function createAnnotationHost(ctx, state, lifetime) {
     }
     return '';
   }
+  function ownedRootOf(element) {
+    return element && element.closest ? element.closest('[data-conversation-session]') : null;
+  }
+
+  // The transcript is the root element itself, not a Session id: an embedded
+  // occurrence can render the same Session (the review page can show a Session
+  // that is also open in the main column) and the main-view adapter can name a
+  // Session while only an embedded occurrence is mounted. Comparing roots keeps
+  // those DOM subtrees out of every row query.
+  function inRoot(element, root) {
+    if (!root || ownedRootOf(element) !== root) return false;
+    // The root must also advertise the bound id: during a switch the mounted
+    // root can still name the previous Session, and its rows must not receive
+    // the new Session's records before the rebind.
+    return root.getAttribute('data-conversation-session') === state.sessionId;
+  }
+
   function inSession(element) {
-    var root = element && element.closest && element.closest('[data-conversation-session]');
-    return !!root && root.getAttribute('data-conversation-session') === state.sessionId;
+    return inRoot(element, currentSessionRoot());
   }
 
   function queryAll(selector) {
-    return Array.from(document.querySelectorAll(selector)).filter(inSession);
+    var root = currentSessionRoot();
+    if (!root) return [];
+    return Array.from(document.querySelectorAll(selector)).filter(function(element) {
+      return inRoot(element, root);
+    });
   }
 
   function query(selector) {
@@ -253,16 +312,29 @@ function createAnnotationHost(ctx, state, lifetime) {
     var scoped = query(selector);
     if (scoped) return scoped;
     var root = query('[data-conversation-session]');
-    return root && root.closest(selector) || document.querySelector(selector);
+    if (root) {
+      // Pre-variant layouts keep the scrollport above the Session root.
+      var ancestor = root.closest(selector);
+      if (ancestor) return ancestor;
+    }
+    // A page-level scrollport is the legacy layout where the host renders it
+    // outside every Session root. One that belongs to some other root (an
+    // embedded occurrence, or a main root still advertising the previous
+    // Session before the rebind) is never adopted.
+    var global = document.querySelector(selector);
+    if (!global) return null;
+    var holder = global.closest ? global.closest('[data-conversation-session]') : null;
+    return holder ? (inSession(global) ? global : null) : global;
   }
 
   function composerSeat() {
     var seat = query('[data-composer-seat]');
     if (seat) return seat;
     // Compatibility hosts can mount the composer beside the transcript. Only
-    // use an unscoped seat when there is no ambiguity about its owning session.
+    // use an unscoped seat when there is no ambiguity about its owning
+    // conversation (embedded occurrences never count as one).
     var seats = document.querySelectorAll('[data-composer-seat]');
-    var roots = document.querySelectorAll('[data-conversation-session]');
+    var roots = conversationRoots();
     return seats.length === 1 && roots.length === 1 && inSession(roots[0]) &&
         !seats[0].closest('[data-conversation-session]') ? seats[0] : null;
   }

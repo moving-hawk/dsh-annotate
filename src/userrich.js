@@ -292,12 +292,28 @@ function teardownAllUserRich() {
 // spans make the DOM irreversible); `itemFor(id)` is the store lookup used to
 // decide which tokens are question rows. The caller resolves the snapshot once
 // and closes over it instead of querying per row.
-function syncUserRichRows(textForRow, fallbackSessionId, itemFor) {
+// `scopeRoot` restricts the pass to rows owned by that conversation root (the
+// host adapter's main occurrence); an embedded occurrence can render the same
+// Session, so ids alone cannot separate its rows. Omitting the argument keeps
+// the diagnostic whole-document sweep.
+function userRichRowInScope(row, scopeRoot, expectedSessionId) {
+  if (!scopeRoot) return false;
+  // The root must still advertise the Session whose snapshot the caller read:
+  // React commits a switch before the rebind, and rows of the next Session must
+  // be neither read nor passed back through `textForRow`.
+  if (scopeRoot.getAttribute('data-conversation-session') !== expectedSessionId) return false;
+  var holder = row && row.closest ? row.closest('[data-conversation-session]') : null;
+  return holder === scopeRoot;
+}
+
+function syncUserRichRows(textForRow, fallbackSessionId, itemFor, scopeRoot) {
   var rows = document.querySelectorAll(USER_ROW_SELECTOR);
+  var scoped = scopeRoot !== undefined;
   var seen = new Set();
   var rendered = 0;
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i];
+    if (scoped && !userRichRowInScope(row, scopeRoot, fallbackSessionId)) continue;
     var nodeKey = row.getAttribute('data-chat-node-key');
     if (!nodeKey) continue;
     var key = userRichSessionKey(row, nodeKey, fallbackSessionId);

@@ -1,5 +1,6 @@
-// Shared fixture module table: the installed React and MarkdownText bundles,
-// loaded from the package builds the running DSH ships, with no DSH boot.
+// Shared fixture module table: the installed React, MarkdownText and theme
+// bundles, loaded from the package builds the running DSH ships, with no DSH
+// boot.
 //
 // The Web client's own `create({staticModules})` only carries the packages the
 // shell inlines (`@deepseek-ai/cordis`, `zod`, `@deepseek-ai/dsh-client-store`);
@@ -8,10 +9,11 @@
 // registers itself through `__ModuleLoader__.load`, and `require()` below
 // resolves package-local chunks plus the bare React specifiers.
 //
-// A few language grammars the installed primitives bundle declares
-// (`client.typescript.js`, `client.shellscript.js`, `client.json.js`) are not
-// present in the package directory. They are stubbed here: only code fences in
-// those three languages lose highlighting, and no fixture asserts on them.
+// The bundles install no CSS when their factory runs: each registers
+// `meta().stylesheets`, and the shell's renderer installs that text from the
+// materialized record. The fixture installs the same text straight from the
+// registration instead (see `installModuleStyles`): the theme's tokens and the
+// primitives' component/KaTeX styles, without running either factory for them.
 (function () {
   var registry = new Map();
   var loaded = [];
@@ -21,49 +23,97 @@
     return id + '/' + (chunk || 'client.js');
   }
 
-  // The rolldown helpers the installed primitives package expects from its own
-  // runtime chunk (that chunk is not shipped in the package directory): the lazy
-  // CommonJS thunk `t`, `__exportAll` and `__toESM`. Faithful to the shipped
-  // React runtime chunk so the MarkdownText factory builds unchanged.
-  function lazyCommonJs(cb, mod) {
-    return function () {
-      mod = mod || cb((mod = {exports: {}}).exports, mod);
-      return mod.exports;
-    };
-  }
-  function exportAll(all, noSymbols) {
-    var target = {};
-    for (var name in all) Object.defineProperty(target, name, {get: all[name], enumerable: true});
-    if (!noSymbols) Object.defineProperty(target, Symbol.toStringTag, {value: 'Module'});
-    return target;
-  }
-  function toEsmCjs(mod, isNodeMode, target) {
-    target = mod != null ? Object.create(Object.getPrototypeOf(mod)) : {};
-    if (mod && (typeof mod === 'object' || typeof mod === 'function')) {
-      Object.getOwnPropertyNames(mod).forEach(function (name) {
-        if (name === '__esModule' || name in target) return;
-        Object.defineProperty(target, name,
-            {get: function () { return mod[name]; }, enumerable: true});
-      });
+  // Packages whose registration carries document styles. Their factories stay
+  // unexecuted for this purpose; the primitives factory still runs later via
+  // `__materializeFixtureModules` when the page asks for MarkdownText.
+  var STYLE_MODULES = [
+    '@deepseek-ai/dsh-client-ui-primitives',
+    '@deepseek-ai/dsh-client-ui-theme'
+  ];
+  var THEME_ID = '@deepseek-ai/dsh-client-ui-theme';
+  // Where each package's `plugins/<pkg>/assets/...` reference is served. The
+  // fixture server routes exactly the files these bundles name, so a reference
+  // outside these packages throws instead of resolving to a path it would 404.
+  var ASSET_PREFIX = {
+    '@deepseek-ai/dsh-client-ui-primitives': '/official/pkg/primitives/',
+    '@deepseek-ai/dsh-client-ui-theme': '/official/pkg/theme/'
+  };
+  var stylesByModule = {};
+  var styleFailures = [];
+  var reportedFailures = 0;
+
+  function assetUrl(reference) {
+    var parts = String(reference).split('/');
+    var owner = parts[0] === 'plugins' ? parts[1] + '/' + parts[2] : '';
+    if (!ASSET_PREFIX[owner] || parts.length < 5 || parts[3] !== 'assets')
+      throw new Error('fixture: asset outside the served whitelist: ' + reference);
+    for (var index = 0; index < parts.length; index += 1) {
+      if (parts[index] === '' || parts[index] === '.' || parts[index] === '..')
+        throw new Error('fixture: malformed asset reference: ' + reference);
     }
-    if (!isNodeMode && !(mod && mod.__esModule))
-      Object.defineProperty(target, 'default', {value: mod, enumerable: true});
-    return target;
+    return ASSET_PREFIX[owner] + parts.slice(3).join('/');
   }
 
-  function registerStub(id, chunk, exportsOf) {
-    registry.set(key(id, chunk), {
-      id: id, chunk: chunk, deps: [], factory: function () { return exportsOf(); }
+  function publishStyleEvidence(plugin) {
+    window.__fixtureStyles = {
+      installed: stylesByModule,
+      failed: styleFailures.slice()
+    };
+    if (plugin === THEME_ID) {
+      window.__fixtureTheme = {
+        plugin: plugin,
+        installed: stylesByModule[plugin].slice(),
+        failed: styleFailures.filter(function (failure) {
+          return failure.indexOf(plugin + ' ') === 0;
+        })
+      };
+    }
+    var evidence = window.__fixtureEvidence;
+    if (evidence && Array.isArray(evidence.errors)) {
+      while (reportedFailures < styleFailures.length)
+        evidence.errors.push(styleFailures[reportedFailures++]);
+    }
+  }
+
+  // Mirrors the renderer's DocumentStyles: one `data-plugin`/`data-path` style
+  // element per registered stylesheet, appended to <head> in registration
+  // order. `text` receives the module system's asset context; the fixture's
+  // resolver is the served-asset whitelist above rather than a path join. A
+  // stylesheet whose producer throws loses only itself.
+  function installModuleStyles(spec) {
+    var stylesheets = {};
+    var installed = [];
+    stylesByModule[spec.id] = installed;
+    try {
+      stylesheets = spec.meta().stylesheets || {};
+    } catch (error) {
+      styleFailures.push(spec.id + ' meta: ' + String(error));
+      if (window.console && window.console.error) window.console.error(error);
+    }
+    Object.keys(stylesheets).forEach(function (path) {
+      try {
+        var element = document.createElement('style');
+        element.setAttribute('data-plugin', spec.id);
+        element.setAttribute('data-path', path);
+        element.textContent = stylesheets[path].text({asset: assetUrl});
+        document.head.appendChild(element);
+        installed.push(path);
+      } catch (error) {
+        styleFailures.push(spec.id + ' ' + path + ': ' + String(error));
+        if (window.console && window.console.error) window.console.error(error);
+      }
     });
+    publishStyleEvidence(spec.id);
   }
-
-  var RUNTIME_EXPORTS = {n: exportAll, r: toEsmCjs, t: lazyCommonJs};
 
   window.__fixtureEvidence = window.fixtureEvidence || {};
   window.__ModuleLoader__ = {
     load: function (spec) {
       registry.set(key(spec.id, spec.chunk), spec);
       loaded.push(spec.id + ':' + (spec.chunk || 'client.js'));
+      // Whitelist: only the packages above supply document styles, and only
+      // from their registration — no factory runs to produce them.
+      if (!spec.chunk && STYLE_MODULES.indexOf(spec.id) >= 0) installModuleStyles(spec);
       window.__fixturePluginLoad = spec;
       return undefined;
     },
@@ -107,16 +157,6 @@
     });
     return record.exports;
   }
-
-  // Chunks the installed package does not ship. Registered before any consumer
-  // materializes: the runtime with the real helper semantics, the three
-  // grammars with the lazy-thunk shape their `LANGS` array expects.
-  registerStub(PRIMITIVES_ID, 'client.rolldown-runtime.js', function () {
-    return {n: RUNTIME_EXPORTS.n, r: RUNTIME_EXPORTS.r, t: RUNTIME_EXPORTS.t};
-  });
-  ['client.typescript.js', 'client.shellscript.js', 'client.json.js'].forEach(function (chunk) {
-    registerStub(PRIMITIVES_ID, chunk, function () { return {t: lazyCommonJs}; });
-  });
 
   // This script runs *before* the bundles register themselves, so the table is
   // built by the page once every bundle script has executed. Idempotent.

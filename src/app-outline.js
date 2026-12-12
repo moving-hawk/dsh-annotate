@@ -944,15 +944,24 @@ function createOutlineRail(host, lifetime, store, actions) {
   }
 
   function currentRoot() {
+    // The host adapter selects the main occurrence and returns null while no
+    // main transcript is mounted; a page-level query here would adopt an
+    // embedded occurrence (child side chat, review) as the outline's subject.
     try {
-      if (host && typeof host.currentSessionRoot === 'function') {
-        var found = host.currentSessionRoot();
-        if (found) return found;
-      }
+      if (host && typeof host.currentSessionRoot === 'function')
+        return host.currentSessionRoot() || null;
     } catch (_) {
     }
-    if (document && typeof document.querySelector === 'function')
-      return document.querySelector('[data-conversation-session]');
+    if (document && typeof document.querySelectorAll === 'function') {
+      var roots = document.querySelectorAll('[data-conversation-session]');
+      var legacy = null;
+      for (var i = 0; i < roots.length; i++) {
+        var variant = roots[i].getAttribute('data-conversation-variant');
+        if (variant === 'main') return roots[i];
+        if (variant === null && !legacy) legacy = roots[i];
+      }
+      return legacy;
+    }
     return null;
   }
 
@@ -1032,6 +1041,10 @@ function createOutlineRail(host, lifetime, store, actions) {
 
   function officialRailTarget() {
     var root = currentRoot();
+    // No main transcript is mounted (global panel, embedded-only): the plugin
+    // owns nothing to hide, and a page-level scan would find an embedded
+    // occurrence's rail and paint that occurrence's UI.
+    if (!root) return null;
     var found = findOfficialTurnRail(root);
     if (found) return found;
     // The rail normally sits inside the session root; try the scrollport next
@@ -1041,7 +1054,15 @@ function createOutlineRail(host, lifetime, store, actions) {
       found = findOfficialTurnRail(scroller);
       if (found) return found;
     }
-    return findOfficialTurnRail(document);
+    found = findOfficialTurnRail(document);
+    return found && !ownedByEmbedded(found) ? found : null;
+  }
+
+  // An element rendered inside an embedded occurrence (right-sidebar subagent
+  // chat, side chat, review) belongs to another Session's transcript.
+  function ownedByEmbedded(element) {
+    var holder = element && element.closest ? element.closest('[data-conversation-session]') : null;
+    return !!holder && holder.getAttribute('data-conversation-variant') === 'embedded';
   }
 
   function applyOfficialHide() {

@@ -1744,6 +1744,451 @@ test('annotation host turnOutline and loadThrough degrade safely', async () => {
   assert.equal(missingArray.turnOutline(), null, 'a non-array wire value is not a ladder');
 });
 
+// ---------------------------- conversation root selection ----------------------------
+function conversationRoot(document, sessionId, variant) {
+  const root = document.createElement('div');
+  root.setAttribute('data-conversation-content', '');
+  root.setAttribute('data-conversation-session', sessionId);
+  if (variant !== undefined) root.setAttribute('data-conversation-variant', variant);
+  return root;
+}
+
+function appendScroller(document, parent) {
+  const scroller = document.createElement('div');
+  scroller.setAttribute('data-conversation-scroll', '');
+  (parent || document.body).appendChild(scroller);
+  return scroller;
+}
+
+function appendAssistantRow(document, parent, turn) {
+  const row = document.createElement('div');
+  row.setAttribute('data-chat-flow-kind', 'assistant');
+  row.setAttribute('data-chat-turn', String(turn));
+  row.setAttribute('data-chat-node-key', `row-${turn}`);
+  parent.appendChild(row);
+  return row;
+}
+
+// `ctx.uiSession.adapter.current` is the main-view Session binding: its `key`
+// is the same Session id the mounted transcript root carries.
+function mainViewCtx(key, listeners = new Set()) {
+  return {
+    listeners,
+    get(name) {
+      if (name !== 'uiSession') return undefined;
+      return {
+        adapter: {
+          current: {
+            getSnapshot: () => ({key}),
+            subscribe(listener) {
+              listeners.add(listener);
+              return () => { listeners.delete(listener); };
+            }
+          }
+        }
+      };
+    }
+  };
+}
+
+test('annotation host binds the main conversation occurrence, never an embedded child chat', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const embedded = conversationRoot(env.document, 'child', 'embedded');
+  env.document.body.appendChild(embedded);
+  const main = conversationRoot(env.document, 'main', 'main');
+  env.document.body.appendChild(main);
+  const host = api.createAnnotationHost({}, {sessionId: 'main'}, api.createLifetime());
+  assert.equal(host.currentSessionRoot(), main,
+      'an embedded occurrence earlier in document order never owns the plugin');
+  assert.equal(host.currentSessionId(), 'main');
+  assert.equal(host.currentSessionId(),
+      host.currentSessionRoot().getAttribute('data-conversation-session'),
+      'the root and the bound id come from the same element');
+});
+
+test('annotation host keeps pre-variant shells and refuses to adopt an embedded-only transcript', () => {
+  const legacyEnv = makeEnv();
+  const legacyApi = loadHostApi(legacyEnv);
+  const legacyRoot = conversationRoot(legacyEnv.document, 'legacy');
+  legacyEnv.document.body.appendChild(legacyRoot);
+  const legacyHost = legacyApi.createAnnotationHost({}, {sessionId: 'legacy'},
+      legacyApi.createLifetime());
+  assert.equal(legacyHost.currentSessionRoot(), legacyRoot, 'shells without the variant attribute stay eligible');
+  assert.equal(legacyHost.currentSessionId(), 'legacy');
+
+  const embeddedEnv = makeEnv();
+  const embeddedApi = loadHostApi(embeddedEnv);
+  embeddedEnv.document.body.appendChild(conversationRoot(embeddedEnv.document, 'child', 'embedded'));
+  const ctx = mainViewCtx('main');
+  const host = embeddedApi.createAnnotationHost(ctx, {sessionId: 'main'},
+      embeddedApi.createLifetime());
+  assert.equal(host.currentSessionRoot(), null, 'an embedded occurrence is not the plugin transcript');
+  assert.equal(host.currentSessionId(), 'main',
+      'the main-view Session key replaces the embedded child id');
+  assert.equal(ctx.listeners.size, 0, 'reading the key never retains a subscription');
+});
+
+test('annotation host resolves the Session id from the main view, then only legacy shells fall back', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const fromMainView = api.createAnnotationHost(mainViewCtx('main-1'), {sessionId: ''},
+      api.createLifetime());
+  assert.equal(fromMainView.currentSessionId(), 'main-1');
+
+  // An existing public source with no key means "no main Session": the older
+  // persisted selection must not be consulted.
+  env.localStorage.setItem('dsh.sessions.current', JSON.stringify({sessionId: 'persisted'}));
+  const emptied = api.createAnnotationHost(mainViewCtx(undefined), {sessionId: ''},
+      api.createLifetime());
+  assert.equal(emptied.currentSessionId(), '', 'a keyless main binding never reads the legacy hint');
+  const blank = api.createAnnotationHost(mainViewCtx(''), {sessionId: ''},
+      api.createLifetime());
+  assert.equal(blank.currentSessionId(), '', 'an empty main binding never reads the legacy hint');
+  const unreadable = api.createAnnotationHost({get() {
+    return {adapter: {current: {getSnapshot() { throw new Error('torn read'); }}}};
+  }}, {sessionId: ''}, api.createLifetime());
+  assert.equal(unreadable.currentSessionId(), '',
+      'a source that exists but cannot be read is still authoritative');
+
+  // Shells older than the uiSession adapter: the navigator's persisted
+  // selection remains the last-resort hint.
+  const legacyShell = api.createAnnotationHost({}, {sessionId: ''}, api.createLifetime());
+  assert.equal(legacyShell.currentSessionId(), 'persisted', 'no adapter at all falls back');
+  const throwing = api.createAnnotationHost({
+    get() { throw new Error('uiSession is not active'); }
+  }, {sessionId: ''}, api.createLifetime());
+  assert.equal(throwing.currentSessionId(), 'persisted', 'an unreachable service is no adapter');
+
+  const corruptEnv = makeEnv({'dsh.sessions.current': '{not json'});
+  const corruptApi = loadHostApi(corruptEnv);
+  const corrupt = corruptApi.createAnnotationHost({}, {sessionId: ''},
+      corruptApi.createLifetime());
+  assert.equal(corrupt.currentSessionId(), '', 'corrupt legacy state stays unbound');
+});
+
+test('annotation host reads pending submission echoes from the Session face', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const lifetime = api.createLifetime();
+  const echoing = api.createAnnotationHost({sessions: {binding(id) {
+    assert.equal(id, 's1');
+    return {session: {getSnapshot() {
+      return {pendingSubmissions: [{text: '!2-1! “引用”'}, {}, {text: ''}, {text: 'second'}]};
+    }}};
+  }}}, {sessionId: 's1'}, lifetime);
+  assert.deepEqual(echoing.pendingSubmissionTexts(), ['!2-1! “引用”', 'second']);
+
+  const throwing = api.createAnnotationHost({sessions: {binding() {
+    return {session: {getSnapshot() { throw new Error('read failed'); }}};
+  }}}, {sessionId: 's1'}, lifetime);
+  assert.deepEqual(throwing.pendingSubmissionTexts(), [],
+      'a throwing face is unreadable, not an empty draft');
+});
+
+test('annotation host transcript queries and scrollport never cross into an embedded occurrence', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const embedded = conversationRoot(env.document, 'child', 'embedded');
+  env.document.body.appendChild(embedded);
+  const childScroller = appendScroller(env.document, embedded);
+  appendAssistantRow(env.document, childScroller, 9);
+
+  const main = conversationRoot(env.document, 'main', 'main');
+  env.document.body.appendChild(main);
+  const mainScroller = appendScroller(env.document, main);
+  const mainRow = appendAssistantRow(env.document, mainScroller, 2);
+  const host = api.createAnnotationHost({}, {sessionId: 'main'}, api.createLifetime());
+  assert.equal(host.scrollContainer(), mainScroller);
+  assert.deepEqual(host.assistantRows(), [mainRow]);
+  assert.equal(host.lastTurn(), 2, 'an embedded turn number is not this transcript\'s');
+
+  // The main occurrence is mounted without a scrollport of its own: the
+  // embedded scrollport stays off limits and the page-level fallback must not
+  // reach it either.
+  main.removeChild(mainScroller);
+  assert.equal(host.scrollContainer(), null);
+
+  // A pre-variant layout keeps the scrollport above the Session root.
+  const ancestorEnv = makeEnv();
+  const ancestorApi = loadHostApi(ancestorEnv);
+  const ancestorScroller = appendScroller(ancestorEnv.document);
+  ancestorScroller.appendChild(conversationRoot(ancestorEnv.document, 'nested'));
+  const ancestorHost = ancestorApi.createAnnotationHost({}, {sessionId: 'nested'},
+      ancestorApi.createLifetime());
+  assert.equal(ancestorHost.scrollContainer(), ancestorScroller);
+
+  // A page-level scrollport with no owning Session root is still this
+  // transcript's in shells that render it outside the root.
+  const pageEnv = makeEnv();
+  const pageApi = loadHostApi(pageEnv);
+  const pageScroller = appendScroller(pageEnv.document);
+  pageEnv.document.body.appendChild(conversationRoot(pageEnv.document, 'page'));
+  const pageHost = pageApi.createAnnotationHost({}, {sessionId: 'page'},
+      pageApi.createLifetime());
+  assert.equal(pageHost.scrollContainer(), pageScroller);
+});
+
+test('annotation host never returns the scrollport of a root that advertises another Session', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  // React has committed the next root, but the plugin is still bound to A.
+  const next = conversationRoot(env.document, 'session-b', 'main');
+  env.document.body.appendChild(next);
+  const nextScroller = appendScroller(env.document, next);
+  const host = api.createAnnotationHost({}, {sessionId: 'session-a'}, api.createLifetime());
+  assert.equal(host.scrollContainer(), null,
+      'the page-level fallback must not adopt another Session\'s scrollport');
+  next.setAttribute('data-conversation-session', 'session-a');
+  assert.equal(host.scrollContainer(), nextScroller,
+      'once the root advertises the bound Session the scoped path resumes');
+
+  // A scrollport with no owning root stays the legacy page-level fallback.
+  const legacyEnv = makeEnv();
+  const legacyApi = loadHostApi(legacyEnv);
+  const pageScroller = appendScroller(legacyEnv.document);
+  const legacyHost = legacyApi.createAnnotationHost({}, {sessionId: 'session-a'},
+      legacyApi.createLifetime());
+  assert.equal(legacyHost.scrollContainer(), pageScroller);
+});
+
+test('annotation host composer seat ignores embedded seats and keeps the beside-transcript path', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  env.document.body.appendChild(conversationRoot(env.document, 'child', 'embedded'));
+  env.document.body.appendChild(conversationRoot(env.document, 'main', 'main'));
+  const seat = env.document.createElement('div');
+  seat.setAttribute('data-composer-seat', '');
+  env.document.body.appendChild(seat);
+  const host = api.createAnnotationHost({}, {sessionId: 'main'}, api.createLifetime());
+  assert.equal(host.composerSeat(), seat,
+      'an embedded occurrence does not make the beside-transcript seat ambiguous');
+
+  const ownEnv = makeEnv();
+  const ownApi = loadHostApi(ownEnv);
+  const ownEmbedded = conversationRoot(ownEnv.document, 'child', 'embedded');
+  ownEnv.document.body.appendChild(ownEmbedded);
+  ownEnv.document.body.appendChild(conversationRoot(ownEnv.document, 'main', 'main'));
+  const childSeat = ownEnv.document.createElement('div');
+  childSeat.setAttribute('data-composer-seat', '');
+  ownEmbedded.appendChild(childSeat);
+  const ownHost = ownApi.createAnnotationHost({}, {sessionId: 'main'}, ownApi.createLifetime());
+  assert.equal(ownHost.composerSeat(), null, 'the embedded composer is never adopted');
+});
+
+test('annotation host isolates rows by root identity, not by Session id', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const main = conversationRoot(env.document, 'shared', 'main');
+  env.document.body.appendChild(main);
+  const mainScroller = appendScroller(env.document, main);
+  const mainRow = appendAssistantRow(env.document, mainScroller, 1);
+  const mainText = new FakeText('主线正文');
+  mainRow.appendChild(mainText);
+  // The review page can render the Session that is also open in the main
+  // column, so an embedded occurrence can carry the same id.
+  const embedded = conversationRoot(env.document, 'shared', 'embedded');
+  env.document.body.appendChild(embedded);
+  const childScroller = appendScroller(env.document, embedded);
+  const childRow = appendAssistantRow(env.document, childScroller, 1);
+  const childText = new FakeText('对照正文');
+  childRow.appendChild(childText);
+  const host = api.createAnnotationHost({}, {sessionId: 'shared'}, api.createLifetime());
+  assert.equal(host.currentSessionId(), 'shared');
+  assert.equal(host.inSession(mainRow), true);
+  assert.equal(host.inSession(childRow), false,
+      'the same id inside an embedded root is a different transcript');
+  assert.deepEqual(host.queryAll('[data-chat-flow-kind="assistant"]'), [mainRow]);
+  assert.deepEqual(host.assistantRows(), [mainRow]);
+  assert.equal(host.rowOfNode(mainText), mainRow);
+  assert.equal(host.rowOfNode(childText), null);
+  assert.equal(host.lastTurn(), 1, 'the embedded turn is not counted twice');
+  assert.equal(host.scrollContainer(), mainScroller);
+  assert.equal(host.query('[data-conversation-session]'), main);
+});
+
+test('annotation host keeps an embedded-only transcript out of every row query', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const embedded = conversationRoot(env.document, 'only', 'embedded');
+  env.document.body.appendChild(embedded);
+  const scroller = appendScroller(env.document, embedded);
+  const row = appendAssistantRow(env.document, scroller, 3);
+  const text = new FakeText('子会话正文');
+  row.appendChild(text);
+  // The main-view adapter still names the same Session: only the mounted root
+  // may decide whether a row belongs to the plugin.
+  const ctx = mainViewCtx('only');
+  const host = api.createAnnotationHost(ctx, {sessionId: 'only'}, api.createLifetime());
+  assert.equal(host.currentSessionRoot(), null);
+  assert.equal(host.currentSessionId(), 'only');
+  assert.equal(host.inSession(row), false);
+  assert.deepEqual(host.queryAll('[data-chat-flow-kind="assistant"]'), []);
+  assert.deepEqual(host.assistantRows(), []);
+  assert.equal(host.rowOfNode(text), null);
+  assert.equal(host.lastTurn(), 0);
+  assert.equal(host.scrollContainer(), null);
+  assert.equal(host.composerSeat(), null);
+});
+
+test('annotation host never cross-reads rows between the root switch and the rebind', () => {
+  const env = makeEnv();
+  const api = loadHostApi(env);
+  const main = conversationRoot(env.document, 'session-a', 'main');
+  env.document.body.appendChild(main);
+  const scroller = appendScroller(env.document, main);
+  const row = appendAssistantRow(env.document, scroller, 1);
+  const text = new FakeText('A 轮正文');
+  row.appendChild(text);
+  // Bound to A while the root still advertises A.
+  const host = api.createAnnotationHost({}, {sessionId: 'session-a'}, api.createLifetime());
+  assert.equal(host.inSession(row), true);
+  assert.deepEqual(host.assistantRows(), [row]);
+  // React commits the new id before the mutation callback rebinds: the same
+  // root now advertises B while the store/state still belong to A.
+  main.setAttribute('data-conversation-session', 'session-b');
+  assert.equal(host.inSession(row), false,
+      'a root advertising another Session is not A\'s transcript any more');
+  assert.deepEqual(host.queryAll('[data-chat-flow-kind="assistant"]'), []);
+  assert.deepEqual(host.assistantRows(), []);
+  assert.equal(host.rowOfNode(text), null);
+  assert.equal(host.lastTurn(), 0);
+});
+
+function appendUserRow(document, parent, nodeKey) {
+  const row = document.createElement('div');
+  row.setAttribute('data-chat-flow-kind', 'user');
+  row.setAttribute('data-chat-node-key', nodeKey);
+  const bubble = document.createElement('div');
+  bubble.setAttribute('data-message-bubble', '');
+  row.appendChild(bubble);
+  parent.appendChild(row);
+  return row;
+}
+
+test('user rich rows are scoped to the main conversation root', () => {
+  const env = makeEnv();
+  const body = [
+    '"use strict";',
+    coreSource,
+    source('rich'),
+    source('userrich'),
+    'return {syncUserRichRows, userRichStates};'
+  ].join('\n');
+  const api = new Function('window', 'document', 'localStorage', body)(
+      env.window, env.document, env.localStorage);
+  const main = conversationRoot(env.document, 'shared', 'main');
+  env.document.body.appendChild(main);
+  appendUserRow(env.document, main, 'u-main');
+  const embedded = conversationRoot(env.document, 'shared', 'embedded');
+  env.document.body.appendChild(embedded);
+  appendUserRow(env.document, embedded, 'u-embedded');
+
+  const asked = [];
+  const textForRow = key => { asked.push(key); return '正文 ' + key; };
+  api.syncUserRichRows(textForRow, 'shared', () => null, main);
+  assert.deepEqual(asked, ['u-main'], 'a same-id embedded row is never consulted');
+  assert.equal(api.userRichStates.size, 0, 'nothing was mounted for the fake DOM bubbles');
+
+  // The diagnostic whole-document sweep keeps its contract for the exposed API.
+  asked.length = 0;
+  api.syncUserRichRows(textForRow, 'shared', () => null);
+  assert.deepEqual(asked, ['u-main', 'u-embedded']);
+
+  // Without a main root the scoped pass must render nothing at all.
+  asked.length = 0;
+  api.syncUserRichRows(textForRow, 'shared', () => null, null);
+  assert.deepEqual(asked, []);
+});
+
+test('user rich rows never read the next Session across the rebind gap', () => {
+  const env = makeEnv();
+  const body = [
+    '"use strict";',
+    coreSource,
+    source('rich'),
+    source('userrich'),
+    'return {syncUserRichRows, userRichStates};'
+  ].join('\n');
+  const api = new Function('window', 'document', 'localStorage', body)(
+      env.window, env.document, env.localStorage);
+  // React already committed the next Session's root while the plugin still
+  // holds the previous Session's chat snapshot.
+  const next = conversationRoot(env.document, 'session-b', 'main');
+  env.document.body.appendChild(next);
+  appendUserRow(env.document, next, 'u-b');
+  const asked = [];
+  const rendered = api.syncUserRichRows(key => {
+    asked.push(key);
+    return 'B 的正文';
+  }, 'session-a', () => null, next);
+  assert.deepEqual(asked, [], 'a root advertising another Session is never read');
+  assert.equal(rendered, 0);
+  assert.equal(api.userRichStates.size, 0);
+  assert.equal(next.getAttribute('data-dsh-anno-rich-row'), null,
+      'no container is attached to the next Session\'s row');
+});
+
+test('outline never adopts an embedded occurrence when no main transcript root is mounted', () => {
+  const env = makeEnv();
+  const api = loadApi(env);
+  const embedded = conversationRoot(env.document, 'child', 'embedded');
+  const scroller = appendScroller(env.document, embedded);
+  env.document.body.appendChild(embedded);
+  appendAssistantRow(env.document, scroller, 1);
+  const host = {
+    currentSessionRoot: () => null,
+    sessionId: () => 'main',
+    scrollContainer: () => null,
+    composerSeat: () => null,
+    query: () => null,
+    queryAll: () => [],
+    inSession: () => false
+  };
+  const store = api.createStore();
+  store.load('main');
+  const rail = api.createOutlineRail(host, api.createLifetime(), store, {});
+  rail.start();
+  const railEl = env.document.body.querySelector('[data-dsh-anno-outline]');
+  assert.ok(railEl);
+  assert.equal(railEl.style.display, 'none', 'the rail stays hidden without a main transcript');
+  assert.equal(env.document.querySelectorAll('[data-dsh-anno-outline-tick]').length, 0,
+      'an embedded turn never becomes a rail tick');
+  rail.dispose();
+});
+
+test('official TurnNavigator hiding never reaches an embedded occurrence', () => {
+  const env = makeEnv();
+  const api = loadApi(env);
+  const embedded = conversationRoot(env.document, 'child', 'embedded');
+  const scroller = appendScroller(env.document, embedded);
+  env.document.body.appendChild(embedded);
+  const nav = env.document.createElement('nav');
+  scroller.appendChild(nav);
+  nav.appendChild((() => {
+    const mark = env.document.createElement('button');
+    mark.setAttribute('data-index', '0');
+    return mark;
+  })());
+  // The host reports no main transcript, so the plugin owns no official rail.
+  const host = {
+    currentSessionRoot: () => null,
+    sessionId: () => '',
+    scrollContainer: () => null,
+    composerSeat: () => null,
+    query: () => null,
+    queryAll: () => [],
+    inSession: () => false
+  };
+  const store = api.createStore();
+  store.load('main');
+  const rail = api.createOutlineRail(host, api.createLifetime(), store, {});
+  rail.start();
+  assert.equal(nav.hasAttribute('data-dsh-anno-hidden-rail'), false,
+      'an embedded occurrence keeps its own navigator');
+  rail.dispose();
+});
+
 test('a second unloaded jump supersedes the first pending load', async () => {
   const first = deferred();
   const second = deferred();
