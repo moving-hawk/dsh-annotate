@@ -131,7 +131,7 @@ var I18N_DICTS = {
     'editor.cancel': '取消',
     'editor.save': '保存',
     'editor.saveFailed': '保存失败：本地存储写入被拒绝，内容仍保留在编辑框',
-    'draft.detachFirst': '草稿里还引用着这一轮的批注：先在草稿中删掉相关编号，再删除批注',
+    'draft.detachFirst': '草稿仍引用这条批注，或当前无法自动改号：先在草稿中删掉相关编号，再删除批注',
     'draft.unreadable': '读不到当前草稿，暂不能删除会改号的批注，请稍后重试',
 
     // ---- hover tip and cluster chooser ----
@@ -311,7 +311,7 @@ var I18N_DICTS = {
     'editor.cancel': 'Cancel',
     'editor.save': 'Save',
     'editor.saveFailed': 'Save failed: local storage refused the write; your text is kept',
-    'draft.detachFirst': 'The draft still references this turn: remove those IDs from the draft, then delete the annotation',
+    'draft.detachFirst': 'The draft still references this annotation, or cannot be renumbered right now: remove those IDs from the draft, then delete',
     'draft.unreadable': 'The current draft cannot be read, so a renumbering delete is refused for now; try again shortly',
 
     // ---- hover tip and cluster chooser ----

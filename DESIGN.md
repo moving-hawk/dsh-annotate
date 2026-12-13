@@ -76,8 +76,8 @@
 - 每次 load 或持久化变更都递增 `rev`；装饰器用它区分「真实变更」与自己的重绘。
 - **写入成功才发布**：`persist()` 返回布尔，所有变更（`add`/`updateNote`/`remove`/`renumberTurn`/`markSent`/`restoreData`）都经 `commit()` 执行——先留内存快照，写入失败（配额耗尽、隐私模式、抛错的存储桩）时回滚内存、不递增 `rev`、不通知订阅者，并向调用方返回 `false`。`add` 失败返回 `false`（不再返回记录），调用方必须据此判定「已保存」：笔记编辑器与侧栏内联编辑保留输入与打开状态并提示 `editor.saveFailed`，发送 codec 不再序列化没有记录可支撑的编号，fork 继承在被拒写时不写 `done` 以便下一轮重试。
 - **读不到草稿时拒绝任何记录删除**：`shellOf`/`readSnapshot` 在宿主重绑或读取异常时可返回 `null`，那是「不可读」而不是「空草稿」；被释放的编号会立刻被 `nextTag` 交给新记录，所以此时**所有记录删除**都拒绝（`draft.unreadable`），不只改号的那些；解绑单个 token（chip `×`）不受影响。
-- **删除不做跨系统补偿**：只要删除会改号、且草稿里确实引用了受影响的编号，`deleteAnno` 直接拒绝并提示 `draft.detachFirst`（先在草稿里删掉相关编号，再删除批注）。宿主没有「保证成功」的语义化草稿回滚，也没有跨改号稳定的引用身份，任何「先改草稿再删记录（或反之）+ 失败回滚」的组合都可能把 token 留在一条它并不描述的记录上。用户先移除引用后，删除退化为**单次 store 写入**：内存与磁盘要么一起改变，要么都不变。
-- **同一会话的草稿可能跨切换存活**：`composer.reset()` 覆盖切会话与同 id 重绑，所以插件不在内存里保留「有歧义的编号」这类跨切换防错状态；它靠「绝不改写草稿来配合删除」从根上避免产生歧义。
+- **删除时先重排草稿，再删记录**：删除会改号、且草稿里确实引用了受影响编号时，`deleteAnno` 先按 `predictedRenumberChanges` 的映射经 `rewriteDraftTags` 把草稿中受影响的 `!oldId!` 改写为新编号，**改写成功后**才执行 `store.remove`，随即同步调用一次 `scanChips()` 把刚写回的纯文本升回原生 chip。两条失败路径都保持两侧一致：`rewriteDraftTags` 返回 `false`（投影中途丢失、`insertText` 被拒，多条改写则由 `editDraft` 自行还原已写入片段）时不动 store 并提示 `draft.detachFirst`；`store.remove` 返回 `false`（写盘被拒，内存与磁盘均未变）时用交换键值的反向映射再做一次 `rewriteDraftTags` 尽力把草稿恢复成删除前的编号。草稿直接引用了被删项本身、草稿处于冻结阶段或 `draftProjection()` 不可用时仍 fail-closed 拒绝（`draft.detachFirst`），由用户先在草稿里删掉相关编号。
+- **同一会话的草稿可能跨切换存活**：`composer.reset()` 覆盖切会话与同 id 重绑，所以插件不在内存里保留「有歧义的编号」这类跨切换防错状态；它靠「编号重排与记录删除要么同时完成、要么都不发生」从根上避免产生歧义。
 - **并发写入仍未解决**：`localStorage` 无事务，两个标签页各持一份内存快照时后写覆盖先写；本轮只让写入失败可见，跨标签页并发覆盖仍是已知缺口（需要 Web Locks 或 IndexedDB 事务）。
 - `sentTurn` 缺失代表「发送轮次未知」（旧记录，或只命中本地回显且 snapshot 未补齐）；`pending()` 与重排只依赖 `sentAt`，Fork 继承对缺失 `sentTurn` 的已发送追问使用父会话用户消息证据兜底。
 - 其他键：reader 窗口位置 `dsh-annotate/v2/reader-positions`，fork 切点 `dsh-annotate/v1/fork-cuts`（逐子会话 `{parentId, cutTurn, at, cutKnown?, done?, inherited?, sentCovered?, sentTurns?}`；`cutTurn` 为 `null` 表示宿主 `atSeq` 无法解析成轮次、由子会话已渲染行决定，`cutKnown` 标记显式记录的空转录切点，`sentTurns` 是 fork 时父会话用户消息给出的逐 id 最早发送轮次），官方轮次预览隐藏开关 `dsh-annotate/v1/hide-official-outline`，轮次收藏星标 `dsh-annotate/v1/starred-turns/<sessionId>`，统一插件设置 `dsh-annotate/v1/settings`（与兼容键 `dsh-annotate/v1/hover-context-limit` 双向同步）。
@@ -213,10 +213,11 @@
 - 追问创建、二次引用（`requoteToSourceTurn`）与笔记转追问（`noteCopyCandidate`）均统一分配至来源回复轮（优先 `anchor.sourceTurn`，依次回退原记录 `turn`、`host.lastTurn()` 与 `1`），不在新回复到达或会话绑定时跨轮改号。
 - 笔记索引 `!Nn-m!` 在输入框解析为对应来源回复轮的追问副本，原笔记内容自动作为 comment 填入。
 - 删除未发送追问时，同来源轮内未发送编号（起点在该轮已发送最大 `c` 之后）与草稿中的 token 同步重排。
-- **删除的草稿原子保护**（`src/app-composer.js`）：`deleteAnno` 先用 `predictedRenumberChanges`（与 `core.js` `renumberGroup` 同口径）推算删除目标后会被重排的同轮编号映射，再通过 `draftRenumberAffected` 做前序校验——仅当草稿确实受影响时才要求 `draftWritable`（非冻结阶段且 `draftProjection()` 可用），否则**先不动 store**直接返回 `false`。
-  - **投影可用时**：受影响判断与 `rewriteDraftTags` 共用 `editableDraftTokens` 的扫描与原子跳过规则；落在 `quote`/命令/外源参考等非 `annotate` 原子单元内的 token 与已发送追问不算受影响；同轮存在 `c` 小于最大已发送 `c` 的未发送追问时，`renumberGroup` 会将其顺移至已发送之后，因此一并纳入受影响保护。
-  - **`draftProjection() === null` 时的 fail-closed 保护**：当草稿投影不可用且草稿非空（`draftHasContent`：`snapshot.draft` 非字符串、非空或 `occurrences` 非空）时，若 `draft` 非字符串、存在将改号的同轮兄弟记录，或 `rawDraftMentionsAffected` 在原始 `draft` / `annotate` `occurrences` 中检出受影响 ID，均 fail-closed 判定为受影响并由 `draftWritable` 在 `store.remove` 前阻断返回 `false`；空白草稿（`draft === ''` 且 `occurrences` 为空）仍允许直接删除。
-  - **执行期回滚**：确认受影响时用 `store.snapshotData()` 取快照，`store.remove` 之后若 `rewriteDraftTags` 因投影丢失或写入失败返回 `false`，立即经 `restoreUndo`（`store.restoreData(snapshot)`）回滚，不留「store 已重排、草稿仍旧编号」的半成品状态；`rewriteDraftTags` 在「没有需要改写的 token」时按成功返回（仅 chip 解绑这类必须真正摘除 token 的路径要求确有编辑），空回写按成功处理，不会触发已完成的删除回滚。`editDraft` 多条改名中途失败时，按左→右顺序把已写入的片段还原回原文本（逐条校验当前位置仍等于本趟写入内容、阶段可写且投影可用，不匹配即停止以免误伤并发编辑），不残留指向已回滚旧编号的死 token。
+- **删除时的草稿同步重排**（`src/app-composer.js`）：`deleteAnno` 先用 `predictedRenumberChanges`（与 `core.js` `renumberGroup` 同口径）推算删除后的 `{oldId: newId}` 映射，再按「草稿是否引用了被删项本身」与「草稿是否引用了会改号的后续编号」两条线索分流。
+  - **直接引用被删项 → 拒绝**：`draftSelfReference` 命中（投影可用时查 `editableDraftTokens`；投影不可用时查原始 `draft` 与该 `annotate` `occurrences`）即提示 `draft.detachFirst` 并返回 `false`，改号无法让该 token 继续有意义，用户先在草稿里删掉它再删除记录。
+  - **后续引用可预测 → 先改草稿再删记录**：`draftRenumberAffected` 与 `rewriteDraftTags` 共用 `editableDraftTokens` 的扫描与原子跳过规则，落在 `quote`/命令/外源参考等非 `annotate` 原子单元内的 token 与已发送追问不算受影响；同轮存在 `c` 小于最大已发送 `c` 的未发送追问时，`renumberGroup` 会将其顺移至已发送之后，因此一并纳入保护。命中后先调用 `rewriteDraftTags(changes, null, false)` 改写草稿，成功后才 `store.remove(id)`，随后立即同步调用一次 `scanChips()`，把写回的 `!newId!` 在同一事件栈内升回原生 chip（避免 16ms 定时器窗口内的发送 serialize 出旧文本）。
+  - **fail-closed 拒绝**：草稿处于冻结阶段、`draftProjection() === null` 且草稿非空（`draftHasContent`：`snapshot.draft` 非字符串、非空或 `occurrences` 非空）、映射不可预测（`predictedRenumberChanges` 返回 `null`），或 `rewriteDraftTags` 返回 `false`（投影中途丢失、`insertText` 拒绝）时，不动 store、提示 `draft.detachFirst` 并返回 `false`；空白草稿（`draft === ''` 且 `occurrences` 为空）仍允许直接删除。
+  - **双向回滚**：`editDraft` 多条改名中途失败时按左→右顺序把已写入片段还原回原文本（逐条校验当前位置仍等于本趟写入内容、阶段可写且投影可用，不匹配即停止以免误伤并发编辑）；`store.remove(id)` 返回 `false`（写盘被拒，内存与磁盘均未变）时，用交换键值的 `invertChanges` 映射再调用一次 `rewriteDraftTags` 尽力把草稿恢复成删除前的编号。`rewriteDraftTags` 在「没有需要改写的 token」时按成功返回（仅 chip 解绑这类必须真正摘除 token 的路径要求确有编辑）。
 - **侧栏易用性契约**（`src/app-history.js`）：
   - **分组与跨轮排序**：「全部追问历史」（`questions`）与「全部笔记」（`notes`）均按来源回复轮升序分组，标题统一为 `第 N 轮回复`；「待发送」（`current`）Tab 展示跨多正文轮次的全部待发送追问（按 `historyPendingOrder`：`turn` 升序 → `c` 升序 → `createdAt` 升序，非法字段归零防 `NaN` 排列）及当前回复笔记（空态提示为「还没有待发送追问或当前回复笔记。选中正文即可添加。」）。
   - **一键复制编号**（`[data-dsh-anno-copy-tag]`）：经 `writeClipboardText(text, onDone)` 写入剪贴板——异步 Clipboard API 缺失或被拒绝时先降级 `fallbackClipboardText`（隐藏 `textarea` + `execCommand('copy')`），再按**真实复制结果**回调弹出成功（笔记复制提示「已复制 `!Nn-m!`，粘贴到输入框将转为待发送追问」）或「复制失败，请手动复制」toast；`fallbackClipboardText` 复制完把焦点还给复制前的 `document.activeElement`（`focus({preventScroll: true})`），**绝不修改输入框草稿，也不把光标挤出输入栏**。
@@ -388,7 +389,7 @@
 - **渲染器依赖宿主环境**：公式（KaTeX）与代码块高亮（Shiki）依赖宿主 `@deepseek-ai/dsh-client-ui-primitives` 模块。在缺少该模块的环境中，插件自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
 - **自愈延迟**：宿主完全重渲染或重挂 bubble 后的自愈依赖 900ms 的周期 `tick`，最长自愈延迟在 ≤1 个 tick 周期内。
 - **comment 只能在发送后回填**：宿主没有发送前拦截/提交钩子。pending 不显示 comment（侧栏只列编号与原文，hover 显示「待发送」），发送前写的文字不会进入记录；回填依赖用户消息节点进入 snapshot。
-- **草稿改写只用于解绑与显式展开**：`rewriteDraftTags`/`unlinkOccurrence` 只服务于「仅解绑一个 token」与 `!all!` 一类由用户显式触发的批量展开；记录删除/改号**不再改写草稿**，而是要求用户先移除引用（见 §3）。原因：宿主可能把引用节点降级为纯文本，且 `setDraft` 会把光标带到末尾、丢失自定义格式。
+- **草稿改写限于 token 级编辑**：`rewriteDraftTags`/`unlinkOccurrence` 只服务于「仅解绑一个 token」、「`!all!` 一类显式触发的批量展开」与「删除记录时同步重排后续引用编号」；三者都经 `host.insertText` 按精确 `{start, end, draftRev}` 逐条替换，不使用 `setDraft`（后者会把光标带到末尾并丢失自定义格式）。草稿直接引用被删项、冻结阶段或 `draftProjection()` 不可用时仍拒绝删除并要求用户先移除引用（见 §2、§8）。
 - **编号格式边界**：仅识别 canonical 编号（`N?\d+-\d+`），非 canonical 记录（如 `tNcM` 或纯数字编号）在 `load` 时被过滤且不提供自动迁移。
 - **已发送追问无删除/编辑**：侧栏没有入口，双击下划线也不删除（只提示）；重新引用只能手打旧编号，在原来源回复轮下生成新序号记录并链接 `previousTags`，旧记录与其编号保持不变。
 - **笔记复制是快照**：手打 `!Nn-m!` 时按当时的 anchor 与正文创建独立 question 副本；之后编辑原笔记不会更新已复制的追问，反之亦然。

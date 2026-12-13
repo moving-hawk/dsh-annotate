@@ -206,18 +206,39 @@ function createComposer(host, lifetime, store, actions) {
     });
   }
 
+  // A draft token that names `item` itself cannot be repaired by a renumber:
+  // after the delete it would point at no record at all, while the freed id can
+  // already be handed to a different record. Only an exact token hit counts,
+  // with the same scan and atomic skip rules as `rewriteDraftTags`; without a
+  // projection the raw text and the `annotate` occurrences are the only
+  // evidence available, and both are treated as a hit.
+  function draftSelfReference(snapshot, units, item) {
+    if (!snapshot || !item) return false;
+    if (units) return editableDraftTokens(snapshot, units).some(function(token) {
+      return token.id === item.id;
+    });
+    var draft = String(snapshot.draft || '');
+    var re = /!(F\d+-\d+|N?\d+-\d+)!/g, match;
+    while ((match = re.exec(draft)) !== null) {
+      if (match[1] === item.id) return true;
+    }
+    var occurrences = Array.isArray(snapshot.occurrences) ? snapshot.occurrences : [];
+    return occurrences.some(function(occurrence) {
+      return occurrence && occurrence.source === 'annotate' && occurrence.ref === item.id;
+    });
+  }
+
   // A renumber only rewrites draft tags that name a record which actually
-  // moves. `!id!` tags are the only draft state at risk, so guard the store
-  // mutation when one of them is present and would change. When the draft is
-  // non-empty and its projection is unavailable (`units === null`), fail closed
-  // whenever removing `item` would renumber sibling records or the raw draft
-  // mentions an affected id, so deleteAnno never mutates the store past an
-  // unwritable draft.
-  function draftRenumberAffected(shell, snapshot, item) {
+  // moves, so the references to *later* siblings are the whole draft state at
+  // risk. With a usable projection only an editable token naming a moving
+  // record counts; when the draft is non-empty and its projection is
+  // unavailable (`units === null`), every delete predicted to renumber a
+  // sibling (or whose raw draft names an affected id) is affected, so deleteAnno
+  // never rewrites or mutates the store past an opaque draft.
+  function draftRenumberAffected(snapshot, units, item) {
     if (!snapshot || !item) return false;
     var note = isNote(item);
     var changes = predictedRenumberChanges(item);
-    var units = projection(shell, snapshot);
     if (!units) {
       if (!draftHasContent(snapshot)) return false;
       if (typeof snapshot.draft !== 'string') return true;
@@ -225,7 +246,7 @@ function createComposer(host, lifetime, store, actions) {
       return rawDraftMentionsAffected(snapshot, item, changes);
     }
     return editableDraftTokens(snapshot, units).some(function(token) {
-      if (token.id === item.id) return true;
+      if (token.id === item.id) return false;
       if (changes) return !!changes[token.id];
       var position = tagPosition(token.id);
       if (!position || position.note !== note || position.turn !== item.turn ||
@@ -233,6 +254,16 @@ function createComposer(host, lifetime, store, actions) {
       var target = typeof store.get === 'function' ? store.get(token.id) : null;
       return !!target && isNote(target) === note && (note || !target.sentAt);
     });
+  }
+
+  // The same map with keys and values swapped: applied to a draft that already
+  // carries the post-delete ids, it restores the pre-delete ones.
+  function invertChanges(changes) {
+    var inverse = /** @type {Record<string, string>} */ (Object.create(null));
+    if (changes) {
+      Object.keys(changes).forEach(function(id) { inverse[changes[id]] = id; });
+    }
+    return inverse;
   }
 
   function findOccurrence(snapshot, id, wanted) {
@@ -297,25 +328,57 @@ function createComposer(host, lifetime, store, actions) {
       actions.toast(t('draft.unreadable'));
       return false;
     }
-    var affected = draftRenumberAffected(shell, snapshot, item);
-    if (affected) {
-      // Deleting would renumber this turn while the draft still names an
-      // affected id. The host offers no guaranteed semantic draft rollback, so
-      // compensating a half-applied rewrite across the two systems can strand a
-      // token on a record it does not describe. Refuse instead of risking a
-      // wrong citation: the user removes the references first, then deletes.
+    var units = projection(shell, snapshot);
+    if (draftSelfReference(snapshot, units, item)) {
+      // The draft names the record being removed: no renumber keeps that token
+      // meaningful, and the host offers no guaranteed semantic draft rollback,
+      // so compensating a half-applied rewrite could strand it on a record it
+      // does not describe. The user detaches it first, then deletes.
       actions.toast(t('draft.detachFirst'));
       return false;
     }
+    var changes = predictedRenumberChanges(item);
+    if (draftRenumberAffected(snapshot, units, item)) {
+      // Later references do have a deterministic new id, so the draft is
+      // rewritten first and the store is only mutated once that write landed.
+      // A frozen phase, an unavailable projection, or an unpredictable renumber
+      // map leaves no guaranteed rollback: fail closed before either side
+      // changes.
+      if (!changes || !units || isFrozenPhase(snapshot.phase) ||
+          !rewriteDraftTags(changes, null, false)) {
+        actions.toast(t('draft.detachFirst'));
+        return false;
+      }
+      // The draft now names exactly the post-delete ids, so the store write must
+      // land on those ids. A refused write (quota, privacy mode, throwing stub)
+      // leaves memory and disk untouched; the draft is put back through the
+      // inverse map as a best effort.
+      var removed;
+      try {
+        removed = store.remove(item.id);
+      } catch (_) {
+        removed = false;
+      }
+      if (removed === false || removed == null) {
+        rewriteDraftTags(invertChanges(changes), null, false);
+        return false;
+      }
+      // The rewritten tags are plain text until a scan promotes them back to
+      // native chips; do it now so a send inside the 16ms timer window cannot
+      // serialize the stale `!id!` text.
+      scanChips();
+      actions.onDeleted();
+      return true;
+    }
     // No draft token is affected, so the delete is a single store write: either
     // the record disappears from memory and disk together, or nothing changes.
-    var changes;
+    var written;
     try {
-      changes = store.remove(item.id);
+      written = store.remove(item.id);
     } catch (_) {
-      changes = false;
+      written = false;
     }
-    if (changes === false || changes == null) return false;
+    if (written === false || written == null) return false;
     actions.onDeleted();
     return true;
   }

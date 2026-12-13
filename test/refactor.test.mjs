@@ -391,24 +391,23 @@ test('composer: an always-rejecting shell is retried at most CHIP_RETRIES times'
   assert.equal(h.snapshot().draft, '!2-1!');
 });
 
-test('composer: a delete that would renumber a draft reference is refused', () => {
-  // The host offers no guaranteed semantic draft rollback, so the plugin never
-  // rewrites the draft for a record deletion: it asks for the reference to be
-  // removed first, which keeps memory, disk and draft in one consistent state.
+test('composer: a delete that renumbers a later draft reference rewrites it first', () => {
+  // A later reference has a deterministic new id, so the draft is rewritten
+  // before the store mutation and the rewritten tag is promoted to a native
+  // chip in the same tick (no 16ms window with a plain `!id!` token).
   const h = composerHarness({
-    draft: '看 !N1-2!',
-    items: [
-      {id: 'N1-1', turn: 1, c: 1, type: 'note', createdAt: 1, updatedAt: 1, sentAt: null,
-        note: 'a', anchor: {quote: 'qa'}},
-      {id: 'N1-2', turn: 1, c: 2, type: 'note', createdAt: 2, updatedAt: 2, sentAt: null,
-        note: 'b', anchor: {quote: 'qb'}}
-    ]
+    draft: '看 !1-2!',
+    items: [pendingQuestion('1-1', 1, 1, 10), pendingQuestion('1-2', 1, 2, 20)]
   });
-  assert.equal(h.composer.deleteAnno('N1-1'), false);
-  assert.equal(h.snapshot().draft, '看 !N1-2!', 'the draft is untouched');
-  assert.equal(h.store.get('N1-1').note, 'a');
-  assert.equal(h.store.get('N1-2').note, 'b');
-  assert.equal(h.actions.toasts.length, 1, 'the refusal explains itself');
+  assert.equal(h.composer.deleteAnno('1-1'), true);
+  assert.equal(h.store.get('1-2'), null);
+  assert.equal(h.store.get('1-1').createdAt, 20, 'the later question takes the freed id');
+  assert.deepEqual(h.calls.insertText.map(call => call.text), ['!1-1!']);
+  assert.equal(h.snapshot().draft, '看 !1-1!');
+  assert.equal(h.calls.insertReference.length, 1, 'the rewritten tag is promoted to a chip');
+  assert.equal(h.calls.insertReference[0].reference.ref, '1-1');
+  assert.equal(h.snapshot().occurrences.length, 1);
+  assert.deepEqual(h.actions.toasts, []);
   // Without a reference in the draft the same delete is a single store write.
   const clean = composerHarness({
     draft: '没有引用',
@@ -417,6 +416,7 @@ test('composer: a delete that would renumber a draft reference is refused', () =
   assert.equal(clean.composer.deleteAnno('N1-1'), true);
   assert.equal(clean.store.get('N1-2'), null);
   assert.equal(clean.store.get('N1-1').note, 'b');
+  assert.deepEqual(clean.calls.insertText, [], 'an unaffected draft is never rewritten');
   assert.deepEqual(clean.actions.toasts, []);
 });
 
@@ -428,6 +428,8 @@ function noteRecord(id, c, createdAt, note) {
 }
 
 test('composer: a delete mentioning the record itself in the draft is refused too', () => {
+  // No renumber can keep a token on its own record meaningful, so the draft is
+  // not rewritten at all: the user detaches it, then deletes.
   let deleted = 0;
   const h = composerHarness({
     draft: '看 !N1-1!',
@@ -437,13 +439,23 @@ test('composer: a delete mentioning the record itself in the draft is refused to
   h.actions.onDeleted = () => { deleted += 1; };
   assert.equal(h.composer.deleteAnno('N1-1'), false);
   assert.equal(deleted, 0, 'a refused delete must not report onDeleted');
+  assert.deepEqual(h.calls.insertText, [], 'the self-reference is refused before any rewrite');
   assert.equal(h.store.get('N1-1').note, 'a');
   assert.equal(h.store.get('N1-2').note, 'b');
   assert.equal(h.snapshot().draft, '看 !N1-1!');
   assert.equal(h.actions.toasts.length, 1);
+  // The refusal also holds when the delete renumbers nothing: the self-reference
+  // check runs before the renumber map.
+  const solo = composerHarness({draft: '看 !1-1!', items: [pendingQuestion('1-1', 1, 1, 10)]});
+  assert.equal(solo.composer.deleteAnno('1-1'), false);
+  assert.ok(solo.store.get('1-1'));
+  assert.equal(solo.snapshot().draft, '看 !1-1!');
+  assert.deepEqual(solo.calls.insertText, []);
+  assert.equal(solo.actions.toasts.length, 1);
 });
 
 test('composer: a frozen draft blocks a renumbering delete before the store changes', () => {
+  // A frozen phase accepts no draft write, so neither side may change.
   const h = composerHarness({
     draft: '看 !N1-2!',
     items: [noteRecord('N1-1', 1, 1, 'a'), noteRecord('N1-2', 2, 2, 'b')]
@@ -455,6 +467,8 @@ test('composer: a frozen draft blocks a renumbering delete before the store chan
   assert.equal(h.store.get('N1-1').note, 'a');
   assert.equal(h.store.get('N1-2').note, 'b');
   assert.equal(h.snapshot().draft, '看 !N1-2!');
+  assert.deepEqual(h.calls.insertText, [], 'a frozen draft is never rewritten');
+  assert.equal(h.actions.toasts.length, 1);
 });
 
 test('composer: an unaffected draft still deletes normally in a frozen phase', () => {
@@ -507,7 +521,7 @@ test('composer: a sent question reference in the same turn never blocks deleting
 test('composer: deleting a later pending question guards an earlier unsent question shifted past a sent one', () => {
   // 1-1 (pending), 1-2 (sent), 1-3 (pending): removing 1-3 causes renumberGroup
   // to move 1-1 -> 1-3 (after max sent c = 2). A draft citing !1-1! must block
-  // while frozen and roll back if the rewrite fails.
+  // while frozen, and a rejected rewrite must leave the store untouched.
   const frozen = composerHarness({
     draft: '看 !1-1!',
     items: [
@@ -522,6 +536,7 @@ test('composer: deleting a later pending question guards an earlier unsent quest
   assert.equal(frozen.store.version(), version);
   assert.ok(frozen.store.get('1-1'));
   assert.ok(frozen.store.get('1-3'));
+  assert.deepEqual(frozen.calls.insertText, []);
 
   const rejected = composerHarness({
     draft: '看 !1-1!',
@@ -536,6 +551,8 @@ test('composer: deleting a later pending question guards an earlier unsent quest
   assert.ok(rejected.store.get('1-1'));
   assert.ok(rejected.store.get('1-3'));
   assert.equal(rejected.snapshot().draft, '看 !1-1!');
+  assert.equal(rejected.calls.insertText.length, 1, 'the rejected rewrite is never retried');
+  assert.equal(rejected.actions.toasts.length, 1);
 });
 
 test('composer: unavailable draftProjection fails closed on deleteAnno and rolls back on mid-flight loss', () => {
@@ -589,14 +606,14 @@ test('composer: unavailable draftProjection fails closed on deleteAnno and rolls
   assert.equal(emptyDraft.store.get('1-2'), null);
   assert.equal(emptyDraft.store.get('1-1').createdAt, 20);
 
-  // 5) Projection succeeds on pre-flight checks then turns null during rewriteDraftTags:
-  // store mutation rolls back cleanly.
+  // 5) Projection succeeds on the pre-flight check then turns null inside
+  // rewriteDraftTags: the delete fails closed before the store changes.
   let projectionCalls = 0;
   let raceDeleted = 0;
   const race = composerHarness({
     draft: '看 !1-2!',
     items: [pendingQuestion('1-1', 1, 1, 10), pendingQuestion('1-2', 1, 2, 20)],
-    draftProjection: () => (++projectionCalls <= 2 ? [] : null)
+    draftProjection: () => (++projectionCalls <= 1 ? [] : null)
   });
   race.actions.onDeleted = () => { raceDeleted += 1; };
   assert.equal(race.composer.deleteAnno('1-1'), false);
@@ -606,21 +623,26 @@ test('composer: unavailable draftProjection fails closed on deleteAnno and rolls
   assert.equal(race.snapshot().draft, '看 !1-2!');
 });
 
-test('composer: a three-record turn never lets a draft token outlive its record', () => {
-  // A/B/C in one turn: deleting A without touching the draft would move B and C
-  // onto the ids the draft still names, so the delete is refused up front and
-  // the user is asked to remove the references first.
+test('composer: a three-record turn renumbers every draft index before deleting', () => {
+  // A/B/C in one turn: deleting A moves B and C onto the freed indices, so every
+  // draft index is rewritten first and the delete only lands once that write
+  // succeeded. No token outlives the record it described.
   const notes = [1, 2, 3].map(c => noteRecord('N1-' + c, c, c * 10, String.fromCharCode(96 + c)));
   const h = composerHarness({draft: '看 !N1-2! 与 !N1-3!', items: notes});
-  assert.equal(h.composer.deleteAnno('N1-1'), false);
-  assert.deepEqual(h.store.list().map(entry => entry.id), ['N1-1', 'N1-2', 'N1-3']);
-  assert.equal(h.snapshot().draft, '看 !N1-2! 与 !N1-3!');
-  assert.equal(h.actions.toasts.length, 1);
-  // With both references removed from the draft the delete proceeds.
+  assert.equal(h.composer.deleteAnno('N1-1'), true);
+  const noteIds = list => list.filter(entry => entry.type === 'note').map(entry => entry.id);
+  assert.deepEqual(noteIds(h.store.list()), ['N1-1', 'N1-2']);
+  assert.equal(h.store.get('N1-1').note, 'b', 'B keeps its own content under the freed index');
+  assert.equal(h.store.get('N1-2').note, 'c');
+  assert.deepEqual(h.calls.insertText.slice(0, 2).map(call => call.text), ['!N1-2!', '!N1-1!'],
+      'both tags are rewritten, applied right-to-left');
+  assert.equal(h.snapshot().draft.includes('!N1-3!'), false, 'no stale index survives the delete');
+  assert.deepEqual(h.actions.toasts, []);
+  // With no reference in the draft the next delete is a single store write.
   h.snapshot().draft = '看 其它内容';
   assert.equal(h.composer.deleteAnno('N1-1'), true);
-  assert.deepEqual(h.store.list().map(entry => entry.id), ['N1-1', 'N1-2']);
-  assert.equal(h.store.get('N1-1').note, 'b', 'B keeps its own content under the freed id');
+  assert.deepEqual(noteIds(h.store.list()), ['N1-1']);
+  assert.equal(h.store.get('N1-1').note, 'c', 'C keeps its own content under the freed index');
   assert.equal(h.snapshot().draft, '看 其它内容', 'a draft without affected references is untouched');
 });
 
@@ -802,7 +824,8 @@ test('composer: a draft token inside a quote atom is not a renumber target', () 
 test('composer: a mid-way draft rename failure restores already-rewritten tags', () => {
   // Edits are applied right-to-left: the first insert succeeds (`!2-3!` -> `!2-2!`),
   // the second (`!2-2!` -> `!2-1!`) is rejected. The successful rename must be
-  // undone before the store rollback, otherwise the draft keeps stale ids.
+  // undone before the refusal, otherwise the draft keeps stale ids; the store is
+  // never touched because the rewrite never reported success.
   const h = composerHarness({
     draft: '引用 !2-2! 与 !2-3! 的答复',
     items: [
@@ -812,12 +835,43 @@ test('composer: a mid-way draft rename failure restores already-rewritten tags',
     ],
     rejectInsertAt: 2
   });
+  const version = h.store.version();
   assert.equal(h.composer.deleteAnno('2-1'), false);
+  assert.equal(h.store.version(), version);
   assert.equal(h.snapshot().draft, '引用 !2-2! 与 !2-3! 的答复');
   assert.equal(h.snapshot().draft.includes('!2-1!'), false);
   assert.ok(h.store.get('2-1'));
   assert.ok(h.store.get('2-2'));
   assert.ok(h.store.get('2-3'));
+  assert.equal(h.actions.toasts.length, 1);
+});
+
+test('composer: a refused store write restores the rewritten draft ids', () => {
+  // The draft is rewritten before the record is removed, so a refused write
+  // (quota, privacy mode, a throwing stub) must put the old ids back through
+  // the inverse map. Memory and disk keep every record; the draft ends where it
+  // started.
+  let deleted = 0;
+  const h = composerHarness({
+    draft: '看 !1-2! 与 !1-3!',
+    items: [
+      pendingQuestion('1-1', 1, 1, 10),
+      pendingQuestion('1-2', 1, 2, 20),
+      pendingQuestion('1-3', 1, 3, 30)
+    ]
+  });
+  h.actions.onDeleted = () => { deleted += 1; };
+  h.store.remove = () => false;
+  assert.equal(h.composer.deleteAnno('1-1'), false);
+  assert.equal(deleted, 0, 'a refused delete must not report onDeleted');
+  assert.equal(h.snapshot().draft, '看 !1-2! 与 !1-3!', 'the draft is restored through the inverse map');
+  assert.equal(h.store.get('1-1').createdAt, 10);
+  assert.equal(h.store.get('1-2').createdAt, 20);
+  assert.equal(h.store.get('1-3').createdAt, 30);
+  assert.deepEqual(h.calls.insertText.map(call => call.text),
+      ['!1-2!', '!1-1!', '!1-3!', '!1-2!'],
+      'the forward rewrite is followed by the inverse rewrite');
+  assert.deepEqual(h.actions.toasts, []);
 });
 
 test('composer: deleting one chip occurrence keeps the record and the other occurrence', () => {
