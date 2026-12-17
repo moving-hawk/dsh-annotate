@@ -147,7 +147,7 @@ function harness({markdown, rendererAvailable = true} = {}) {
   const roots = [];
   const require = name => {
     renders.push(name);
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return rendererAvailable ? {MarkdownText} : {};
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return rendererAvailable ? {MarkdownText} : {};
     if (name !== 'react-dom/client') throw new Error('Unexpected module: ' + name);
     return {createRoot(body) {
       const root = {

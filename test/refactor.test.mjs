@@ -2277,7 +2277,7 @@ function readerHarness() {
   };
   const roots = [];
   const require = name => {
-    if (name === '@deepseek-ai/dsh-client-ui-primitives')
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client')
       return {MarkdownText: function MarkdownText() {}};
     if (name === 'react-dom/client') {
       return {

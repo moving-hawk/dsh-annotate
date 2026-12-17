@@ -536,7 +536,7 @@ function createAnnotationReader(options) {
     }
     try {
       var createRoot = options.require("react-dom/client").createRoot;
-      var MarkdownText = options.require("@deepseek-ai/dsh-client-ui-primitives").MarkdownText;
+      var MarkdownText = options.require("@deepseek-ai/dsh-client-ui-primitives/client").MarkdownText;
       if (!React || !createRoot || !MarkdownText) throw new Error("Missing official Markdown renderer");
       var labels = richLabels();
       function ReaderContent() {

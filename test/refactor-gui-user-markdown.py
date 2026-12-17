@@ -1132,7 +1132,7 @@ def run_degraded(driver, wait):
           js('return window.fixtureNoMarkdown===true') and
           js('return window.fixtureEvidence.noMarkdown===true') and
           not js('return !!window.fixtureModules'
-                 '["@deepseek-ai/dsh-client-ui-primitives"];'),
+                 '["@deepseek-ai/dsh-client-ui-primitives/client"];'),
           {'flag': js('return window.fixtureNoMarkdown;')})
     raw = ('降级 $E=mc^2$ 与 **粗体**\n'
            '第二行 soft line\n'

@@ -139,7 +139,7 @@ try{
  // reference above, so the rest of the page (assistant source, composer, ...)
  // still works. Task-3 uses this to prove the fallback path.
  const noMarkdown=new URL(location.href).searchParams.get('nomarkdown')==='1';window.fixtureNoMarkdown=noMarkdown;
- if(noMarkdown){delete window.fixtureModules['@deepseek-ai/dsh-client-ui-primitives'];record.noMarkdown=true;}
+ if(noMarkdown){delete window.fixtureModules['@deepseek-ai/dsh-client-ui-primitives'];delete window.fixtureModules['@deepseek-ai/dsh-client-ui-primitives/client'];record.noMarkdown=true;}
  window.fixturePlugin.apply(ctx);
  document.getElementById('status').textContent='READY v'+document.documentElement.dataset.dshAnnotateVersion+' / '+(nativeMode?'public registry + fake host':'fallback mouseup')+' / synthetic only';
 }catch(e){record.errors.push(String(e));document.getElementById('status').textContent='FAILED: '+e;}

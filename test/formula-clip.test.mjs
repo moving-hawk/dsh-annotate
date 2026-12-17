@@ -1661,7 +1661,7 @@ function readerHarness(chat) {
   }
   const roots = [];
   const require = name => {
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return {MarkdownText};
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return {MarkdownText};
     if (name === 'react-dom/client') {
       return {
         createRoot(body) {

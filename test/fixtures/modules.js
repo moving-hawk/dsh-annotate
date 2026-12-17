@@ -169,6 +169,7 @@
         'react-dom': materialize('react-dom'),
         'react-dom/client': materialize('react-dom/client'),
         [PRIMITIVES_ID]: materialize(key(PRIMITIVES_ID)),
+        [PRIMITIVES_ID + '/client']: materialize(key(PRIMITIVES_ID)),
         [STORE_ID]: storeStub
       };
       window.fixtureModuleRuntime = {

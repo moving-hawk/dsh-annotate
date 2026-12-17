@@ -44,7 +44,7 @@ A floating **Navigator** on the left of the transcript summarizes every turn on 
 ### Requirements
 
 - **Node.js** `>= 22`
-- **DeepSeek Harness** `>=0.2.0-0 <0.3.0`
+- **DeepSeek Harness** `>=0.3.0-0 <0.4.0`
 
 ### Install: official DSH CLI
 

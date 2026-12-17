@@ -386,7 +386,7 @@
 - **语言支持范围**：UI 仅提供 `zh` / `en` 两种语言；`locale/*.json` 只本地化插件列表中的 `meta.title` 与 `meta.description`，文档本身不参与运行时切换。宿主语言服务缺失时退化为 `<html lang>` 与 `navigator.languages` 检测，非中英文语言一律按英文渲染；既无 DOM 也无浏览器上下文的环境（如 Node 单测）保持中文，以免宿主机器语言改变既有文案断言。
 - **热切换可见范围**：插件自有的 Navigator、暂存条、补全浮层、侧栏、设置页与已打开的原文阅读器外壳在 `locale/change` 后立即重绘，且不重置阅读器位置与滚动条；已打开的笔记编辑器保留打开时的文案（避免切换语言打断输入），重新打开后随新语言渲染；阅读器内由宿主 `MarkdownText` 渲染的代码块「复制」等标签在挂载时取一次 `richLabels()`，因此在下次打开阅读器时随新语言生效；侧栏 Tab 标题与快捷键说明等由宿主渲染的文本在下一次宿主重渲染时更新，插件不强制宿主刷新。
 - **未识别编号呈现**：手打的未识别 token 或尚未从持久层读取完毕的编号，按字面纯文本呈现，不会生成引用块；待数据加载或更新触发签名变更后，通过自愈周期平滑升级为引用块。
-- **渲染器依赖宿主环境**：公式（KaTeX）与代码块高亮（Shiki）依赖宿主 `@deepseek-ai/dsh-client-ui-primitives` 模块。在缺少该模块的环境中，插件自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
+- **渲染器依赖宿主环境**：公式（KaTeX）与代码块高亮（Shiki）依赖宿主 `@deepseek-ai/dsh-client-ui-primitives/client` 子路径模块。在缺少该模块的环境中，插件自动降级为保留换行的纯文本容器（`.dshAnnoRichFallback`）。
 - **自愈延迟**：宿主完全重渲染或重挂 bubble 后的自愈依赖 900ms 的周期 `tick`，最长自愈延迟在 ≤1 个 tick 周期内。
 - **comment 只能在发送后回填**：宿主没有发送前拦截/提交钩子。pending 不显示 comment（侧栏只列编号与原文，hover 显示「待发送」），发送前写的文字不会进入记录；回填依赖用户消息节点进入 snapshot。
 - **草稿改写限于 token 级编辑**：`rewriteDraftTags`/`unlinkOccurrence` 只服务于「仅解绑一个 token」、「`!all!` 一类显式触发的批量展开」与「删除记录时同步重排后续引用编号」；三者都经 `host.insertText` 按精确 `{start, end, draftRev}` 逐条替换，不使用 `setDraft`（后者会把光标带到末尾并丢失自定义格式）。草稿直接引用被删项、冻结阶段或 `draftProjection()` 不可用时仍拒绝删除并要求用户先移除引用（见 §2、§8）。

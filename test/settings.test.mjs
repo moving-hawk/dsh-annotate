@@ -454,7 +454,7 @@ test('reader: readerMaxWidth and readerMaxHeightVh dynamically size the card', (
   };
   const {React} = createMiniReact();
   const fakeRequire = name => {
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') {
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') {
       return {MarkdownText: props => React.createElement('p', null, props.text)};
     }
     if (name === 'react-dom/client') {

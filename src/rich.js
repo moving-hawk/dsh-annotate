@@ -36,7 +36,7 @@ function markdownRenderer() {
     if (typeof React === 'undefined' || !React || !h) throw new Error('react unavailable');
     if (!hostRequire) throw new Error('module loader unavailable');
     var createRoot = hostRequire('react-dom/client').createRoot;
-    var primitives = hostRequire('@deepseek-ai/dsh-client-ui-primitives');
+    var primitives = hostRequire('@deepseek-ai/dsh-client-ui-primitives/client');
     var MarkdownText = primitives && primitives.MarkdownText;
     if (typeof createRoot !== 'function' || !MarkdownText)
       throw new Error('official Markdown renderer unavailable');
