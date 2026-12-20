@@ -4,7 +4,7 @@
 
 为 DeepSeek Harness（DSH）Web 提供划词追问、本地笔记、公式引用与对话 Navigator 的增强插件。
 
-当前版本：**v0.18.2**｜[架构与配置参考](<DESIGN.md>)｜[验证基线与审计摘要](<SUMMARY.md>)
+当前版本：**v0.18.3**｜[架构与配置参考](<DESIGN.md>)｜[验证基线与审计摘要](<SUMMARY.md>)
 
 ---
 
@@ -44,21 +44,23 @@
 ### 前置依赖
 
 - **Node.js** `>= 22`
-- **DeepSeek Harness** `>=0.3.0-0 <0.4.0`
+- **DeepSeek Harness** `>=0.3.0-0 <0.4.0`（当前适配验证基线：`0.3.0-rc.4`）
 
-### 安装：DSH 官方 CLI
+### 安装：DSH 官方 CLI（推荐）
 
 ```bash
-dsh plugin --profile YOUR_PROFILE add github:moving-hawk/dsh-annotate
+dsh plugin --profile YOUR_PROFILE add dsh-annotate
 ```
 
-- `YOUR_PROFILE` 为目标 profile 名（如 `web`）；也可传入完整地址 `https://github.com/moving-hawk/dsh-annotate`。
-- 安装完成后重启（或等待 HMR 重组）即可生效。
+- `YOUR_PROFILE` 为目标 profile 名（如 `web`）。
+- 备用：从 GitHub 源码安装 `dsh plugin --profile YOUR_PROFILE add github:moving-hawk/dsh-annotate`（也可传入完整地址 `https://github.com/moving-hawk/dsh-annotate`）。
+- `npm run install:plugin -- --profile <name>` 仅适用于源码 checkout（`scripts/` 未打进 npm 包）。
+- 安装完成后重启 DSH 使其生效。
 
 ### 安装：DSH Web 插件管理页面
 
 1. 打开 DSH Web，进入「**侧栏 → 插件 → 已安装**」。
-2. 点击右上角 **添加插件**（Add plugin），粘贴 `https://github.com/moving-hawk/dsh-annotate` 并点击 **安装**。
+2. 点击右上角 **添加插件**（Add plugin），粘贴 `dsh-annotate`（或源码地址 `https://github.com/moving-hawk/dsh-annotate`）并点击 **安装**。
 3. 安装完成后点击 **立即启用**。
 
 ### 卸载

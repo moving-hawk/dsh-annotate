@@ -334,6 +334,37 @@ test("select-bundle --remove is idempotent and never rewrites the manifest", { s
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp")), []);
 });
 
+test("select-bundle rejects a non-array bundles field without overwriting it", { skip: SKIP_WIN }, () => {
+  const file = manifestPath("test");
+  const broken = JSON.stringify(
+      { name: "profile-test", dsh: { profile: { bundles: "dsh-annotate" } } }, null, 2) + "\n";
+  fs.writeFileSync(file, broken);
+  const ino = fs.statSync(file).ino;
+  assert.throws(
+      () => selectMod.selectBundle("test", { env: baseEnv() }),
+      /dsh\.profile\.bundles must be an array/);
+  assert.throws(
+      () => selectMod.selectBundle("test", { remove: true, env: baseEnv() }),
+      /dsh\.profile\.bundles must be an array/);
+  assert.equal(fs.readFileSync(file, "utf8"), broken);
+  assert.equal(fs.statSync(file).ino, ino);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp")), []);
+});
+
+test("select-bundle leaves the manifest untouched when the bundle is already selected", { skip: SKIP_WIN }, () => {
+  const file = manifestPath("test");
+  const formatted = JSON.stringify(
+      { name: "profile-test", dsh: { profile: { bundles: ["other-bundle", "dsh-annotate"] } } },
+      null, 4) + "\n";
+  fs.writeFileSync(file, formatted);
+  const ino = fs.statSync(file).ino;
+  assert.equal(selectMod.selectBundle("test", { env: baseEnv() }), file);
+  assert.equal(fs.readFileSync(file, "utf8"), formatted);
+  assert.equal(fs.statSync(file).ino, ino, "an already-selected bundle must keep the same file");
+  assert.deepEqual(readBundles("test"), ["other-bundle", "dsh-annotate"]);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp")), []);
+});
+
 test("select-bundle replaces the manifest atomically and keeps its mode", { skip: SKIP_WIN }, () => {
   writeManifest("test", []);
   const file = manifestPath("test");

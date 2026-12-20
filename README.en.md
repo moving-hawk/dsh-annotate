@@ -4,7 +4,7 @@
 
 A DeepSeek Harness (DSH) Web plugin for selection-based questions, local notes, formula references, and a conversation Navigator.
 
-Current version: **v0.18.2** | [Architecture and configuration](<DESIGN.md>) (Chinese) | [Verification baseline and audit summary](<SUMMARY.md>) (Chinese)
+Current version: **v0.18.3** | [Architecture and configuration](<DESIGN.md>) (Chinese) | [Verification baseline and audit summary](<SUMMARY.md>) (Chinese)
 
 ---
 
@@ -44,21 +44,23 @@ A floating **Navigator** on the left of the transcript summarizes every turn on 
 ### Requirements
 
 - **Node.js** `>= 22`
-- **DeepSeek Harness** `>=0.3.0-0 <0.4.0`
+- **DeepSeek Harness** `>=0.3.0-0 <0.4.0` (current compatibility verification baseline: `0.3.0-rc.4`)
 
-### Install: official DSH CLI
+### Install: official DSH CLI (recommended)
 
 ```bash
-dsh plugin --profile YOUR_PROFILE add github:moving-hawk/dsh-annotate
+dsh plugin --profile YOUR_PROFILE add dsh-annotate
 ```
 
-- `YOUR_PROFILE` is the target profile name (for example `web`); the full URL `https://github.com/moving-hawk/dsh-annotate` works too.
-- Restart DSH (or wait for the HMR recomposition) after installing.
+- `YOUR_PROFILE` is the target profile name (for example `web`).
+- Alternative: install from the GitHub source with `dsh plugin --profile YOUR_PROFILE add github:moving-hawk/dsh-annotate` (the full URL `https://github.com/moving-hawk/dsh-annotate` works too).
+- `npm run install:plugin -- --profile <name>` only applies to a source checkout (`scripts/` is not included in the npm package).
+- Restart DSH after installing.
 
 ### Install: DSH Web plugin manager
 
 1. Open DSH Web and go to "**Sidebar → Plugins → Installed**".
-2. Click **Add plugin** in the top-right corner, paste `https://github.com/moving-hawk/dsh-annotate`, and click **Install**.
+2. Click **Add plugin** in the top-right corner, paste `dsh-annotate` (or the source URL `https://github.com/moving-hawk/dsh-annotate`), and click **Install**.
 3. Click **Enable now** after the installation finishes.
 
 ### Uninstall

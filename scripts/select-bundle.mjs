@@ -33,7 +33,12 @@ export function selectBundle(profile = process.env.DSH_PROFILE || "web", options
   const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
   manifest.dsh = manifest.dsh || {};
   manifest.dsh.profile = manifest.dsh.profile || {};
-  const bundles = Array.isArray(manifest.dsh.profile.bundles) ? manifest.dsh.profile.bundles : [];
+  const existing = manifest.dsh.profile.bundles;
+  if (existing !== undefined && !Array.isArray(existing)) {
+    throw new Error(
+        `invalid profile manifest: dsh.profile.bundles must be an array (${file})`);
+  }
+  const bundles = existing || [];
   const index = bundles.indexOf(BUNDLE_NAME);
 
   if (remove) {
@@ -43,6 +48,10 @@ export function selectBundle(profile = process.env.DSH_PROFILE || "web", options
     bundles.splice(index, 1);
   } else if (index < 0) {
     bundles.push(BUNDLE_NAME);
+  } else {
+    // Idempotent selection: the bundle is already active, so leave the manifest
+    // bytes and inode untouched.
+    return file;
   }
 
   manifest.dsh.profile.bundles = bundles;

@@ -1,6 +1,14 @@
 # dsh-annotate 验证基线与验收摘要
 
-## DSH 0.3.0-rc.1 适配验证（当前）
+## 当前验证基线（插件 v0.18.3 / DSH 0.3.0-rc.4）
+
+- 日期：**2026-12-20**；版本：**0.18.3**；目标与验证 DSH：`0.3.0-rc.4`（`package.json` 的 `engines.dsh` 为 `>=0.3.0-0 <0.4.0`）。
+- 全量门禁：`npm run verify`（`build` → `typecheck` → `lint` → `check`）退出码 `0`；Node 合成单测 **452/452** 通过（10 个 `test/*.test.mjs` 文件，0 失败、0 跳过）；`git diff --check` 无输出。
+- 打包检查：`npm pack --dry-run` 的包内文件包含 `SUMMARY.md`、`DESIGN.md`、`README.md`、`README.en.md`、`index.mjs`、`lib/client.js`、`cordis.patch.yml`、`LICENSE` 与 `locale/*.json`，不包含 `scripts/`、`test/` 与 `.scratch/`；npm 安装命令为 `dsh plugin --profile <name> add dsh-annotate`。
+- 安装脚本加固：`scripts/select-bundle.mjs` 在 `dsh.profile.bundles` 存在但非数组时显式报错且不覆盖既有配置，目标 bundle 已处于期望状态时直接返回、不重写 profile manifest；对应回归用例由 `test/install.test.mjs` 覆盖。
+- 验证边界：上述 Node 单测运行于合成 DOM / 桩宿主环境；本轮未运行真实宿主（`:3080`）挂载检查或生产 E2E，不将合成单测结果表述为真实生产 E2E。
+
+## 历史归档：DSH 0.3.0-rc.1 适配验证（v0.18.2）
 
 - 2026-12-14，插件 v0.18.2，目标 DSH `bb6cdc3826`。`npm run verify` 通过，Node 单测 **450/450**，`git diff --check` 通过。主会话优先、同 ID 嵌入视图、重绑间隙、旧版无标记根、滚动容器、输入栏和 Navigator 隔离由合成 DOM 测试覆盖；删除未插入批注时草稿后续引用的同步重排（先改草稿再删记录、`store.remove` 被拒时按反向映射恢复、冻结阶段/投影不可用/`insertText` 被拒时 fail-closed）由 `test/refactor.test.mjs` 的合成 DOM 用例覆盖。合成性能基准可运行，但使用桩宿主，不衡量新增主根查询成本。
 - 隔离夹具从 `meta().stylesheets` 加载 51 份 primitives 组件样式和 12 份主题样式，按白名单提供 20 个 KaTeX 字体资源，不执行主题工厂；语言模块由 primitives 自行注册。Firefox 162 隔离验证：renderer 公式判定 **15/15**、流式渲染三个阶段通过，公式无重复显示；reader 和 app 仅验证初始页面加载。三页均加载 63 份样式，无脚本或字体错误。夹具不启动 DSH 应用，不等同于真实宿主 E2E。

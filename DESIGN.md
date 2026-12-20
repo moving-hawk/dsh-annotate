@@ -1,6 +1,6 @@
-# dsh-annotate 架构设计与交互契约（v0.18.2）
+# dsh-annotate 架构设计与交互契约（v0.18.3）
 
-本文档为 `dsh-annotate` 的权威架构设计、模块职责、交互契约、9 项用户设置参考、性能机制及已知边界；使用说明见 [README](<README.md>)，验证基线与历史审计归档见 [SUMMARY](<SUMMARY.md>)。
+本文档为 `dsh-annotate` 的权威架构设计、模块职责、交互契约、9 项用户设置参考、性能机制及已知边界；使用说明见 [README](<README.md>)，验证基线与历史审计归档见 [SUMMARY](<SUMMARY.md>)。当前目标与验证基线为 DSH `0.3.0-rc.4`，兼容范围由 `package.json` 的 `engines.dsh`（`>=0.3.0-0 <0.4.0`）声明。
 
 ## 1. 边界与模块
 
@@ -45,7 +45,7 @@
 - **可逆 `sessions.fork` hook 与继承**：`patchFork` 预先记录 `Object.getOwnPropertyDescriptor(service, 'fork')`，注销时置 `active = false`，且仅当 `service.fork === wrapper` 时恢复原描述符或删除自有属性，不破坏后续包装者。`fork(options)` 调用起点即同步捕获父会话的 `cut`、chat snapshot 与遗留发送证据（`onCreated` 执行时视图可能已切到子会话，捕获后不再读宿主）。`cut` 遵循宿主契约：传入 `options.atSeq`（inclusive event seq）时用 `snapshot.timeline.turns` 中 `turn.end.seq <= atSeq` 的最大轮次解析（timeline 不可用时退回节点 `anchorSeq`/`seq` 兜底）；`atSeq` 无法解析出轮次时记 `cutTurn: null`，交由子会话已渲染行决定；未传 `atSeq` 时取 `host.lastTurn()`。子会话绑定时 `inheritFork` 以 `cut` 为截断点：全部记录先按 `item.turn <= cut` 截断，笔记与未发送追问直接继承；已发送追问另需 `sentTurn <= cut`，排除「正文在第 `cut` 轮及以前、但在 `cut` 之后的用户提问里才发送」的记录（其 `sentAt` 非空，继承进子会话后无法删除）。截断点还会向下收敛：`domCut > 0` 且记录的 `cutTurn > domCut` 时取 `domCut`（`cutKnown` 显式空转录除外），防止过期记录或读不到的宿主字段造成超继承。缺失 `sentTurn` 的旧记录回退到 `patchFork` 捕获的逐 id 最早发送轮次（`sentTurns` / `sentCovered`），其引用行用与收据相同的 `receiptOffset` 定位，正文里裸 `!N-M!` 提及不算发送；证据覆盖父会话用户消息时，未出现在 `1..cut` 轮用户消息中的已发送追问同样不继承，证据缺失（snapshot 为空或未投影用户轮次）时保持旧的 `turn` 规则。全部继承经 `store.add` 重算 `counters`。
 - **`apply(ctx)` 启动异常回滚**：`src/client.js` 在 `apply(ctx)` 中捕获 `app.start()` 或 `ctx.effect` 注册异常，清空 `mounted` 并尽力执行 `app.dispose()` 后再抛出，避免半初始化泄漏。
 
-**安装/卸载工具**：`scripts/build.mjs` 只负责生成 bundle；安装与卸载由 `scripts/install.mjs` / `scripts/uninstall.mjs` 完成（纯 Node ≥22、零依赖，既可 `import` 也可直接运行 CLI）。`install.mjs` 解析 profile（`--profile <p>` / `--profile=<p>` / `DSH_PROFILE` / 默认 `web`），通过 `DSH_BIN` 或 PATH 定位 `dsh`（Windows 识别 `.exe/.cmd/.bat`），执行 `dsh plugin --profile <p> add link:<checkout>`，再调用 `selectBundle()` 把 `dsh-annotate` 写入 `<DSH_HOME>/profiles/<p>/package.json` 的 `dsh.profile.bundles`。`uninstall.mjs` 先取消 bundle（profile manifest 缺失时直接报错），再 best-effort 执行 `dsh plugin remove dsh-annotate`。`select-bundle.mjs` 导出 `profileManifestPath` / `selectBundle`，直接运行时保留 `node scripts/select-bundle.mjs <profile> [--remove]` CLI。`package.json` 暴露 `install:plugin` / `uninstall:plugin`。参数默认按数组传递；只有 Windows `.cmd/.bat` shim 经 cmd.exe，并对引号与 `%` 做显式校验，因此 Windows 不需要 Git Bash/WSL。
+**安装/卸载工具**：`scripts/build.mjs` 只负责生成 bundle；安装与卸载由 `scripts/install.mjs` / `scripts/uninstall.mjs` 完成（纯 Node ≥22、零依赖，既可 `import` 也可直接运行 CLI）。`install.mjs` 解析 profile（`--profile <p>` / `--profile=<p>` / `DSH_PROFILE` / 默认 `web`），通过 `DSH_BIN` 或 PATH 定位 `dsh`（Windows 识别 `.exe/.cmd/.bat`），执行 `dsh plugin --profile <p> add link:<checkout>`，再调用 `selectBundle()` 把 `dsh-annotate` 写入 `<DSH_HOME>/profiles/<p>/package.json` 的 `dsh.profile.bundles`。`uninstall.mjs` 先取消 bundle（profile manifest 缺失时直接报错），再 best-effort 执行 `dsh plugin remove dsh-annotate`。`select-bundle.mjs` 导出 `profileManifestPath` / `selectBundle`，直接运行时保留 `node scripts/select-bundle.mjs <profile> [--remove]` CLI；`dsh.profile.bundles` 存在但不是数组时直接报错而不覆盖既有配置，目标 bundle 已处于期望状态（已选中或无需移除）时直接返回、不重写 manifest。`package.json` 暴露 `install:plugin` / `uninstall:plugin`，它们仅适用于源码 checkout（`scripts/` 不在 npm 包内）；npm 安装入口为 `dsh plugin --profile <p> add dsh-annotate`。参数默认按数组传递；只有 Windows `.cmd/.bat` shim 经 cmd.exe，并对引号与 `%` 做显式校验，因此 Windows 不需要 Git Bash/WSL。
 
 ## 2. 记录、存储与兼容
 
