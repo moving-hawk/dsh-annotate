@@ -2,4 +2,4 @@
 # `id` is the loader row id; `name` is the package the Loader resolves.
 - insert:
     - id: dsh-annotate
-      name: dsh-annotate
+      name: "@moving-hawk/dsh-annotate"

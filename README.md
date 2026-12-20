@@ -49,10 +49,11 @@
 ### 安装：DSH 官方 CLI（推荐）
 
 ```bash
-dsh plugin --profile YOUR_PROFILE add dsh-annotate
+dsh plugin --profile YOUR_PROFILE add @moving-hawk/dsh-annotate
 ```
 
 - `YOUR_PROFILE` 为目标 profile 名（如 `web`）。
+- npm 包名为 `@moving-hawk/dsh-annotate`，GitHub 仓库名为 `moving-hawk/dsh-annotate`。
 - 备用：从 GitHub 源码安装 `dsh plugin --profile YOUR_PROFILE add github:moving-hawk/dsh-annotate`（也可传入完整地址 `https://github.com/moving-hawk/dsh-annotate`）。
 - `npm run install:plugin -- --profile <name>` 仅适用于源码 checkout（`scripts/` 未打进 npm 包）。
 - 安装完成后重启 DSH 使其生效。
@@ -60,13 +61,13 @@ dsh plugin --profile YOUR_PROFILE add dsh-annotate
 ### 安装：DSH Web 插件管理页面
 
 1. 打开 DSH Web，进入「**侧栏 → 插件 → 已安装**」。
-2. 点击右上角 **添加插件**（Add plugin），粘贴 `dsh-annotate`（或源码地址 `https://github.com/moving-hawk/dsh-annotate`）并点击 **安装**。
+2. 点击右上角 **添加插件**（Add plugin），粘贴 `@moving-hawk/dsh-annotate`（或源码地址 `https://github.com/moving-hawk/dsh-annotate`）并点击 **安装**。
 3. 安装完成后点击 **立即启用**。
 
 ### 卸载
 
 ```bash
-dsh plugin --profile YOUR_PROFILE remove dsh-annotate
+dsh plugin --profile YOUR_PROFILE remove @moving-hawk/dsh-annotate
 ```
 
 或在「侧栏 → 插件 → `dsh-annotate`」页面点击卸载。卸载不会清除浏览器 `localStorage` 中已保存的批注、笔记与偏好设置。

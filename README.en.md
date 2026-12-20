@@ -49,10 +49,11 @@ A floating **Navigator** on the left of the transcript summarizes every turn on 
 ### Install: official DSH CLI (recommended)
 
 ```bash
-dsh plugin --profile YOUR_PROFILE add dsh-annotate
+dsh plugin --profile YOUR_PROFILE add @moving-hawk/dsh-annotate
 ```
 
 - `YOUR_PROFILE` is the target profile name (for example `web`).
+- The npm package is `@moving-hawk/dsh-annotate`; the GitHub repository is `moving-hawk/dsh-annotate`.
 - Alternative: install from the GitHub source with `dsh plugin --profile YOUR_PROFILE add github:moving-hawk/dsh-annotate` (the full URL `https://github.com/moving-hawk/dsh-annotate` works too).
 - `npm run install:plugin -- --profile <name>` only applies to a source checkout (`scripts/` is not included in the npm package).
 - Restart DSH after installing.
@@ -60,13 +61,13 @@ dsh plugin --profile YOUR_PROFILE add dsh-annotate
 ### Install: DSH Web plugin manager
 
 1. Open DSH Web and go to "**Sidebar → Plugins → Installed**".
-2. Click **Add plugin** in the top-right corner, paste `dsh-annotate` (or the source URL `https://github.com/moving-hawk/dsh-annotate`), and click **Install**.
+2. Click **Add plugin** in the top-right corner, paste `@moving-hawk/dsh-annotate` (or the source URL `https://github.com/moving-hawk/dsh-annotate`), and click **Install**.
 3. Click **Enable now** after the installation finishes.
 
 ### Uninstall
 
 ```bash
-dsh plugin --profile YOUR_PROFILE remove dsh-annotate
+dsh plugin --profile YOUR_PROFILE remove @moving-hawk/dsh-annotate
 ```
 
 Alternatively click uninstall on the "Sidebar → Plugins → `dsh-annotate`" page. Uninstalling never clears the annotations, notes and preferences already stored in this browser's `localStorage`.

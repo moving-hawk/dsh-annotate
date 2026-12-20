@@ -26,7 +26,7 @@
 | [app-staging](<src/app-staging.js>) | 原生 `conversation.input.dock` 无外框透明胶囊条（`dsh-annotate.staging`，待发送蓝/已插入绿、单击插入、右键 Reader、`×` 删除） |
 | [app-picker](<src/app-picker.js>) | 输入框 `!` 触发式内联补全（行首或空白后触发、`detectBangTrigger` / `filterPickerCandidates`）、行内数学与公式横向滚动、IME 避让与 `sameTrigger && sameCandidates` 校验 |
 | [app-outline](<src/app-outline.js>) | 左侧悬浮 Navigator（`40px` 轨道锚定 `[data-conversation-content]` + `280px` 浮窗、轮次星标、未加载轮次加载跳转、`humanInputs` 穿插、内嵌回复、悬停预览、12 条折叠与官方 `TurnNavigator` 可逆隐藏） |
-| [app-settings](<src/app-settings.js>) | 原生插件设置页（挂载至 `plugins.bundle.config` slot `key: 'dsh-annotate'`，3 组共 9 项用户可调参数与一键恢复默认） |
+| [app-settings](<src/app-settings.js>) | 原生插件设置页（挂载至 `plugins.bundle.config` slot，`key` 为 bundle 包名 `'@moving-hawk/dsh-annotate'`，3 组共 9 项用户可调参数与一键恢复默认） |
 | [app](<src/app.js>) | 组合根，串联选择交互 surface、正文装饰/稳态 O(1) 守卫、共享折叠展开与 `jumpEpoch` 跳转、双击歧义判定与生命周期启停 |
 | [client](<src/client.js>) | loader 导出、`apply(ctx)` 挂载/异常回滚与 `dispose` 接线、`__internals` 暴露 |
 
@@ -45,7 +45,7 @@
 - **可逆 `sessions.fork` hook 与继承**：`patchFork` 预先记录 `Object.getOwnPropertyDescriptor(service, 'fork')`，注销时置 `active = false`，且仅当 `service.fork === wrapper` 时恢复原描述符或删除自有属性，不破坏后续包装者。`fork(options)` 调用起点即同步捕获父会话的 `cut`、chat snapshot 与遗留发送证据（`onCreated` 执行时视图可能已切到子会话，捕获后不再读宿主）。`cut` 遵循宿主契约：传入 `options.atSeq`（inclusive event seq）时用 `snapshot.timeline.turns` 中 `turn.end.seq <= atSeq` 的最大轮次解析（timeline 不可用时退回节点 `anchorSeq`/`seq` 兜底）；`atSeq` 无法解析出轮次时记 `cutTurn: null`，交由子会话已渲染行决定；未传 `atSeq` 时取 `host.lastTurn()`。子会话绑定时 `inheritFork` 以 `cut` 为截断点：全部记录先按 `item.turn <= cut` 截断，笔记与未发送追问直接继承；已发送追问另需 `sentTurn <= cut`，排除「正文在第 `cut` 轮及以前、但在 `cut` 之后的用户提问里才发送」的记录（其 `sentAt` 非空，继承进子会话后无法删除）。截断点还会向下收敛：`domCut > 0` 且记录的 `cutTurn > domCut` 时取 `domCut`（`cutKnown` 显式空转录除外），防止过期记录或读不到的宿主字段造成超继承。缺失 `sentTurn` 的旧记录回退到 `patchFork` 捕获的逐 id 最早发送轮次（`sentTurns` / `sentCovered`），其引用行用与收据相同的 `receiptOffset` 定位，正文里裸 `!N-M!` 提及不算发送；证据覆盖父会话用户消息时，未出现在 `1..cut` 轮用户消息中的已发送追问同样不继承，证据缺失（snapshot 为空或未投影用户轮次）时保持旧的 `turn` 规则。全部继承经 `store.add` 重算 `counters`。
 - **`apply(ctx)` 启动异常回滚**：`src/client.js` 在 `apply(ctx)` 中捕获 `app.start()` 或 `ctx.effect` 注册异常，清空 `mounted` 并尽力执行 `app.dispose()` 后再抛出，避免半初始化泄漏。
 
-**安装/卸载工具**：`scripts/build.mjs` 只负责生成 bundle；安装与卸载由 `scripts/install.mjs` / `scripts/uninstall.mjs` 完成（纯 Node ≥22、零依赖，既可 `import` 也可直接运行 CLI）。`install.mjs` 解析 profile（`--profile <p>` / `--profile=<p>` / `DSH_PROFILE` / 默认 `web`），通过 `DSH_BIN` 或 PATH 定位 `dsh`（Windows 识别 `.exe/.cmd/.bat`），执行 `dsh plugin --profile <p> add link:<checkout>`，再调用 `selectBundle()` 把 `dsh-annotate` 写入 `<DSH_HOME>/profiles/<p>/package.json` 的 `dsh.profile.bundles`。`uninstall.mjs` 先取消 bundle（profile manifest 缺失时直接报错），再 best-effort 执行 `dsh plugin remove dsh-annotate`。`select-bundle.mjs` 导出 `profileManifestPath` / `selectBundle`，直接运行时保留 `node scripts/select-bundle.mjs <profile> [--remove]` CLI；`dsh.profile.bundles` 存在但不是数组时直接报错而不覆盖既有配置，目标 bundle 已处于期望状态（已选中或无需移除）时直接返回、不重写 manifest。`package.json` 暴露 `install:plugin` / `uninstall:plugin`，它们仅适用于源码 checkout（`scripts/` 不在 npm 包内）；npm 安装入口为 `dsh plugin --profile <p> add dsh-annotate`。参数默认按数组传递；只有 Windows `.cmd/.bat` shim 经 cmd.exe，并对引号与 `%` 做显式校验，因此 Windows 不需要 Git Bash/WSL。
+**安装/卸载工具**：`scripts/build.mjs` 只负责生成 bundle（客户端模块 id `@moving-hawk/dsh-annotate` 与 npm 包名一致，供 `dsh-client-modules` 按包名匹配）；安装与卸载由 `scripts/install.mjs` / `scripts/uninstall.mjs` 完成（纯 Node ≥22、零依赖，既可 `import` 也可直接运行 CLI）。`install.mjs` 解析 profile（`--profile <p>` / `--profile=<p>` / `DSH_PROFILE` / 默认 `web`），通过 `DSH_BIN` 或 PATH 定位 `dsh`（Windows 识别 `.exe/.cmd/.bat`），执行 `dsh plugin --profile <p> add link:<checkout>`，再调用 `selectBundle()` 把 `@moving-hawk/dsh-annotate` 写入 `<DSH_HOME>/profiles/<p>/package.json` 的 `dsh.profile.bundles`。`uninstall.mjs` 先取消 bundle（profile manifest 缺失时直接报错），再 best-effort 执行 `dsh plugin remove @moving-hawk/dsh-annotate`。`select-bundle.mjs` 导出 `BUNDLE_NAME` / `profileManifestPath` / `selectBundle`，直接运行时保留 `node scripts/select-bundle.mjs <profile> [--remove]` CLI；`dsh.profile.bundles` 存在但不是数组时直接报错而不覆盖既有配置，目标 bundle 已处于期望状态（已选中或无需移除）时直接返回、不重写 manifest。`package.json` 暴露 `install:plugin` / `uninstall:plugin`，它们仅适用于源码 checkout（`scripts/` 不在 npm 包内）；npm 包名为 `@moving-hawk/dsh-annotate`（GitHub 仓库名为 `dsh-annotate`），npm 安装入口为 `dsh plugin --profile <p> add @moving-hawk/dsh-annotate`。参数默认按数组传递；只有 Windows `.cmd/.bat` shim 经 cmd.exe，并对引号与 `%` 做显式校验，因此 Windows 不需要 Git Bash/WSL。
 
 ## 2. 记录、存储与兼容
 
@@ -84,7 +84,7 @@
 
 ### 2.1 插件偏好设置与原生设置页（`core.js` / `app-settings.js`）
 
-插件在 `src/core.js` 中维护统一设置读写、校验与订阅机制，并通过 `src/app-settings.js` 挂载至宿主原生设置槽位 `plugins.bundle.config`（`key: 'dsh-annotate'`）：
+插件在 `src/core.js` 中维护统一设置读写、校验与订阅机制，并通过 `src/app-settings.js` 挂载至宿主原生设置槽位 `plugins.bundle.config`（`key` 为 bundle 包名 `'@moving-hawk/dsh-annotate'`）：
 
 - **持久化与兼容键同步**：主存储键为 `dsh-annotate/v1/settings`（JSON 对象）。读取时若新键缺失 `hoverContextLimit` 字段，则回退读取兼容键 `dsh-annotate/v1/hover-context-limit`；调用 `updatePluginSettings`、`resetPluginSettings` 或 `writeHoverContextLimit` 时同步写入两键，保证侧栏 `.dshAnnoSbPref` 偏好条与原生设置页实时双向同步。
 - **校验与热更新**：`normalizePluginSettings` 对布尔值严格校验 `typeof val === 'boolean'`，对整数按 `[min, max]` 夹紧并 `Math.round` 取整；遇到损坏 JSON、数组或非法类型时静默回退默认值。`subscribePluginSettings` 在每次更新/重置后向所有订阅者广播最新配置快照，浮层、Navigator、Picker 与 Reader 即时响应。
@@ -224,7 +224,7 @@
   - **显式读原文按钮**（`[data-dsh-anno-read-source]`）：与右键条目等效，用于打开/切换侧栏并排 Reader。
   - **本地只读搜索**（`[data-dsh-anno-search]`、`filterHistoryItems`）：按编号（忽略 `!`、大小写不敏感）、精确轮次、原文 `quote`/`exact` 或笔记正文过滤；空查询保持原排序、分组与折叠状态，支持 `Esc` 与清除按钮（`[data-dsh-anno-search-clear]`）清空，切换会话时自动重置。
   - **悬停上下文长度偏好**（`.dshAnnoSbPref`）：位于侧栏头部下方，提供 `80` / `180` / `360` 三档紧凑切换按钮（`data-dsh-anno-hover-limit`、`aria-pressed`），经 `writeHoverContextLimit` 与统一设置 `dsh-annotate/v1/settings` 及旧键 `dsh-annotate/v1/hover-context-limit` 双向同步（默认 `180`），并订阅 `subscribePluginSettings` 与插件设置页实时联动。
-  - **原生插件设置页**（`src/app-settings.js`、`host.registerPluginSettings`）：通过 `plugins.bundle.config` slot（`key: 'dsh-annotate'`）在「侧栏 → 插件 → `dsh-annotate`」中原生呈现 3 组共 9 项可调参数（悬停预览 / Navigator 导览 / 补全与阅读器）及一键「恢复默认」按钮；无 `ctx.slots` 的精简宿主安全降级不报错。
+  - **原生插件设置页**（`src/app-settings.js`、`host.registerPluginSettings`）：通过 `plugins.bundle.config` slot（`key` 为 bundle 包名 `'@moving-hawk/dsh-annotate'`）在「侧栏 → 插件 → `dsh-annotate`」中原生呈现 3 组共 9 项可调参数（悬停预览 / Navigator 导览 / 补全与阅读器）及一键「恢复默认」按钮；无 `ctx.slots` 的精简宿主安全降级不报错。
   - **「待发送」Tab 批量微提示**（`.dshAnnoSbHint`）：提示 `!2-1!` / `!all!` / `!2-*!` / `!2-[1-3]!` / `!N1-1!`；存在待发送追问时显示「复制 `!all!`」按钮（`[data-dsh-anno-copy-all]`），同样走 `writeClipboardText('!all!', onDone)`，按真实结果弹「已复制 `!all!`，粘贴到输入框即可引用全部待发送追问」或「复制失败，请手动复制」。
 - **笔记同会话内存草稿暂存**（`src/app-overlays.js`）：
   - 新建或编辑笔记时点击编辑器外部，若存在非空且异于初始值的文本，则静默暂存到组件内 `noteDrafts` Map，再次打开即可继续编辑。

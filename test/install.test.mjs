@@ -150,8 +150,8 @@ test("install --profile links the checkout and selects the bundle", { skip: SKIP
   const r = runNode(INSTALL, ["--profile", "test"], baseEnv());
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", LINK]);
-  assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
-  assert.match(r.stdout, /selected dsh-annotate/);
+  assert.deepEqual(readBundles("test"), ["@moving-hawk/dsh-annotate"]);
+  assert.match(r.stdout, /selected @moving-hawk\/dsh-annotate/);
   // The installer reports the checkout it linked, whatever directory it lives
   // in: asserting a literal `dsh-annotate` in that path made the test depend on
   // the clone's directory name.
@@ -164,14 +164,14 @@ test("install is idempotent (no duplicate bundle entry)", { skip: SKIP_WIN }, ()
   assert.equal(r.status, 0, r.stderr);
   r = runNode(INSTALL, ["--profile", "test"], baseEnv());
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
+  assert.deepEqual(readBundles("test"), ["@moving-hawk/dsh-annotate"]);
 });
 
 test("install honors DSH_PROFILE when no --profile is given", { skip: SKIP_WIN }, () => {
   const r = runNode(INSTALL, [], baseEnv({ DSH_PROFILE: "test" }));
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", LINK]);
-  assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
+  assert.deepEqual(readBundles("test"), ["@moving-hawk/dsh-annotate"]);
 });
 
 test("install defaults to profile web", { skip: SKIP_WIN }, () => {
@@ -180,14 +180,14 @@ test("install defaults to profile web", { skip: SKIP_WIN }, () => {
   const r = runNode(INSTALL, [], env);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "web", "add", LINK]);
-  assert.deepEqual(readBundles("web"), ["dsh-annotate"]);
+  assert.deepEqual(readBundles("web"), ["@moving-hawk/dsh-annotate"]);
 });
 
 test("install accepts --profile=name", { skip: SKIP_WIN }, () => {
   const r = runNode(INSTALL, ["--profile=dev"], baseEnv());
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "dev", "add", LINK]);
-  assert.deepEqual(readBundles("dev"), ["dsh-annotate"]);
+  assert.deepEqual(readBundles("dev"), ["@moving-hawk/dsh-annotate"]);
 });
 
 test("install runs a DSH_BIN JavaScript entry point through node", { skip: SKIP_WIN }, () => {
@@ -195,7 +195,7 @@ test("install runs a DSH_BIN JavaScript entry point through node", { skip: SKIP_
   const r = runNode(INSTALL, ["--profile", "test"], env);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", LINK]);
-  assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
+  assert.deepEqual(readBundles("test"), ["@moving-hawk/dsh-annotate"]);
 });
 
 test("install falls back to PATH when DSH_BIN is unset", { skip: SKIP_WIN }, () => {
@@ -218,7 +218,7 @@ test("install passes a path with spaces as one argv element", { skip: SKIP_WIN }
     stdio: "pipe"
   });
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", `link:${spaceRoot}`]);
-  assert.ok(logs.some((line) => line.includes("selected dsh-annotate")));
+  assert.ok(logs.some((line) => line.includes("selected @moving-hawk/dsh-annotate")));
 });
 
 test("install passes backslashes verbatim on a shell-free spawn", { skip: SKIP_WIN }, () => {
@@ -272,17 +272,17 @@ test("install --help prints usage without touching the profile", { skip: SKIP_WI
 });
 
 test("uninstall deselects the bundle and removes the package", { skip: SKIP_WIN }, () => {
-  writeManifest("test", ["dsh-annotate"]);
+  writeManifest("test", ["@moving-hawk/dsh-annotate"]);
   const r = runNode(UNINSTALL, ["--profile", "test"], baseEnv());
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(readBundles("test"), []);
-  assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "remove", "dsh-annotate"]);
-  assert.match(r.stdout, /deselected dsh-annotate/);
+  assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "remove", "@moving-hawk/dsh-annotate"]);
+  assert.match(r.stdout, /deselected @moving-hawk\/dsh-annotate/);
   assert.match(r.stdout, /Removed\./);
 });
 
 test("uninstall treats a failing dsh remove as non-fatal", { skip: SKIP_WIN }, () => {
-  writeManifest("test", ["dsh-annotate"]);
+  writeManifest("test", ["@moving-hawk/dsh-annotate"]);
   const r = runNode(UNINSTALL, ["--profile", "test"], baseEnv({ DSH_TEST_EXIT: "9" }));
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(readBundles("test"), []);
@@ -290,7 +290,7 @@ test("uninstall treats a failing dsh remove as non-fatal", { skip: SKIP_WIN }, (
 });
 
 test("uninstall skips dsh when it is not on PATH (still exits 0)", { skip: SKIP_WIN }, () => {
-  writeManifest("test", ["dsh-annotate"]);
+  writeManifest("test", ["@moving-hawk/dsh-annotate"]);
   const env = baseEnv({ PATH: EMPTY_BIN });
   delete env.DSH_BIN;
   const r = runNode(UNINSTALL, ["--profile", "test"], env);
@@ -308,11 +308,11 @@ test("uninstall fails non-zero for a missing profile", { skip: SKIP_WIN }, () =>
 test("select-bundle CLI keeps its original interface", { skip: SKIP_WIN }, () => {
   let r = runNode(SELECT, ["test"], baseEnv());
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /selected dsh-annotate in .*profiles\/test\/package\.json/);
-  assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
+  assert.match(r.stdout, /selected @moving-hawk\/dsh-annotate in .*profiles\/test\/package\.json/);
+  assert.deepEqual(readBundles("test"), ["@moving-hawk/dsh-annotate"]);
   r = runNode(SELECT, ["test", "--remove"], baseEnv());
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /deselected dsh-annotate/);
+  assert.match(r.stdout, /deselected @moving-hawk\/dsh-annotate/);
   assert.deepEqual(readBundles("test"), []);
   r = runNode(SELECT, ["ghost"], baseEnv());
   assert.equal(r.status, 1);
@@ -337,7 +337,7 @@ test("select-bundle --remove is idempotent and never rewrites the manifest", { s
 test("select-bundle rejects a non-array bundles field without overwriting it", { skip: SKIP_WIN }, () => {
   const file = manifestPath("test");
   const broken = JSON.stringify(
-      { name: "profile-test", dsh: { profile: { bundles: "dsh-annotate" } } }, null, 2) + "\n";
+      { name: "profile-test", dsh: { profile: { bundles: "@moving-hawk/dsh-annotate" } } }, null, 2) + "\n";
   fs.writeFileSync(file, broken);
   const ino = fs.statSync(file).ino;
   assert.throws(
@@ -354,14 +354,14 @@ test("select-bundle rejects a non-array bundles field without overwriting it", {
 test("select-bundle leaves the manifest untouched when the bundle is already selected", { skip: SKIP_WIN }, () => {
   const file = manifestPath("test");
   const formatted = JSON.stringify(
-      { name: "profile-test", dsh: { profile: { bundles: ["other-bundle", "dsh-annotate"] } } },
+      { name: "profile-test", dsh: { profile: { bundles: ["other-bundle", "@moving-hawk/dsh-annotate"] } } },
       null, 4) + "\n";
   fs.writeFileSync(file, formatted);
   const ino = fs.statSync(file).ino;
   assert.equal(selectMod.selectBundle("test", { env: baseEnv() }), file);
   assert.equal(fs.readFileSync(file, "utf8"), formatted);
   assert.equal(fs.statSync(file).ino, ino, "an already-selected bundle must keep the same file");
-  assert.deepEqual(readBundles("test"), ["other-bundle", "dsh-annotate"]);
+  assert.deepEqual(readBundles("test"), ["other-bundle", "@moving-hawk/dsh-annotate"]);
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp")), []);
 });
 
@@ -371,7 +371,7 @@ test("select-bundle replaces the manifest atomically and keeps its mode", { skip
   fs.chmodSync(file, 0o600);
   const ino = fs.statSync(file).ino;
   assert.equal(selectMod.selectBundle("test", { env: baseEnv() }), file);
-  assert.deepEqual(readBundles("test"), ["dsh-annotate"]);
+  assert.deepEqual(readBundles("test"), ["@moving-hawk/dsh-annotate"]);
   assert.notEqual(fs.statSync(file).ino, ino, "the manifest is replaced, not rewritten in place");
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp")), []);
@@ -389,7 +389,7 @@ test("npm run install:plugin / uninstall:plugin are wired", { skip: SKIP_WIN }, 
   assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "add", LINK]);
   r = run("npm", ["run", "uninstall:plugin", "--", "--profile", "test"], baseEnv());
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "remove", "dsh-annotate"],
+  assert.deepEqual(lastArgv(), ["plugin", "--profile", "test", "remove", "@moving-hawk/dsh-annotate"],
       r.stdout + r.stderr);
   assert.deepEqual(readBundles("test"), []);
 });

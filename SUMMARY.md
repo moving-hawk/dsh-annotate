@@ -4,7 +4,7 @@
 
 - 日期：**2026-12-20**；版本：**0.18.3**；目标与验证 DSH：`0.3.0-rc.4`（`package.json` 的 `engines.dsh` 为 `>=0.3.0-0 <0.4.0`）。
 - 全量门禁：`npm run verify`（`build` → `typecheck` → `lint` → `check`）退出码 `0`；Node 合成单测 **452/452** 通过（10 个 `test/*.test.mjs` 文件，0 失败、0 跳过）；`git diff --check` 无输出。
-- 打包检查：`npm pack --dry-run` 的包内文件包含 `SUMMARY.md`、`DESIGN.md`、`README.md`、`README.en.md`、`index.mjs`、`lib/client.js`、`cordis.patch.yml`、`LICENSE` 与 `locale/*.json`，不包含 `scripts/`、`test/` 与 `.scratch/`；npm 安装命令为 `dsh plugin --profile <name> add dsh-annotate`。
+- 打包检查：`npm pack --dry-run` 的包内文件包含 `SUMMARY.md`、`DESIGN.md`、`README.md`、`README.en.md`、`index.mjs`、`lib/client.js`、`cordis.patch.yml`、`LICENSE` 与 `locale/*.json`，不包含 `scripts/`、`test/` 与 `.scratch/`；npm 包名为 `@moving-hawk/dsh-annotate`（打包产物 `moving-hawk-dsh-annotate-0.18.3.tgz`），npm 安装命令为 `dsh plugin --profile <name> add @moving-hawk/dsh-annotate`。
 - 安装脚本加固：`scripts/select-bundle.mjs` 在 `dsh.profile.bundles` 存在但非数组时显式报错且不覆盖既有配置，目标 bundle 已处于期望状态时直接返回、不重写 profile manifest；对应回归用例由 `test/install.test.mjs` 覆盖。
 - 验证边界：上述 Node 单测运行于合成 DOM / 桩宿主环境；本轮未运行真实宿主（`:3080`）挂载检查或生产 E2E，不将合成单测结果表述为真实生产 E2E。
 

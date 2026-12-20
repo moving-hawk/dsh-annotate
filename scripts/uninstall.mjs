@@ -23,7 +23,7 @@ import {
   spawnDsh,
   validateProfile
 } from "./install.mjs";
-import { selectBundle } from "./select-bundle.mjs";
+import { BUNDLE_NAME, selectBundle } from "./select-bundle.mjs";
 
 const DEFAULT_PROFILE = "web";
 
@@ -44,7 +44,7 @@ export function uninstall(options = {}) {
   const stdio = options.stdio || "inherit";
   validateProfile(profile);
 
-  log("==> deselecting bundle dsh-annotate");
+  log(`==> deselecting bundle ${BUNDLE_NAME}`);
   let manifest;
   try {
     manifest = selectBundle(profile, {remove: true, env});
@@ -54,7 +54,7 @@ export function uninstall(options = {}) {
         "Nothing was removed. Check --profile / DSH_PROFILE and DSH_HOME; " +
         "a missing profile means there is nothing installed for it.");
   }
-  log(`deselected dsh-annotate in ${manifest}`);
+  log(`deselected ${BUNDLE_NAME} in ${manifest}`);
 
   let shim = "";
   try {
@@ -64,9 +64,9 @@ export function uninstall(options = {}) {
   }
   if (!shim) {
     log("warning: dsh was not found (set DSH_BIN if it is not on PATH); " +
-        "skipped `dsh plugin remove dsh-annotate`.");
+        `skipped \`dsh plugin remove ${BUNDLE_NAME}\`.`);
   } else {
-    const args = ["plugin", "--profile", profile, "remove", "dsh-annotate"];
+    const args = ["plugin", "--profile", profile, "remove", BUNDLE_NAME];
     const result = spawnDsh(shim, args, {env, stdio, platform: options.platform});
     const failure = commandFailure(shim, result);
     if (failure)

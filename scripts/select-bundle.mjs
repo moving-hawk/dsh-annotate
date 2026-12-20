@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Select (or deselect) the dsh-annotate bundle in a DSH profile manifest.
+// Select (or deselect) the @moving-hawk/dsh-annotate bundle in a DSH profile manifest.
 // The package itself is installed by `dsh plugin --profile <name> add`; this
 // script only edits dsh.profile.bundles, which decides what the profile boots.
 //
@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const BUNDLE_NAME = "dsh-annotate";
+export const BUNDLE_NAME = "@moving-hawk/dsh-annotate";
 
 /** Absolute path of one profile's manifest, honoring DSH_HOME. */
 export function profileManifestPath(profile, env = process.env) {

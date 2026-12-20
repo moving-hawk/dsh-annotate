@@ -388,7 +388,7 @@ function createAnnotationHost(ctx, state, lifetime) {
     var slot = 'plugins.bundle.config';
     effect(function() {
       return ctx.slots.inject(slot, function() {
-        return ctx.slots.register({name: slot, key: 'dsh-annotate'}, component);
+        return ctx.slots.register({name: slot, key: '@moving-hawk/dsh-annotate'}, component);
       });
     }, 'dsh-annotate: plugin settings page');
     return true;

@@ -592,7 +592,7 @@ test('plugin settings page: slot registration, graceful fallback, and interactiv
   const bareHost = api.createAnnotationHost({effect() {}}, {sessionId: 's1'}, api.createLifetime());
   assert.equal(api.registerAnnotationSettings(bareHost), false);
 
-  // 2. Registers into plugins.bundle.config with key 'dsh-annotate'
+  // 2. Registers into plugins.bundle.config keyed by the bundle package name
   const ctx = {
     effect(fn, label) {
       effects.push(label);
@@ -609,7 +609,7 @@ test('plugin settings page: slot registration, graceful fallback, and interactiv
   const host = api.createAnnotationHost(ctx, {sessionId: 's1'}, api.createLifetime());
   assert.equal(api.registerAnnotationSettings(host), true);
   assert.equal(registered.length, 1);
-  assert.deepEqual(registered[0].meta, {name: 'plugins.bundle.config', key: 'dsh-annotate'});
+  assert.deepEqual(registered[0].meta, {name: 'plugins.bundle.config', key: '@moving-hawk/dsh-annotate'});
   assert.equal(effects[0], 'dsh-annotate: plugin settings page');
 
   // 3. Render & interact with the settings component

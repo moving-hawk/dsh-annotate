@@ -2797,7 +2797,7 @@ function loadBuiltClient() {
 
 test('built client.js: the module factory executes and registers a loadable plugin', () => {
   const {registry, plugin} = loadBuiltClient();
-  assert.equal(registry.id, 'dsh-annotate');
+  assert.equal(registry.id, '@moving-hawk/dsh-annotate');
   assert.equal(typeof registry.factory, 'function');
   assert.equal(plugin.name, 'dsh-annotate');
   assert.equal(typeof plugin.apply, 'function');

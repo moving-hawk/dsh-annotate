@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { selectBundle } from "./select-bundle.mjs";
+import { BUNDLE_NAME, selectBundle } from "./select-bundle.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_PROFILE = "web";
@@ -250,7 +250,7 @@ export function install(options = {}) {
   if (failure)
     throw new InstallError(`\`dsh plugin add\` failed (${failure}).\n${dshHint(profile, env)}`);
 
-  log("==> selecting bundle dsh-annotate");
+  log(`==> selecting bundle ${BUNDLE_NAME}`);
   let manifest;
   try {
     manifest = selectBundle(profile, {env});
@@ -259,7 +259,7 @@ export function install(options = {}) {
         `the package was linked, but selecting the bundle failed: ${failureMessage(error)}\n` +
         dshHint(profile, env));
   }
-  log(`selected dsh-annotate in ${manifest}`);
+  log(`selected ${BUNDLE_NAME} in ${manifest}`);
   log("");
   log("Done. Refresh the existing Web UI, then:");
   log("  1. select prose, a formula, or code in an assistant reply");
@@ -271,7 +271,7 @@ export function install(options = {}) {
 export function helpText(command) {
   const name = command === "uninstall" ? "uninstall" : "install";
   const action = command === "uninstall"
-    ? "Deselect the dsh-annotate bundle and remove the package from a DSH profile."
+    ? `Deselect the ${BUNDLE_NAME} bundle and remove the package from a DSH profile.`
     : "Link this checkout into a DSH profile and select its bundle.";
   return [
     `Usage: node scripts/${name}.mjs [options]`,

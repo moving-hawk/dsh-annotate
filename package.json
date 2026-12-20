@@ -1,6 +1,9 @@
 {
-  "name": "dsh-annotate",
+  "name": "@moving-hawk/dsh-annotate",
   "version": "0.18.3",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "DSH Web selection annotations: mark assistant passages with dashed underlines and turn/comment tags, keep an annotation history, and send the quoted text with your question.",
   "type": "module",
   "main": "./index.mjs",
